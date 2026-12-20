@@ -31,12 +31,12 @@ const CRYSTAL_PALETTES = [
   { name: 'emerald', base: 0x047857, mid: 0x10b981, tip: 0x6ee7b7 },
 ] as const;
 
-const GRASS_COLORS = [0x2ea06c, 0x35b378, 0x268961, 0x45c486, 0x2d9b76] as const;
-const DIRT_COLORS = [0x7d5846, 0x6d4a3a, 0x8b624d] as const;
-const ROCK_COLORS = [0x4b5470, 0x3c445e, 0x58627e, 0x313850] as const;
-const RUIN_COLORS = [0x7a859e, 0x646f8a, 0x8d98b0] as const;
-const PINE_COLORS = [0x1c6b58, 0x228268, 0x175a4b, 0x2e997a] as const;
-const BLOSSOM_COLORS = [0xf472b6, 0xfb7185, 0xf9a8d4, 0xfda4af] as const;
+const GRASS_COLORS = [0x5b8a42, 0x68984c, 0x4e7a3a, 0x75a657, 0x5d8440] as const;
+const DIRT_COLORS = [0xa47452, 0x8f6244, 0xb3825d] as const;
+const ROCK_COLORS = [0xbaa586, 0x9e8565, 0xc9b492, 0x887052] as const;
+const RUIN_COLORS = [0xe6d8bd, 0xcab796, 0xefe4ce] as const;
+const PINE_COLORS = [0x3e6b3e, 0x4a7a47, 0x315932, 0x588a50] as const;
+const BLOSSOM_COLORS = [0xf59e85, 0xfba895, 0xf7c5b4, 0xe07a5f] as const;
 const WATER_POOL_COLORS = [0x22d3ee, 0x38bdf8, 0x67e8f9] as const;
 
 interface IslandSpec {
@@ -148,14 +148,14 @@ function stampCrystalCluster(
   const pal = CRYSTAL_PALETTES[paletteIdx % CRYSTAL_PALETTES.length];
   const dirY = inverted ? -1 : 1;
 
-  // Stepped dark basalt root collar anchoring the gem formation flush into rock
+  // Stepped dark sandstone/bronze root collar anchoring the gem formation flush into rock
   const collarR = scaleHeight >= 9 ? 2 : 1;
   for (let dx = -collarR; dx <= collarR; dx++) {
     for (let dz = -collarR; dz <= collarR; dz++) {
       if (Math.abs(dx) + Math.abs(dz) <= collarR + (collarR >= 2 ? 1 : 0)) {
         rockGrid.set(cx + dx, cy, cz + dz, pick(rng, ROCK_COLORS));
         if (collarR >= 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
-          rockGrid.set(cx + dx, cy + dirY, cz + dz, 0x2a3147);
+          rockGrid.set(cx + dx, cy + dirY, cz + dz, 0x6b533b);
         }
       }
     }
@@ -259,27 +259,28 @@ function stampTree(
 function stampRuins(solidGrid: VoxelGrid, crysGrid: VoxelGrid, cx: number, topY: number, cz: number, rng: () => number): void {
   const halfSpan = 3;
   const h = 7;
-  // Twin weathered pillars
+  // Twin weathered marble pillars with terracotta bases
   for (const s of [-1, 1]) {
     for (let y = 1; y <= h; y++) {
-      solidGrid.set(cx + s * halfSpan, topY + y, cz, pick(rng, RUIN_COLORS));
+      const col = y === 1 || y === h ? 0xba583e : pick(rng, RUIN_COLORS);
+      solidGrid.set(cx + s * halfSpan, topY + y, cz, col);
       if (y <= 2) {
-        solidGrid.set(cx + s * halfSpan, topY + y, cz + 1, pick(rng, RUIN_COLORS));
-        solidGrid.set(cx + s * halfSpan, topY + y, cz - 1, pick(rng, RUIN_COLORS));
+        solidGrid.set(cx + s * halfSpan, topY + y, cz + 1, y === 1 ? 0x9e8565 : pick(rng, RUIN_COLORS));
+        solidGrid.set(cx + s * halfSpan, topY + y, cz - 1, y === 1 ? 0x9e8565 : pick(rng, RUIN_COLORS));
       }
     }
   }
   // Lintel beam (slightly broken on one corner for ancient storytelling)
   for (let x = -halfSpan - 1; x <= halfSpan + 1; x++) {
     if (x === halfSpan + 1 && rng() > 0.35) continue;
-    solidGrid.set(cx + x, topY + h + 1, cz, pick(rng, RUIN_COLORS));
+    solidGrid.set(cx + x, topY + h + 1, cz, Math.abs(x) === halfSpan ? 0xba583e : pick(rng, RUIN_COLORS));
     if (Math.abs(x) <= halfSpan - 1) {
       solidGrid.set(cx + x, topY + h + 2, cz, pick(rng, RUIN_COLORS));
     }
   }
-  // Floating glowing beacon crystal inside the ruin arch
-  crysGrid.set(cx, topY + 4, cz, 0x38e8ff);
-  crysGrid.set(cx, topY + 5, cz, 0xa5f3fc);
+  // Floating glowing golden beacon crystal inside the ruin arch
+  crysGrid.set(cx, topY + 4, cz, 0xfbbf24);
+  crysGrid.set(cx, topY + 5, cz, 0xfef08a);
 }
 
 /**
@@ -360,11 +361,11 @@ function buildFloatingIsland(
         }
         surfaceMap.set(`${ix},${iz}`, topY);
 
-        // Hanging emerald moss vines from outer cliff overhang
+        // Hanging olive-ivy vines from outer cliff overhang
         if (distNorm > 0.62 && rng() < (spec.tier === 'hero' ? 0.14 : 0.08)) {
           const vineLen = Math.round(range(rng, 2, 5));
           for (let v = 1; v <= vineLen; v++) {
-            solidGrid.set(ix, botY - v, iz, 0x1e7a56);
+            solidGrid.set(ix, botY - v, iz, 0x4d7337);
           }
         }
       }
@@ -503,7 +504,7 @@ function buildFloatingCrystalSpire(
   const rockGrid = new VoxelGrid();
   const crysGrid = new VoxelGrid();
 
-  // Small hovering basalt asteroid root cradling the crystal
+  // Small hovering travertine sandstone root cradling the crystal
   for (let x = -2; x <= 2; x++) {
     for (let z = -2; z <= 2; z++) {
       for (let y = -2; y <= 0; y++) {
@@ -957,33 +958,41 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   sanctumGroup.scale.setScalar(VS);
   const sanctumStone = new VoxelGrid();
   const sanctumGlow = new VoxelGrid();
-  // Tapered obsidian/slate pedestal crowning the Central Sanctum Island
+  // Tapered ivory marble & terracotta pedestal crowning the Central Sanctum Island
   for (let y = -1; y <= 14; y++) {
     const rad = y < 3 ? 4 : y < 8 ? 3 : y < 12 ? 2 : 1;
     for (let dx = -rad; dx <= rad; dx++) {
       for (let dz = -rad; dz <= rad; dz++) {
         if (Math.abs(dx) === rad && Math.abs(dz) === rad && y % 2 === 0) continue;
         if (Math.abs(dx) + Math.abs(dz) <= rad + 1) {
-          sanctumStone.set(dx, y, dz, y % 4 === 0 ? 0x627396 : 0x354261);
+          const stoneCol =
+            y <= 0
+              ? 0x9e8565
+              : y % 4 === 2
+                ? 0xba583e
+                : y % 4 === 0
+                  ? 0xe6d8bd
+                  : 0xcab796;
+          sanctumStone.set(dx, y, dz, stoneCol);
         }
       }
     }
     if (y >= 2 && y <= 12 && y % 2 === 0) {
-      sanctumGlow.set(rad, y, 0, 0x38e8ff);
-      sanctumGlow.set(-rad, y, 0, 0xc084fc);
-      sanctumGlow.set(0, y, rad, 0x38e8ff);
-      sanctumGlow.set(0, y, -rad, 0xc084fc);
+      sanctumGlow.set(rad, y, 0, 0xfbbf24);
+      sanctumGlow.set(-rad, y, 0, 0xfef08a);
+      sanctumGlow.set(0, y, rad, 0xfbbf24);
+      sanctumGlow.set(0, y, -rad, 0xfef08a);
     }
   }
-  // Soaring multifaceted floating amethyst-cyan obelisk hovering above the pedestal
+  // Soaring multifaceted floating solar-gold & aqua-tip obelisk hovering above the pedestal
   for (let y = 17; y <= 34; y++) {
     const f = (y - 17) / 17;
     const rad = f < 0.18 ? 1 : f < 0.48 ? 2 : f < 0.78 ? 1 : 0;
-    const col = f < 0.25 ? 0x7e22ce : f < 0.65 ? 0x38e8ff : 0xe9d5ff;
+    const col = f < 0.25 ? 0xd97706 : f < 0.65 ? 0xfbbf24 : 0x67e8f9;
     for (let dx = -rad; dx <= rad; dx++) {
       for (let dz = -rad; dz <= rad; dz++) {
         if (Math.abs(dx) + Math.abs(dz) <= rad) {
-          sanctumGlow.set(dx, y, dz, dx === 0 && dz === 0 ? 0xe0faff : col);
+          sanctumGlow.set(dx, y, dz, dx === 0 && dz === 0 ? 0xfef9c3 : col);
         }
       }
     }
@@ -993,17 +1002,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   disposables.geoms.push(sanStoneGeom, sanGlowGeom);
   sanctumGroup.add(new THREE.Mesh(sanStoneGeom, solidMat), new THREE.Mesh(sanGlowGeom, crystalMat));
 
-  // Counter-rotating voxel halo rings encircling the floating obelisk
+  // Counter-rotating bronze & gold voxel halo rings encircling the floating obelisk
   const ringAGrid = new VoxelGrid();
   const ringBGrid = new VoxelGrid();
   for (let i = 0; i < 36; i++) {
     const a = (i / 36) * Math.PI * 2;
     const xA = Math.round(Math.cos(a) * 11);
     const zA = Math.round(Math.sin(a) * 11);
-    ringAGrid.set(xA, 0, zA, i % 3 === 0 ? 0x38e8ff : 0x526385);
+    ringAGrid.set(xA, 0, zA, i % 3 === 0 ? 0xfbbf24 : 0x6b533b);
     const xB = Math.round(Math.cos(a) * 15);
     const zB = Math.round(Math.sin(a) * 15);
-    ringBGrid.set(xB, 0, zB, i % 4 === 0 ? 0xc084fc : 0xfbbf24);
+    ringBGrid.set(xB, 0, zB, i % 6 === 0 ? 0x67e8f9 : i % 2 === 0 ? 0xfde68a : 0xe6d8bd);
   }
   const ringAGeom = voxelDataToGeometry(ringAGrid, 1.85, true);
   const ringBGeom = voxelDataToGeometry(ringBGrid, 1.55, true);
@@ -1032,12 +1041,12 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       // Intentional ancient broken gap in the middle
       if (f > 0.44 && f < 0.56) continue;
       const archY = Math.round(Math.sin(f * Math.PI) * 3.5);
-      aqGrid.set(i, archY, 0, i % 3 === 0 ? 0x6f7c99 : 0x56627d);
-      aqGrid.set(i, archY, 1, 0x56627d);
-      aqGrid.set(i, archY - 1, 0, 0x3b455e);
+      aqGrid.set(i, archY, 0, i % 7 === 0 ? 0xba583e : i % 3 === 0 ? 0xe6d8bd : 0xd6c3a3);
+      aqGrid.set(i, archY, 1, 0xcab796);
+      aqGrid.set(i, archY - 1, 0, 0x9e8565);
       if (i % 7 === 0) {
         for (let py = archY - 1; py >= archY - 6; py--) {
-          aqGrid.set(i, py, 0, 0x363f57);
+          aqGrid.set(i, py, 0, 0x8c7355);
         }
       }
     }
@@ -1051,9 +1060,9 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   // --- 4d. Localized Colored Point Lights (desktop only; skipped on mobile for fast per-pixel shading!) ---
   const ptDefs: Array<{ x: number; y: number; z: number; color: number; intensity: number; dist: number }> = [
-    { x: -55 * S, y: 122 * S, z: -62 * S, color: 0xa855f7, intensity: 1600 * S * S, dist: 230 * S }, // Central Sanctum amethyst
+    { x: -55 * S, y: 122 * S, z: -62 * S, color: 0xfbbf24, intensity: 1600 * S * S, dist: 230 * S }, // Central Sanctum gold
     { x: 165 * S, y: 48 * S, z: -22 * S, color: 0x22d3ee, intensity: 1250 * S * S, dist: 195 * S },  // East Waterfall cyan
-    { x: -102 * S, y: 68 * S, z: -210 * S, color: 0xf43f5e, intensity: 1050 * S * S, dist: 180 * S }, // Crystal Tunnel coral-magenta
+    { x: -102 * S, y: 68 * S, z: -210 * S, color: 0xf59e0b, intensity: 1050 * S * S, dist: 180 * S }, // Crystal Tunnel warm amber
   ];
   const pointLights: THREE.PointLight[] = [];
   if (!isMobile) {
