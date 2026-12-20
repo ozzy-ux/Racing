@@ -227,7 +227,7 @@ export const VOXEL_ANIMALS: AnimalDef[] = [
   },
 ];
 
-export const KART_SCALE = 0.24; // ~4.1 m wide × ~5.5 m long on our 22 m sky highway
+export const KART_SCALE = 0.145; // ~2.5 m wide × ~3.3 m long (~7-8 karts fit across the 22 m road)
 
 type FacePx = [number, number, number];
 const mirrorX = (x: number) => -1 - x;

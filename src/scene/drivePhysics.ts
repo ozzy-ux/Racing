@@ -5,6 +5,7 @@ export interface DriveInput {
   brake: number; // 0..1
   steer: number; // -1 (left) .. +1 (right)
   drift: boolean;
+  brakeOrDrift?: boolean; // smart single pedal: drifts when steering at speed, otherwise brakes/reverses
 }
 
 export interface DriveState {
@@ -25,7 +26,7 @@ export interface DriveState {
 
 export const DRIVE_CONSTANTS = {
   START_T: 0.015,
-  MAX_LATERAL: TRACK_WIDTH * 0.5 - 2.65, // ~8.35 m before gentle guardrail bounce
+  MAX_LATERAL: TRACK_WIDTH * 0.5 - 1.75, // ~9.25 m before gentle guardrail bounce (matches 0.145 kart scale)
   MAX_SPEED: 62, // ~223 km/h arcade cruise
   BOOST_MAX_SPEED: 82, // ~295 km/h mini-turbo
   MAX_REVERSE_SPEED: -18,
@@ -35,7 +36,7 @@ export const DRIVE_CONSTANTS = {
   COAST_DRAG: 12,
   MAX_STEER_ANGLE: 0.46,
   HEADING_LIMIT: 0.92, // keeps kart pointing down track without awkward backwards spins
-  WHEEL_RADIUS: 0.6, // KART_SCALE (0.24) * tire radius (2.5)
+  WHEEL_RADIUS: 0.3625, // KART_SCALE (0.145) * tire radius (2.5)
 } as const;
 
 export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T): DriveState {
@@ -66,8 +67,15 @@ export function stepDrivePhysics(
   const frame = sampleTrackAt(state.t);
 
   const throttle = Math.max(0, Math.min(1, input.throttle));
-  const brake = Math.max(0, Math.min(1, input.brake));
   const steer = Math.max(-1, Math.min(1, input.steer));
+  const dualActive = Boolean(input.brakeOrDrift);
+  const canStartDrift = state.speed > 20 && Math.abs(steer) > 0.15;
+  const dualWantsDrift = dualActive && (state.driftDir !== 0 || canStartDrift);
+  const wantDrift = input.drift || dualWantsDrift;
+  const brake = Math.max(
+    0,
+    Math.min(1, Math.max(input.brake, dualActive && !dualWantsDrift ? 1 : 0))
+  );
 
   let {
     t,
@@ -96,15 +104,16 @@ export function stepDrivePhysics(
   if (boostTimer > 0) {
     // Turbo boost punches toward boost speed
     speed += (targetMaxSpeed - speed) * Math.min(1, dt * 4.5);
-  } else if (throttle > 0.01) {
-    const accelScale = 1 - Math.max(0, speed / DRIVE_CONSTANTS.MAX_SPEED) * 0.32;
-    speed += (DRIVE_CONSTANTS.ACCEL * throttle * accelScale + slopeAccel) * dt;
-  } else if (brake > 0.01) {
+  } else if (brake > 0.01 && !wantDrift) {
+    // Braking/reversing takes priority over gas when not actively drifting
     if (speed > 1.5) {
       speed -= DRIVE_CONSTANTS.BRAKE_DECEL * brake * dt;
     } else {
       speed -= DRIVE_CONSTANTS.REVERSE_ACCEL * brake * dt;
     }
+  } else if (throttle > 0.01) {
+    const accelScale = 1 - Math.max(0, speed / DRIVE_CONSTANTS.MAX_SPEED) * 0.32;
+    speed += (DRIVE_CONSTANTS.ACCEL * throttle * accelScale + slopeAccel) * dt;
   } else {
     // Gentle coast drag
     const drag = DRIVE_CONSTANTS.COAST_DRAG * dt;
@@ -125,8 +134,8 @@ export function stepDrivePhysics(
   }
 
   // Drift engagement & mini-turbo charge
-  const canDrift = speed > 22 && Math.abs(steer) > 0.15;
-  if (input.drift && (driftDir !== 0 || canDrift) && speed > 18) {
+  const canDrift = speed > 20 && Math.abs(steer) > 0.15;
+  if (wantDrift && (driftDir !== 0 || canDrift) && speed > 18) {
     if (driftDir === 0) {
       driftDir = steer >= 0 ? 1 : -1;
     }

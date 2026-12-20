@@ -64,3 +64,31 @@ test('track parameter t wraps cleanly around 0/1 and increments lap', () => {
   assert.ok(s.t >= 0 && s.t < 1, `t must stay in [0,1), got ${s.t}`);
   assert.equal(s.lap, 2, 'crossing finish line forward should increment lap');
 });
+
+test('smart brakeOrDrift button drifts when steering at speed and brakes when straight', () => {
+  // Fast + turning -> drifts and charges mini-turbo
+  let s = createInitialDriveState(0.015);
+  s.speed = 45;
+  for (let i = 0; i < 90; i++) {
+    s = stepDrivePhysics(
+      s,
+      { throttle: 1, brake: 0, steer: 1, drift: false, brakeOrDrift: true },
+      1 / 60,
+      TOTAL_LEN
+    );
+  }
+  assert.ok(s.driftCharge >= 0.45, `expected dual pedal to charge drift, got ${s.driftCharge}`);
+
+  // Slow/straight -> brakes cleanly
+  let b = createInitialDriveState(0.015);
+  b.speed = 30;
+  for (let i = 0; i < 40; i++) {
+    b = stepDrivePhysics(
+      b,
+      { throttle: 0, brake: 0, steer: 0, drift: false, brakeOrDrift: true },
+      1 / 60,
+      TOTAL_LEN
+    );
+  }
+  assert.ok(b.speed < 5, `expected dual pedal to brake when straight, got ${b.speed}`);
+});

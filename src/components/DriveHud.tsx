@@ -24,7 +24,7 @@ export function DriveHud({
 }: DriveHudProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
-  const [held, setHeld] = useState({ left: false, right: false, gas: false, brake: false, drift: false });
+  const [held, setHeld] = useState({ left: false, right: false, gas: false, brakeDrift: false });
 
   useEffect(() => {
     const mq = window.matchMedia?.('(pointer: coarse)');
@@ -40,8 +40,9 @@ export function DriveHud({
     setHeld(next);
     touchInputRef.current.steer = (next.right ? 1 : 0) - (next.left ? 1 : 0);
     touchInputRef.current.throttle = next.gas ? 1 : 0;
-    touchInputRef.current.brake = next.brake ? 1 : 0;
-    touchInputRef.current.drift = next.drift;
+    touchInputRef.current.brake = 0;
+    touchInputRef.current.drift = false;
+    touchInputRef.current.brakeOrDrift = next.brakeDrift;
   };
 
   const makePadHandlers = (key: keyof typeof held) => ({
@@ -70,6 +71,7 @@ export function DriveHud({
       ref.current.brake = 0;
       ref.current.steer = 0;
       ref.current.drift = false;
+      ref.current.brakeOrDrift = false;
     };
   }, [touchInputRef]);
 
@@ -220,36 +222,35 @@ export function DriveHud({
             </button>
           </div>
 
-          <div className="pointer-events-auto fixed bottom-5 right-4 z-20 flex items-end gap-2.5 pr-[env(safe-area-inset-right,0px)]">
+          <div className="pointer-events-auto fixed bottom-5 right-4 z-20 flex items-end gap-3 pr-[env(safe-area-inset-right,0px)]">
             <button
               type="button"
-              aria-label="Drift and boost"
-              {...makePadHandlers('drift')}
-              className={`flex h-14 w-14 touch-none select-none items-center justify-center rounded-2xl border border-white/20 transition-colors ${
-                held.drift ? 'bg-amber-400 text-[#071022]' : 'bg-[#0b1224]/82 text-amber-300'
+              aria-label="Brake or drift"
+              {...makePadHandlers('brakeDrift')}
+              className={`flex h-20 w-24 touch-none select-none flex-col items-center justify-center rounded-2xl border transition-colors ${
+                held.brakeDrift
+                  ? telemetry.drifting
+                    ? 'border-amber-300 bg-amber-400 text-[#071022]'
+                    : 'border-rose-400 bg-rose-500 text-white'
+                  : 'border-amber-300/35 bg-[#0b1224]/86 text-amber-200'
               }`}
             >
-              <Flame className="h-6 w-6" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              aria-label="Brake or reverse"
-              {...makePadHandlers('brake')}
-              className={`flex h-14 w-14 touch-none select-none items-center justify-center rounded-2xl border border-white/20 text-xs font-bold uppercase transition-colors ${
-                held.brake ? 'bg-rose-500 text-white' : 'bg-[#0b1224]/82 text-rose-300'
-              }`}
-            >
-              BRK
+              <Flame className="mb-0.5 h-5 w-5" aria-hidden="true" />
+              <span className="text-[11px] font-bold uppercase tracking-wide leading-tight">
+                Brake / Drift
+              </span>
             </button>
             <button
               type="button"
               aria-label="Accelerate"
               {...makePadHandlers('gas')}
-              className={`flex h-20 w-20 touch-none select-none items-center justify-center rounded-2xl border border-cyan-300/35 text-sm font-bold uppercase transition-colors ${
-                held.gas ? 'bg-cyan-400 text-[#071022]' : 'bg-[#0b1224]/85 text-cyan-300'
+              className={`flex h-24 w-24 touch-none select-none flex-col items-center justify-center rounded-2xl border transition-colors ${
+                held.gas
+                  ? 'border-cyan-200 bg-cyan-400 text-[#071022]'
+                  : 'border-cyan-300/40 bg-[#0b1224]/88 text-cyan-300'
               }`}
             >
-              GAS
+              <span className="text-base font-bold uppercase tracking-wider">Gas</span>
             </button>
           </div>
         </>

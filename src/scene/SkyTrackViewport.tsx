@@ -398,8 +398,9 @@ export function SkyTrackViewport({
               brake: Math.max(kBrake, touch.brake),
               steer: Math.max(-1, Math.min(1, kRight - kLeft + touch.steer)),
               drift: kDrift || touch.drift,
+              brakeOrDrift: touch.brakeOrDrift,
             }
-          : { throttle: 0, brake: 0, steer: 0, drift: false };
+          : { throttle: 0, brake: 0, steer: 0, drift: false, brakeOrDrift: false };
 
       if (mode === 'drive') {
         driveState = stepDrivePhysics(driveState, driveInput, dt, totalLen);
@@ -458,9 +459,9 @@ export function SkyTrackViewport({
         const shakeX = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
         const shakeY = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
 
-        const chaseBack = 15.6 + (driveState.boostTimer > 0 ? 1.8 : 0) + Math.max(0, driveState.speed) * 0.032;
-        const chaseUp = 7.4;
-        const lookAhead = 18.0;
+        const chaseBack = 10.2 + (driveState.boostTimer > 0 ? 1.4 : 0) + Math.max(0, driveState.speed) * 0.025;
+        const chaseUp = 4.6;
+        const lookAhead = 15.0;
 
         _desiredPos.set(
           _kartPos.x - _kartFwd.x * chaseBack + _kartUp.x * chaseUp + _kartRight.x * shakeX,
@@ -468,9 +469,9 @@ export function SkyTrackViewport({
           _kartPos.z - _kartFwd.z * chaseBack + _kartUp.z * chaseUp + _kartRight.z * shakeX
         );
         _desiredTarget.set(
-          _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * 3.4,
-          _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * 3.4,
-          _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * 3.4
+          _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * 1.9,
+          _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * 1.9,
+          _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * 1.9
         );
 
         if (appliedRef.current.needsPresetMove) {
