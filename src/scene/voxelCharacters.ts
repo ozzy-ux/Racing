@@ -421,6 +421,11 @@ export interface KartAnimState {
   boosting: boolean;
   braking: boolean;
   wallHit: boolean;
+  hitIntensity?: number; // 0..1 while spinning/launched from a hit
+  falling?: boolean; // true while plummeting off the track
+  fallProgress?: number; // 0..1 across the fall duration
+  airHeight?: number; // meters above the road surface (hop / respawn drop)
+  squash?: number; // -1 (flat squash) .. +1 (vertical stretch)
   time: number;
   dt: number;
 }
@@ -772,11 +777,64 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     }
     steeringWheel.rotation.z = -wheelSteer * 3.0;
 
-    // Driver body bounce & corner lean
-    const vib = absSpeed > 0.04 ? Math.sin(s.wheelSpin * 0.55) * 0.14 * absSpeed : Math.sin(s.time * 2.2) * 0.08;
+    // Driver body bounce, corner lean, and exaggerated hit/fall panic reactions
+    const hitAmt = Math.max(0, Math.min(1, s.hitIntensity ?? 0));
+    const isFalling = Boolean(s.falling);
+    const panic = isFalling ? 1 : hitAmt;
+    const airH = Math.max(0, s.airHeight ?? 0);
+    const sq = Math.max(-0.65, Math.min(0.65, s.squash ?? 0));
+
+    // Whole-kart cartoon squash & stretch (volume-preserving)
+    inner.scale.set(
+      KART_SCALE * (1 - sq * 0.3),
+      KART_SCALE * (1 + sq * 0.38),
+      KART_SCALE * (1 - sq * 0.24)
+    );
+
+    // Keep contact shadow shrunk/faded while airborne, hidden while plummeting into the sky abyss
+    if (isFalling) {
+      blobShadow.visible = false;
+    } else {
+      blobShadow.visible = true;
+      const shScale = 1 / (1 + airH * 0.14);
+      blobShadow.scale.set(shScale, shScale, 1);
+      blobShadow.position.y = 0.08 - (airH / KART_SCALE) * 0.82;
+      shadowMat.opacity = Math.max(0.14, 1 - airH * 0.13);
+    }
+
+    const vib =
+      panic > 0.05
+        ? Math.sin(s.time * 36) * 0.42 * panic
+        : absSpeed > 0.04
+          ? Math.sin(s.wheelSpin * 0.55) * 0.14 * absSpeed
+          : Math.sin(s.time * 2.2) * 0.08;
     parts.body.position.y = partBaseY.body + vib;
-    parts.body.rotation.z = THREE.MathUtils.lerp(parts.body.rotation.z, -s.steerAngle * 0.35, 0.18);
-    parts.body.rotation.x = THREE.MathUtils.lerp(parts.body.rotation.x, s.boosting ? 0.14 : s.braking ? -0.09 : 0, 0.14);
+
+    const kBody = 1 - Math.exp(-12 * s.dt);
+    const targetBodyZ =
+      panic > 0.05 ? Math.sin(s.time * 24) * 0.32 * panic : -s.steerAngle * 0.35;
+    const targetBodyX =
+      panic > 0.05
+        ? -0.24 * panic + Math.sin(s.time * 19) * 0.18 * panic
+        : s.boosting
+          ? 0.14
+          : s.braking
+            ? -0.09
+            : 0;
+    parts.body.rotation.z = THREE.MathUtils.lerp(parts.body.rotation.z, targetBodyZ, kBody);
+    parts.body.rotation.x = THREE.MathUtils.lerp(parts.body.rotation.x, targetBodyX, kBody);
+
+    // Dramatic arm flail straight upward when hit or falling off the cliff
+    const kArm = 1 - Math.exp(-16 * s.dt);
+    const flailFreq = isFalling ? 30 : 24;
+    const targetArmLX = panic > 0.05 ? -2.75 + Math.sin(s.time * flailFreq) * 0.55 * panic : -1.15;
+    const targetArmRX = panic > 0.05 ? -2.75 - Math.sin(s.time * flailFreq) * 0.55 * panic : -1.15;
+    const targetArmLZ = panic > 0.05 ? -0.42 * panic + Math.cos(s.time * 21) * 0.25 * panic : -0.06;
+    const targetArmRZ = panic > 0.05 ? 0.42 * panic - Math.cos(s.time * 21) * 0.25 * panic : 0.06;
+    parts.armL.rotation.x = THREE.MathUtils.lerp(parts.armL.rotation.x, targetArmLX, kArm);
+    parts.armR.rotation.x = THREE.MathUtils.lerp(parts.armR.rotation.x, targetArmRX, kArm);
+    parts.armL.rotation.z = THREE.MathUtils.lerp(parts.armL.rotation.z, targetArmLZ, kArm);
+    parts.armR.rotation.z = THREE.MathUtils.lerp(parts.armR.rotation.z, targetArmRZ, kArm);
 
     // Exhaust & taillight glow feedback
     glowTipMat.emissiveIntensity = s.boosting ? 3.2 : s.drifting ? 1.8 : 0.25 + absSpeed * 0.6;
@@ -785,7 +843,7 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
 
     // Dynamic expression reacting to driving state
     let targetExpr: ExprId = def.defaultExpr;
-    if (s.wallHit) targetExpr = 'surprised';
+    if (isFalling || hitAmt > 0.1 || s.wallHit) targetExpr = 'surprised';
     else if (s.boosting) targetExpr = 'surprised';
     else if (s.drifting) targetExpr = 'angry';
     else if (absSpeed > 0.8) targetExpr = 'happy';
@@ -795,11 +853,14 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     }
 
     const hp = HEAD_POSE[currentExpr];
-    parts.head.rotation.x = THREE.MathUtils.lerp(parts.head.rotation.x, hp[0], 0.12);
-    parts.head.rotation.z = THREE.MathUtils.lerp(parts.head.rotation.z, hp[1] - s.steerAngle * 0.22, 0.14);
+    const headWhiplashX = panic > 0.05 ? -0.35 * panic + Math.cos(s.time * 27) * 0.2 * panic : hp[0];
+    const headWhiplashZ =
+      panic > 0.05 ? Math.sin(s.time * 32) * 0.36 * panic : hp[1] - s.steerAngle * 0.22;
+    parts.head.rotation.x = THREE.MathUtils.lerp(parts.head.rotation.x, headWhiplashX, kBody);
+    parts.head.rotation.z = THREE.MathUtils.lerp(parts.head.rotation.z, headWhiplashZ, kBody);
 
     // Occasional blinking when cruising calmly
-    if (currentExpr === 'neutral' || currentExpr === 'happy' || currentExpr === 'surprised') {
+    if (panic <= 0.05 && (currentExpr === 'neutral' || currentExpr === 'happy' || currentExpr === 'surprised')) {
       if (blinking > 0) {
         blinking -= s.dt;
         if (blinking <= 0) {
