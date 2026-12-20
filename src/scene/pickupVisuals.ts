@@ -532,3 +532,69 @@ export function createBargeWaveMesh(): THREE.Mesh {
   mesh.renderOrder = 6;
   return mesh;
 }
+
+/**
+ * High-contrast crimson lock-on target diamond hovering over the nearest rival ahead
+ * whenever the player holds a Shunt power-up.
+ */
+export function createLockOnReticle(): THREE.Sprite {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  // Outer rotating diamond frame
+  ctx.save();
+  ctx.translate(c, c);
+  ctx.rotate(Math.PI / 4);
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = '#ff4d6d';
+  ctx.strokeRect(-68, -68, 136, 136);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#fecdd3';
+  ctx.strokeRect(-52, -52, 104, 104);
+  ctx.restore();
+
+  // Four crisp crosshair ticks
+  ctx.strokeStyle = '#ff4d6d';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  for (const a of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * 58, c + Math.sin(a) * 58);
+    ctx.lineTo(c + Math.cos(a) * 114, c + Math.sin(a) * 114);
+    ctx.stroke();
+  }
+
+  // "LOCK" crisp tag
+  ctx.fillStyle = '#070e1f';
+  ctx.beginPath();
+  ctx.roundRect(c - 44, c + 78, 88, 30, 15);
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ff4d6d';
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = '800 18px "Oxanium", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('LOCK', c, c + 94);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(5.4, 5.4, 1);
+  sprite.visible = false;
+  sprite.renderOrder = 12;
+  return sprite;
+}

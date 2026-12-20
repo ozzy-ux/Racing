@@ -27,6 +27,11 @@ export interface RaceAudioEngine {
   playFire: (kind: PowerUpType) => void;
   playHit: (shielded: boolean) => void;
   playCountdownTick: (step: 3 | 2 | 1 | 0) => void;
+  playSpinOut: () => void;
+  playOvertake: () => void;
+  playNearMiss: () => void;
+  playLockOn: () => void;
+  playSlingshot: () => void;
   dispose: () => void;
 }
 
@@ -501,6 +506,40 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     }
   };
 
+  const playSpinOut = () => {
+    unlock();
+    // Punchy impact thud + dramatic descending hover-turbine spin wobble
+    playAirBurst(0.45, 780, 120, 0.28);
+    playTone(170, 44, 0.34, 0.28, 'triangle', 0);
+    playTone(540, 180, 0.55, 0.14, 'sine', 0.04);
+    playTone(720, 220, 0.48, 0.08, 'triangle', 0.12);
+  };
+
+  const playOvertake = () => {
+    unlock();
+    playTone(587.33, 587.33, 0.11, 0.09, 'sine', 0);
+    playTone(880.0, 1046.5, 0.18, 0.095, 'triangle', 0.055);
+  };
+
+  const playNearMiss = () => {
+    unlock();
+    playAirBurst(0.18, 1800, 620, 0.16);
+    playTone(1046.5, 1318.5, 0.12, 0.075, 'sine', 0);
+  };
+
+  const playLockOn = () => {
+    unlock();
+    playTone(1244.5, 1244.5, 0.06, 0.07, 'sine', 0);
+    playTone(1567.98, 1567.98, 0.07, 0.06, 'sine', 0.05);
+  };
+
+  const playSlingshot = () => {
+    unlock();
+    playAirBurst(0.42, 420, 1750, 0.22);
+    playTone(329.63, 783.99, 0.28, 0.12, 'triangle', 0);
+    playTone(493.88, 1174.66, 0.32, 0.09, 'sine', 0.04);
+  };
+
   const dispose = () => {
     if (ctx) {
       ctx.close().catch(() => {});
@@ -521,6 +560,11 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     playFire,
     playHit,
     playCountdownTick,
+    playSpinOut,
+    playOvertake,
+    playNearMiss,
+    playLockOn,
+    playSlingshot,
     dispose,
   };
 }

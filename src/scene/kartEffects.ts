@@ -18,6 +18,8 @@ export interface KartEffectsUpdateInput {
 export interface KartEffectsRig {
   group: THREE.Group;
   update: (input: KartEffectsUpdateInput) => void;
+  burstAt: (pos: THREE.Vector3, colorHex: number, count?: number, upwardSpeed?: number) => void;
+  celebrateAt: (pos: THREE.Vector3, up: THREE.Vector3) => void;
   reset: () => void;
   dispose: () => void;
 }
@@ -135,7 +137,34 @@ export function createKartEffects(): KartEffectsRig {
   let ringLife = 0;
   const RING_MAX_LIFE = 0.42;
 
-  group.add(sparkMesh, streakMesh, markMesh, shockRing);
+  // --- 5. Spinning Voxel Debris & Victory Confetti Burst Pool ---
+  const DEBRIS_COUNT = 180;
+  const debrisGeom = new THREE.BoxGeometry(0.36, 0.36, 0.36);
+  const debrisMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: false,
+  });
+  const debrisMesh = new THREE.InstancedMesh(debrisGeom, debrisMat, DEBRIS_COUNT);
+  debrisMesh.frustumCulled = false;
+  debrisMesh.renderOrder = 5;
+
+  const debris: ParticleSlot[] = Array.from({ length: DEBRIS_COUNT }, () => ({
+    active: false,
+    life: 0,
+    maxLife: 0.85,
+    pos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    scale: 1,
+    color: new THREE.Color(0xff4d6d),
+  }));
+  const debrisRot = new Float32Array(DEBRIS_COUNT * 3);
+  const debrisSpin = new Float32Array(DEBRIS_COUNT * 3);
+  const debrisGravity = new Float32Array(DEBRIS_COUNT);
+  let debrisCursor = 0;
+
+  group.add(sparkMesh, streakMesh, markMesh, shockRing, debrisMesh);
 
   // Pre-allocated scratch helpers (zero GC per frame)
   const _mat4 = new THREE.Matrix4();
@@ -167,12 +196,18 @@ export function createKartEffects(): KartEffectsRig {
     markMesh.setMatrixAt(i, _zeroMat4);
     markMesh.setColorAt(i, _colSkid);
   }
+  for (let i = 0; i < DEBRIS_COUNT; i++) {
+    debrisMesh.setMatrixAt(i, _zeroMat4);
+    debrisMesh.setColorAt(i, _colGold);
+  }
   sparkMesh.instanceMatrix.needsUpdate = true;
   streakMesh.instanceMatrix.needsUpdate = true;
   markMesh.instanceMatrix.needsUpdate = true;
+  debrisMesh.instanceMatrix.needsUpdate = true;
   if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
   if (streakMesh.instanceColor) streakMesh.instanceColor.needsUpdate = true;
   if (markMesh.instanceColor) markMesh.instanceColor.needsUpdate = true;
+  if (debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
 
   let prevBoosting = false;
   let sparkAccum = 0;
@@ -229,6 +264,62 @@ export function createKartEffects(): KartEffectsRig {
     ringLife = RING_MAX_LIFE;
   };
 
+  const _euler = new THREE.Euler();
+  const _debrisCol = new THREE.Color();
+  const _confettiPalette = [0xfbbf24, 0x38e8ff, 0xff4d6d, 0xc084fc, 0x34d399, 0xf8fafc];
+
+  const burstAt = (pos: THREE.Vector3, colorHex: number, count = 26, upwardSpeed = 12) => {
+    _debrisCol.setHex(colorHex);
+    for (let k = 0; k < count; k++) {
+      const idx = debrisCursor;
+      debrisCursor = (debrisCursor + 1) % DEBRIS_COUNT;
+      const slot = debris[idx];
+      slot.active = true;
+      slot.life = 0;
+      slot.maxLife = 0.55 + rand() * 0.55;
+      slot.pos.copy(pos);
+      slot.pos.y += 0.6 + rand() * 0.8;
+      const angle = rand() * Math.PI * 2;
+      const spd = 6 + rand() * 16;
+      slot.vel.set(Math.cos(angle) * spd, upwardSpeed * (0.45 + rand() * 0.9), Math.sin(angle) * spd);
+      slot.scale = 0.75 + rand() * 1.15;
+      slot.color.copy(rand() > 0.25 ? _debrisCol : _colWhite);
+      debrisRot[idx * 3] = rand() * 6.28;
+      debrisRot[idx * 3 + 1] = rand() * 6.28;
+      debrisRot[idx * 3 + 2] = rand() * 6.28;
+      debrisSpin[idx * 3] = (rand() - 0.5) * 14;
+      debrisSpin[idx * 3 + 1] = (rand() - 0.5) * 14;
+      debrisSpin[idx * 3 + 2] = (rand() - 0.5) * 14;
+      debrisGravity[idx] = 26;
+    }
+  };
+
+  const celebrateAt = (pos: THREE.Vector3, up: THREE.Vector3) => {
+    for (let k = 0; k < 56; k++) {
+      const idx = debrisCursor;
+      debrisCursor = (debrisCursor + 1) % DEBRIS_COUNT;
+      const slot = debris[idx];
+      slot.active = true;
+      slot.life = 0;
+      slot.maxLife = 1.8 + rand() * 1.4;
+      slot.pos.copy(pos).addScaledVector(up, 2.5 + rand() * 3.5);
+      slot.pos.x += (rand() - 0.5) * 12;
+      slot.pos.z += (rand() - 0.5) * 12;
+      const angle = rand() * Math.PI * 2;
+      const spd = 4 + rand() * 12;
+      slot.vel.set(Math.cos(angle) * spd, 12 + rand() * 16, Math.sin(angle) * spd);
+      slot.scale = 0.7 + rand() * 0.9;
+      slot.color.setHex(_confettiPalette[k % _confettiPalette.length]);
+      debrisRot[idx * 3] = rand() * 6.28;
+      debrisRot[idx * 3 + 1] = rand() * 6.28;
+      debrisRot[idx * 3 + 2] = rand() * 6.28;
+      debrisSpin[idx * 3] = (rand() - 0.5) * 12;
+      debrisSpin[idx * 3 + 1] = (rand() - 0.5) * 12;
+      debrisSpin[idx * 3 + 2] = (rand() - 0.5) * 12;
+      debrisGravity[idx] = 10.5;
+    }
+  };
+
   const reset = () => {
     ringLife = 0;
     shockRing.visible = false;
@@ -245,9 +336,14 @@ export function createKartEffects(): KartEffectsRig {
       markActive[i] = 0;
       markMesh.setMatrixAt(i, _zeroMat4);
     }
+    for (let i = 0; i < DEBRIS_COUNT; i++) {
+      debris[i].active = false;
+      debrisMesh.setMatrixAt(i, _zeroMat4);
+    }
     sparkMesh.instanceMatrix.needsUpdate = true;
     streakMesh.instanceMatrix.needsUpdate = true;
     markMesh.instanceMatrix.needsUpdate = true;
+    debrisMesh.instanceMatrix.needsUpdate = true;
   };
 
   const update = (input: KartEffectsUpdateInput) => {
@@ -439,11 +535,45 @@ export function createKartEffects(): KartEffectsRig {
         shockRing.visible = false;
       }
     }
+    // Advance spinning debris & victory confetti
+    let debrisDirty = false;
+    let debrisColorDirty = false;
+    for (let i = 0; i < DEBRIS_COUNT; i++) {
+      const p = debris[i];
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        debrisMesh.setMatrixAt(i, _zeroMat4);
+        debrisDirty = true;
+        continue;
+      }
+      p.vel.y -= debrisGravity[i] * dt;
+      p.vel.multiplyScalar(1 - Math.min(0.9, dt * (debrisGravity[i] < 15 ? 0.65 : 0.25)));
+      p.pos.addScaledVector(p.vel, dt);
+      debrisRot[i * 3] += debrisSpin[i * 3] * dt;
+      debrisRot[i * 3 + 1] += debrisSpin[i * 3 + 1] * dt;
+      debrisRot[i * 3 + 2] += debrisSpin[i * 3 + 2] * dt;
+      _euler.set(debrisRot[i * 3], debrisRot[i * 3 + 1], debrisRot[i * 3 + 2]);
+      _quat.setFromEuler(_euler);
+      const t = p.life / p.maxLife;
+      const s = p.scale * (1 - t * 0.7);
+      _scale.set(s, s * 0.65, s);
+      _mat4.compose(p.pos, _quat, _scale);
+      debrisMesh.setMatrixAt(i, _mat4);
+      debrisMesh.setColorAt(i, p.color);
+      debrisDirty = true;
+      debrisColorDirty = true;
+    }
+    if (debrisDirty) debrisMesh.instanceMatrix.needsUpdate = true;
+    if (debrisColorDirty && debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
   };
 
   return {
     group,
     update,
+    burstAt,
+    celebrateAt,
     reset,
     dispose: () => {
       sparkGeom.dispose();
@@ -454,6 +584,8 @@ export function createKartEffects(): KartEffectsRig {
       markMat.dispose();
       ringGeom.dispose();
       ringMat.dispose();
+      debrisGeom.dispose();
+      debrisMat.dispose();
     },
   };
 }

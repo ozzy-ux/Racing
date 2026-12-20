@@ -53,6 +53,15 @@
   animation: countdown-pop 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes edge-flash-fade {
+  0% { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+
+.edge-flash-overlay {
+  animation: edge-flash-fade 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 .speed-lines-overlay {
   background: repeating-conic-gradient(
     from 0deg at 50% 50%,

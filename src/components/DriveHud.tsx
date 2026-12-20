@@ -141,8 +141,31 @@ export function DriveHud({
     ? Math.min(0.32, ((telemetry.speedKmh - 175) / 65) * 0.32)
     : 0;
 
+  const flashGradient =
+    telemetry.screenFlash === 'damage'
+      ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(244, 63, 94, 0.58) 100%)'
+      : telemetry.screenFlash === 'shield'
+        ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(103, 232, 249, 0.55) 100%)'
+        : telemetry.screenFlash === 'draft'
+          ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(56, 189, 248, 0.52) 100%)'
+          : telemetry.screenFlash === 'overtake'
+            ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(251, 191, 36, 0.45) 100%)'
+            : telemetry.screenFlash === 'boost'
+              ? 'radial-gradient(circle at 50% 50%, transparent 50%, rgba(251, 191, 36, 0.42) 100%)'
+              : null;
+
   return (
     <>
+      {/* Directional Screen-Edge Vignette Flash (hit, shield block, boost, draft, overtake) */}
+      {flashGradient && (
+        <div
+          key={telemetry.flashId}
+          aria-hidden="true"
+          className="edge-flash-overlay pointer-events-none fixed inset-0 z-[15]"
+          style={{ background: flashGradient }}
+        />
+      )}
+
       {/* 3-Lap Race Complete Results & Standings Overlay */}
       {telemetry.raceFinished && (
         <div
@@ -457,12 +480,26 @@ export function DriveHud({
         </div>
       </div>
 
-      {/* Blur-Style 3-Slot Power-Up Tray & Subtle Event Toast */}
+      {/* Blur-Style 3-Slot Power-Up Tray, Slipstream Gauge & Subtle Event Toast */}
       <div
         className={`pointer-events-none fixed left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2 ${
           isTouchDevice ? 'top-3' : 'bottom-[106px]'
         }`}
       >
+        {(telemetry.drafting || telemetry.draftCharge > 0.05) && (
+          <div className="flex items-center gap-2 rounded-full border border-sky-300/45 bg-[#0b1224]/90 px-3 py-1 shadow-lg shadow-sky-400/20">
+            <span className="font-display text-[10px] font-bold tracking-widest text-sky-300 uppercase">
+              Slipstream
+            </span>
+            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/15">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-sky-200 transition-[width] duration-75"
+                style={{ width: `${Math.round(Math.min(1, telemetry.draftCharge) * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {telemetry.eventToast && (
           <div className="hud-text-shadow rounded-full border border-white/18 bg-[#0b1224]/88 px-3 py-0.5 font-display text-[11px] font-bold tracking-widest text-white uppercase shadow-lg">
             {telemetry.eventToast}
@@ -523,6 +560,11 @@ export function DriveHud({
                   <PowerUpIcon type={meta.type} className="h-5 w-5" />
                 ) : (
                   <span className="h-1.5 w-1.5 rounded-full bg-white/15" aria-hidden="true" />
+                )}
+                {selected && itemType === 'shunt' && telemetry.shuntLocked && (
+                  <span className="absolute -top-2 rounded bg-rose-500 px-1 font-display text-[8px] font-black leading-tight tracking-wider text-white uppercase shadow-sm">
+                    Lock
+                  </span>
                 )}
                 {selected && !isTouchDevice && (
                   <span className="absolute -bottom-1.5 rounded bg-[#071022] px-1 font-mono-tabular text-[9px] font-bold leading-tight text-white ring-1 ring-white/25">
