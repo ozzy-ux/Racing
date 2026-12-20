@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createProceduralTextures } from './textures';
@@ -6,16 +7,32 @@ import { buildRaceTrack } from './trackBuilder';
 import { buildWorldEnvironment } from './worldBuilder';
 import { createSkyAndLighting, LIGHTING_MOODS, LightingMood } from './skyAndLighting';
 import { getTrackMetadata, sampleTrackAt } from './trackMath';
+import { createInitialDriveState, DriveInput, stepDrivePhysics } from './drivePhysics';
+import { createVoxelKartRig, VoxelKartRig } from './voxelCharacters';
 
-export type CameraMode = 'overview' | 'flythrough' | 'overpass' | 'arch' | 'waterfall' | 'orbit';
+export type CameraMode = 'drive' | 'overview' | 'flythrough' | 'overpass' | 'arch' | 'waterfall' | 'orbit';
+
+export interface DriveTelemetry {
+  speedKmh: number;
+  lap: number;
+  driftCharge: number;
+  boosting: boolean;
+  drifting: boolean;
+  t: number;
+  distanceMeters: number;
+}
 
 export interface SkyTrackViewportProps {
   cameraMode: CameraMode;
   lightingMood: LightingMood;
+  driverId: string;
   isPlaying: boolean;
   scrubTarget: number | null;
+  touchInputRef: MutableRefObject<DriveInput>;
+  resetCounter: number;
   onUserOrbit: () => void;
   onProgress: (t: number, distanceMeters: number) => void;
+  onDriveTelemetry: (telemetry: DriveTelemetry) => void;
   onScrubConsumed: () => void;
 }
 
@@ -37,10 +54,14 @@ function detectSoftwareGl(): boolean {
 export function SkyTrackViewport({
   cameraMode,
   lightingMood,
+  driverId,
   isPlaying,
   scrubTarget,
+  touchInputRef,
+  resetCounter,
   onUserOrbit,
   onProgress,
+  onDriveTelemetry,
   onScrubConsumed,
 }: SkyTrackViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -50,35 +71,45 @@ export function SkyTrackViewport({
   const stateRef = useRef({
     cameraMode,
     lightingMood,
+    driverId,
     isPlaying,
     scrubTarget,
+    resetCounter,
     onUserOrbit,
     onProgress,
+    onDriveTelemetry,
     onScrubConsumed,
   });
 
   stateRef.current.cameraMode = cameraMode;
   stateRef.current.lightingMood = lightingMood;
+  stateRef.current.driverId = driverId;
   stateRef.current.isPlaying = isPlaying;
   stateRef.current.scrubTarget = scrubTarget;
+  stateRef.current.resetCounter = resetCounter;
   stateRef.current.onUserOrbit = onUserOrbit;
   stateRef.current.onProgress = onProgress;
+  stateRef.current.onDriveTelemetry = onDriveTelemetry;
   stateRef.current.onScrubConsumed = onScrubConsumed;
 
   // Trigger camera transition when cameraMode or lightingMood changes
   const appliedRef = useRef({
     cameraMode,
     lightingMood,
+    driverId,
+    resetCounter,
     needsPresetMove: true,
     transitionActive: false,
     applyMoodFn: null as null | ((m: LightingMood) => void),
+    swapDriverFn: null as null | ((id: string) => void),
+    resetDriveFn: null as null | (() => void),
   });
 
   useEffect(() => {
     appliedRef.current.cameraMode = cameraMode;
     if (cameraMode !== 'orbit') {
       appliedRef.current.needsPresetMove = true;
-      appliedRef.current.transitionActive = cameraMode !== 'flythrough';
+      appliedRef.current.transitionActive = cameraMode !== 'flythrough' && cameraMode !== 'drive';
     }
   }, [cameraMode]);
 
@@ -86,6 +117,20 @@ export function SkyTrackViewport({
     appliedRef.current.lightingMood = lightingMood;
     appliedRef.current.applyMoodFn?.(lightingMood);
   }, [lightingMood]);
+
+  useEffect(() => {
+    if (appliedRef.current.driverId !== driverId) {
+      appliedRef.current.driverId = driverId;
+      appliedRef.current.swapDriverFn?.(driverId);
+    }
+  }, [driverId]);
+
+  useEffect(() => {
+    if (appliedRef.current.resetCounter !== resetCounter) {
+      appliedRef.current.resetCounter = resetCounter;
+      appliedRef.current.resetDriveFn?.();
+    }
+  }, [resetCounter]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -158,6 +203,28 @@ export function SkyTrackViewport({
     scene.add(track.group);
     scene.add(world.group);
 
+    // Mount active Voxel Zoo kart driver on the circuit
+    let kartRig: VoxelKartRig = createVoxelKartRig(stateRef.current.driverId);
+    scene.add(kartRig.group);
+    let driveState = createInitialDriveState(0.015);
+
+    const swapDriver = (nextId: string) => {
+      scene.remove(kartRig.group);
+      kartRig.dispose();
+      kartRig = createVoxelKartRig(nextId);
+      scene.add(kartRig.group);
+      if (!isSoftwareGl) {
+        renderer.shadowMap.needsUpdate = true;
+      }
+    };
+    appliedRef.current.swapDriverFn = swapDriver;
+
+    const resetDrive = () => {
+      driveState = createInitialDriveState(0.015);
+      appliedRef.current.needsPresetMove = true;
+    };
+    appliedRef.current.resetDriveFn = resetDrive;
+
     const applyMoodAll = (m: LightingMood) => {
       skyRig.applyMood(m, renderer);
       world.applyMood(m);
@@ -187,7 +254,7 @@ export function SkyTrackViewport({
     const totalLen = trackMeta.totalLengthMeters;
 
     // Camera preset targets derived from actual scene landmarks
-    const presets: Record<Exclude<CameraMode, 'flythrough' | 'orbit'>, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
+    const presets: Record<Exclude<CameraMode, 'drive' | 'flythrough' | 'orbit'>, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
       overview: { pos: overviewCamPos, target: overviewTarget },
       overpass: { pos: world.anchors.overpassCamPos, target: world.anchors.overpassTarget },
       arch: {
@@ -197,8 +264,12 @@ export function SkyTrackViewport({
       waterfall: { pos: world.anchors.waterfallCamPos, target: world.anchors.waterfallTarget },
     };
 
-    // Place camera immediately on the initial preset
-    if (stateRef.current.cameraMode !== 'flythrough' && stateRef.current.cameraMode !== 'orbit') {
+    // Place camera immediately on the initial preset (drive handles its own snap on first tick)
+    if (
+      stateRef.current.cameraMode !== 'drive' &&
+      stateRef.current.cameraMode !== 'flythrough' &&
+      stateRef.current.cameraMode !== 'orbit'
+    ) {
       const initPreset = presets[stateRef.current.cameraMode];
       camera.position.copy(initPreset.pos);
       controls.target.copy(initPreset.target);
@@ -208,11 +279,18 @@ export function SkyTrackViewport({
     // Track flythrough progress
     let trackT = 0.015; // Start right approaching the Grand Start/Finish Citadel Gate!
     let lastReportTime = 0;
+    let lastDriveReportTime = 0;
 
-    // Pre-allocated scratch vectors (zero GC in loop)
+    // Pre-allocated scratch vectors & matrix (zero GC in loop)
     const _desiredPos = new THREE.Vector3();
     const _desiredTarget = new THREE.Vector3();
     const _upVec = new THREE.Vector3(0, 1, 0);
+    const _kartPos = new THREE.Vector3();
+    const _kartFwd = new THREE.Vector3();
+    const _kartRight = new THREE.Vector3();
+    const _kartLeft = new THREE.Vector3();
+    const _kartUp = new THREE.Vector3();
+    const _basisMat = new THREE.Matrix4();
 
     const handleResize = () => {
       if (!container) return;
@@ -229,7 +307,14 @@ export function SkyTrackViewport({
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      keys.add(e.key.toLowerCase());
+      const key = e.key.toLowerCase();
+      if (
+        stateRef.current.cameraMode === 'drive' &&
+        (key === ' ' || key.startsWith('arrow'))
+      ) {
+        e.preventDefault();
+      }
+      keys.add(key);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keys.delete(e.key.toLowerCase());
@@ -298,7 +383,142 @@ export function SkyTrackViewport({
         obj.position.y = Math.sin(simTime * 1.4 + i * 0.9) * 0.45;
       }
 
-      if (mode === 'flythrough') {
+      // Compute combined keyboard + touch driving input when in drive mode
+      const kThrottle = keys.has('w') || keys.has('arrowup') ? 1 : 0;
+      const kBrake = keys.has('s') || keys.has('arrowdown') ? 1 : 0;
+      const kLeft = keys.has('a') || keys.has('arrowleft') ? 1 : 0;
+      const kRight = keys.has('d') || keys.has('arrowright') ? 1 : 0;
+      const kDrift = keys.has(' ') || keys.has('shift');
+      const touch = touchInputRef.current;
+
+      const driveInput: DriveInput =
+        mode === 'drive'
+          ? {
+              throttle: Math.max(kThrottle, touch.throttle),
+              brake: Math.max(kBrake, touch.brake),
+              steer: Math.max(-1, Math.min(1, kRight - kLeft + touch.steer)),
+              drift: kDrift || touch.drift,
+            }
+          : { throttle: 0, brake: 0, steer: 0, drift: false };
+
+      if (mode === 'drive') {
+        driveState = stepDrivePhysics(driveState, driveInput, dt, totalLen);
+      }
+
+      // Place and orient the Voxel Kart strictly on the spline surface (visible in ALL views!)
+      const kartFrame = sampleTrackAt(driveState.t);
+      const visualSlip = driveState.driftDir !== 0 ? driveState.driftDir * 0.24 : 0;
+      const totalYaw = driveState.headingOffset + visualSlip;
+      const cosY = Math.cos(totalYaw);
+      const sinY = Math.sin(totalYaw);
+
+      _kartPos.set(
+        kartFrame.position.x + kartFrame.binormal.x * driveState.lateral + kartFrame.normal.x * 0.04,
+        kartFrame.position.y + kartFrame.binormal.y * driveState.lateral + kartFrame.normal.y * 0.04,
+        kartFrame.position.z + kartFrame.binormal.z * driveState.lateral + kartFrame.normal.z * 0.04
+      );
+      _kartFwd
+        .set(
+          kartFrame.tangent.x * cosY + kartFrame.binormal.x * sinY,
+          kartFrame.tangent.y * cosY + kartFrame.binormal.y * sinY,
+          kartFrame.tangent.z * cosY + kartFrame.binormal.z * sinY
+        )
+        .normalize();
+      _kartRight
+        .set(
+          kartFrame.binormal.x * cosY - kartFrame.tangent.x * sinY,
+          kartFrame.binormal.y * cosY - kartFrame.tangent.y * sinY,
+          kartFrame.binormal.z * cosY - kartFrame.tangent.z * sinY
+        )
+        .normalize();
+      _kartUp.set(kartFrame.normal.x, kartFrame.normal.y, kartFrame.normal.z).normalize();
+      // Local kart coords: +X = left (-right), +Y = up, +Z = forward
+      _kartLeft.copy(_kartRight).negate();
+      _basisMat.makeBasis(_kartLeft, _kartUp, _kartFwd);
+      kartRig.group.position.copy(_kartPos);
+      kartRig.group.quaternion.setFromRotationMatrix(_basisMat);
+
+      kartRig.update({
+        wheelSpin: driveState.wheelSpin,
+        steerAngle: driveState.steerAngle,
+        speedRatio: driveState.speed / 62,
+        drifting: driveState.driftDir !== 0,
+        boosting: driveState.boostTimer > 0,
+        braking: driveInput.brake > 0.1 && driveState.speed > 1.5,
+        wallHit: driveState.wallHitTimer > 0,
+        time: simTime,
+        dt,
+      });
+
+      controls.enabled = mode !== 'drive';
+      if (mode === 'drive') {
+        // Dynamic arcade chase camera positioned behind & slightly above the Fox kart
+        const shakeAmt =
+          (driveState.boostTimer > 0 ? 0.18 : 0) + (driveState.wallHitTimer > 0 ? 0.42 : 0);
+        const shakeX = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
+        const shakeY = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
+
+        const chaseBack = 15.6 + (driveState.boostTimer > 0 ? 1.8 : 0) + Math.max(0, driveState.speed) * 0.032;
+        const chaseUp = 7.4;
+        const lookAhead = 18.0;
+
+        _desiredPos.set(
+          _kartPos.x - _kartFwd.x * chaseBack + _kartUp.x * chaseUp + _kartRight.x * shakeX,
+          _kartPos.y - _kartFwd.y * chaseBack + _kartUp.y * chaseUp + _kartUp.y * shakeY,
+          _kartPos.z - _kartFwd.z * chaseBack + _kartUp.z * chaseUp + _kartRight.z * shakeX
+        );
+        _desiredTarget.set(
+          _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * 3.4,
+          _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * 3.4,
+          _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * 3.4
+        );
+
+        if (appliedRef.current.needsPresetMove) {
+          camera.position.copy(_desiredPos);
+          controls.target.copy(_desiredTarget);
+          appliedRef.current.needsPresetMove = false;
+        } else {
+          const posK = 1 - Math.exp(-8.5 * dt);
+          const tgtK = 1 - Math.exp(-12.0 * dt);
+          camera.position.lerp(_desiredPos, posK);
+          controls.target.lerp(_desiredTarget, tgtK);
+        }
+
+        // Smooth horizon roll following track banking (~38%) for exhilaration without nausea
+        _upVec
+          .set(
+            THREE.MathUtils.lerp(0, _kartUp.x, 0.38),
+            THREE.MathUtils.lerp(1, _kartUp.y, 0.38),
+            THREE.MathUtils.lerp(0, _kartUp.z, 0.38)
+          )
+          .normalize();
+        camera.up.lerp(_upVec, 1 - Math.exp(-6.0 * dt)).normalize();
+
+        // Speed-reactive FOV kick
+        const baseFov = 54;
+        const speedBonus = Math.min(8, Math.max(0, driveState.speed / 62) * 8);
+        const boostBonus = driveState.boostTimer > 0 ? 6 : 0;
+        const targetFov = baseFov + speedBonus + boostBonus;
+        if (Math.abs(camera.fov - targetFov) > 0.05) {
+          camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-5.0 * dt));
+          camera.updateProjectionMatrix();
+        }
+        // Keep OrbitControls silent while chasing (do not fire onUserOrbit)
+        camera.lookAt(controls.target);
+
+        if (now - lastDriveReportTime > 70) {
+          lastDriveReportTime = now;
+          stateRef.current.onDriveTelemetry({
+            speedKmh: Math.round(Math.abs(driveState.speed) * 3.6),
+            lap: driveState.lap,
+            driftCharge: driveState.driftCharge,
+            boosting: driveState.boostTimer > 0,
+            drifting: driveState.driftDir !== 0,
+            t: driveState.t,
+            distanceMeters: driveState.distanceDriven,
+          });
+        }
+      } else if (mode === 'flythrough') {
         if (playing) {
           // Comfortable scenic glide (~44 m/s -> full 2.2 km circuit in ~50 seconds)
           const speedMetersPerSec = 44;
@@ -432,6 +652,7 @@ export function SkyTrackViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       track.dispose();
       world.dispose();
+      kartRig.dispose();
       skyRig.dispose();
       textures.dispose();
       renderer.dispose();

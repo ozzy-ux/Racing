@@ -20,6 +20,7 @@ interface ControlDockProps {
 }
 
 const CAMERA_ITEMS: Array<{ id: CameraMode; label: string }> = [
+  { id: 'drive', label: 'Drive' },
   { id: 'overview', label: 'Overview' },
   { id: 'flythrough', label: 'Flythrough' },
   { id: 'overpass', label: 'Overpass' },
@@ -49,8 +50,8 @@ export function ControlDock({
 
   return (
     <div
-      className={`pointer-events-none fixed bottom-4 left-1/2 z-20 flex w-full max-w-[min(980px,95vw)] -translate-x-1/2 flex-col items-center transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-        collapsed ? 'translate-y-[calc(100%-34px)]' : 'translate-y-0'
+      className={`pointer-events-none fixed left-1/2 z-20 flex w-full max-w-[min(980px,95vw)] -translate-x-1/2 flex-col items-center transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        collapsed ? 'bottom-0 translate-y-[calc(100%-30px)]' : 'bottom-4 translate-y-0'
       }`}
     >
       {/* Attached Cinema / Hide Controls Toggle */}
@@ -80,12 +81,12 @@ export function ControlDock({
         aria-label="Scene camera and lighting controls"
         className="pointer-events-auto flex w-full flex-col gap-2.5 rounded-xl border border-white/14 bg-[#0b1224]/90 px-3.5 py-2.5 shadow-2xl shadow-black/50"
       >
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex flex-nowrap items-center justify-between gap-x-3 overflow-x-auto">
           {/* Camera View Switcher */}
           <div
             role="group"
             aria-label="Camera views"
-            className="flex items-center gap-1 overflow-x-auto"
+            className="flex shrink-0 items-center gap-1"
           >
             {CAMERA_ITEMS.map((item) => {
               const active = cameraMode === item.id;

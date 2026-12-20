@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { SkyTrackViewport, CameraMode } from './scene/SkyTrackViewport';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DriveTelemetry, SkyTrackViewport, CameraMode } from './scene/SkyTrackViewport';
 import { LightingMood } from './scene/skyAndLighting';
 import { getTrackMetadata } from './scene/trackMath';
+import { DriveInput } from './scene/drivePhysics';
 import { ControlDock } from './components/ControlDock';
+import { DriveHud } from './components/DriveHud';
+import { LandscapeGuard } from './components/LandscapeGuard';
 
 function readInitialCamera(): CameraMode {
-  if (typeof window === 'undefined') return 'overview';
+  if (typeof window === 'undefined') return 'drive';
   const param = new URLSearchParams(window.location.search).get('camera');
   if (
+    param === 'drive' ||
     param === 'overview' ||
     param === 'flythrough' ||
     param === 'overpass' ||
@@ -16,7 +20,7 @@ function readInitialCamera(): CameraMode {
   ) {
     return param;
   }
-  return 'overview';
+  return 'drive';
 }
 
 function readInitialMood(): LightingMood {
@@ -28,40 +32,87 @@ function readInitialMood(): LightingMood {
   return 'twilight';
 }
 
+function readInitialDriver(): string {
+  if (typeof window === 'undefined') return 'fox';
+  const param = new URLSearchParams(window.location.search).get('driver');
+  return param || 'fox';
+}
+
 const TOUR_ORDER: CameraMode[] = ['overview', 'overpass', 'arch', 'waterfall', 'flythrough'];
+
+const INITIAL_TELEMETRY: DriveTelemetry = {
+  speedKmh: 0,
+  lap: 1,
+  driftCharge: 0,
+  boosting: false,
+  drifting: false,
+  t: 0.015,
+  distanceMeters: 0,
+};
 
 export default function App() {
   const trackMeta = useMemo(() => getTrackMetadata(), []);
   const [cameraMode, setCameraMode] = useState<CameraMode>(readInitialCamera);
   const [lightingMood, setLightingMood] = useState<LightingMood>(readInitialMood);
+  const [driverId, setDriverId] = useState<string>(readInitialDriver);
   const [isPlaying, setIsPlaying] = useState(true);
   const [autoTour, setAutoTour] = useState(false);
   const [progressT, setProgressT] = useState(0.015);
   const [distanceMeters, setDistanceMeters] = useState(0.015 * trackMeta.totalLengthMeters);
   const [scrubTarget, setScrubTarget] = useState<number | null>(null);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerHeight < 520
+  );
+  const [resetCounter, setResetCounter] = useState(0);
+  const [telemetry, setTelemetry] = useState<DriveTelemetry>(INITIAL_TELEMETRY);
+
+  // Keep short mobile landscape viewports clear by auto-collapsing the dock on resize
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerHeight < 520) {
+        setDockCollapsed(true);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const touchInputRef = useRef<DriveInput>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    drift: false,
+  });
 
   // Sync key state attributes to body for accessible/automated state checks
   useEffect(() => {
     document.body.dataset.cameraMode = cameraMode;
     document.body.dataset.lighting = lightingMood;
+    document.body.dataset.driver = driverId;
     document.body.dataset.trackLength = String(Math.round(trackMeta.totalLengthMeters));
-  }, [cameraMode, lightingMood, trackMeta.totalLengthMeters]);
+  }, [cameraMode, lightingMood, driverId, trackMeta.totalLengthMeters]);
 
-  // Keyboard shortcut 'H' to hide/show controls (Cinema Mode)
+  const handleReset = useCallback(() => {
+    setResetCounter((c) => c + 1);
+  }, []);
+
+  // Keyboard shortcuts: 'H' hide HUD, 'R' reset kart in Drive mode, 'Space' pause in flythrough
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key.toLowerCase() === 'h') {
+      const key = e.key.toLowerCase();
+      if (key === 'h') {
         setDockCollapsed((prev) => !prev);
-      } else if (e.key === ' ' && cameraMode === 'flythrough') {
+      } else if (key === 'r' && cameraMode === 'drive') {
+        handleReset();
+      } else if (key === ' ' && cameraMode === 'flythrough') {
         e.preventDefault();
         setIsPlaying((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cameraMode]);
+  }, [cameraMode, handleReset]);
 
   // Auto Tour scenic cycling (~7.5s per vista, 11s for flythrough)
   useEffect(() => {
@@ -90,11 +141,14 @@ export default function App() {
     setDistanceMeters(meters);
   }, []);
 
-  const handleScrub = useCallback((t: number) => {
-    setProgressT(t);
-    setDistanceMeters(t * trackMeta.totalLengthMeters);
-    setScrubTarget(t);
-  }, [trackMeta.totalLengthMeters]);
+  const handleScrub = useCallback(
+    (t: number) => {
+      setProgressT(t);
+      setDistanceMeters(t * trackMeta.totalLengthMeters);
+      setScrubTarget(t);
+    },
+    [trackMeta.totalLengthMeters]
+  );
 
   const handleScrubConsumed = useCallback(() => {
     setScrubTarget(null);
@@ -127,19 +181,23 @@ export default function App() {
       <SkyTrackViewport
         cameraMode={cameraMode}
         lightingMood={lightingMood}
+        driverId={driverId}
         isPlaying={isPlaying}
         scrubTarget={scrubTarget}
+        touchInputRef={touchInputRef}
+        resetCounter={resetCounter}
         onUserOrbit={handleUserOrbit}
         onProgress={handleProgress}
+        onDriveTelemetry={setTelemetry}
         onScrubConsumed={handleScrubConsumed}
       />
 
       {/* Minimal Top-Left Display Title & Unboxed Track Specs */}
-      <header className="pointer-events-none fixed left-6 top-5 z-10 max-w-sm">
-        <h1 className="hud-text-shadow font-display text-2xl font-bold tracking-wide text-white sm:text-3xl">
+      <header className="pointer-events-none fixed left-4 top-4 z-10 max-w-sm pl-[env(safe-area-inset-left,0px)] sm:left-6 sm:top-5">
+        <h1 className="hud-text-shadow font-display text-xl font-bold tracking-wide text-white sm:text-3xl">
           Aether Circuit
         </h1>
-        <p className="hud-text-shadow mt-0.5 flex flex-wrap items-center gap-2 text-xs font-medium text-slate-100/95">
+        <p className="hud-text-shadow mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-100/95 sm:gap-2 sm:text-xs">
           <span className="font-mono-tabular">{kmLabel} km</span>
           <span aria-hidden="true">·</span>
           <span>Voxel Sky Track</span>
@@ -148,10 +206,23 @@ export default function App() {
         </p>
       </header>
 
-      {/* Subtle top-right orbit hint (desktop only, unobtrusive plain text) */}
-      <p className="hud-text-shadow pointer-events-none fixed right-6 top-6 z-10 hidden text-[11px] font-medium text-slate-100/85 sm:block">
-        Drag to orbit · Scroll to zoom · H to hide HUD
-      </p>
+      {/* Subtle top-right orbit hint when in scenic views */}
+      {cameraMode !== 'drive' && (
+        <p className="hud-text-shadow pointer-events-none fixed right-6 top-6 z-10 hidden text-[11px] font-medium text-slate-100/85 sm:block">
+          Drag to orbit · Scroll to zoom · H to hide HUD
+        </p>
+      )}
+
+      {/* Driving HUD (Speedometer, Driver Picker, Touch Controls, Reset) */}
+      {cameraMode === 'drive' && (
+        <DriveHud
+          telemetry={telemetry}
+          driverId={driverId}
+          touchInputRef={touchInputRef}
+          onSelectDriver={setDriverId}
+          onReset={handleReset}
+        />
+      )}
 
       {/* Unified Collapsible Bottom Control Dock */}
       <ControlDock
@@ -170,6 +241,9 @@ export default function App() {
         onScrub={handleScrub}
         onToggleCollapsed={() => setDockCollapsed((c) => !c)}
       />
+
+      {/* Landscape orientation auto-lock + rotate-phone fallback */}
+      <LandscapeGuard />
     </main>
   );
 }
