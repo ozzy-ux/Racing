@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -51,7 +51,14 @@ function detectSoftwareGl(): boolean {
   }
 }
 
-export function SkyTrackViewport({
+function detectMobileGpu(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const touch = (navigator.maxTouchPoints ?? 0) > 0;
+  return coarse || touch || Math.min(window.innerWidth, window.innerHeight) < 600;
+}
+
+export const SkyTrackViewport = memo(function SkyTrackViewport({
   cameraMode,
   lightingMood,
   driverId,
@@ -137,21 +144,21 @@ export function SkyTrackViewport({
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareGl();
+    const isMobile = detectMobileGpu();
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
+    const maxDpr = isSoftwareGl || isMobile ? 1 : Math.min(window.devicePixelRatio, 1.5);
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: !isSoftwareGl && !isMobile,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = LIGHTING_MOODS[stateRef.current.lightingMood].exposure;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(maxDpr);
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = false;
     renderer.domElement.setAttribute('data-testid', 'sky-track-canvas');
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -198,7 +205,7 @@ export function SkyTrackViewport({
     const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, stateRef.current.lightingMood);
     const textures = createProceduralTextures(renderer);
     const track = buildRaceTrack(textures);
-    const world = buildWorldEnvironment();
+    const world = buildWorldEnvironment({ isMobile });
 
     scene.add(track.group);
     scene.add(world.group);
@@ -213,9 +220,6 @@ export function SkyTrackViewport({
       kartRig.dispose();
       kartRig = createVoxelKartRig(nextId);
       scene.add(kartRig.group);
-      if (!isSoftwareGl) {
-        renderer.shadowMap.needsUpdate = true;
-      }
     };
     appliedRef.current.swapDriverFn = swapDriver;
 
@@ -237,9 +241,6 @@ export function SkyTrackViewport({
         } else {
           mat.emissiveIntensity = Math.min(1.5, glow * 1.4);
         }
-      }
-      if (!isSoftwareGl) {
-        renderer.shadowMap.needsUpdate = true;
       }
     };
     appliedRef.current.applyMoodFn = applyMoodAll;
@@ -280,6 +281,7 @@ export function SkyTrackViewport({
     let trackT = 0.015; // Start right approaching the Grand Start/Finish Citadel Gate!
     let lastReportTime = 0;
     let lastDriveReportTime = 0;
+    let lastTelemetrySig = '';
 
     // Pre-allocated scratch vectors & matrix (zero GC in loop)
     const _desiredPos = new THREE.Vector3();
@@ -299,7 +301,9 @@ export function SkyTrackViewport({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+      renderer.setPixelRatio(
+        isSoftwareGl || detectMobileGpu() ? 1 : Math.min(window.devicePixelRatio, 1.5)
+      );
     };
     window.addEventListener('resize', handleResize);
 
@@ -507,17 +511,25 @@ export function SkyTrackViewport({
         // Keep OrbitControls silent while chasing (do not fire onUserOrbit)
         camera.lookAt(controls.target);
 
-        if (now - lastDriveReportTime > 70) {
+        if (now - lastDriveReportTime > 90) {
           lastDriveReportTime = now;
-          stateRef.current.onDriveTelemetry({
-            speedKmh: Math.round(Math.abs(driveState.speed) * 3.6),
-            lap: driveState.lap,
-            driftCharge: driveState.driftCharge,
-            boosting: driveState.boostTimer > 0,
-            drifting: driveState.driftDir !== 0,
-            t: driveState.t,
-            distanceMeters: driveState.distanceDriven,
-          });
+          const speedKmh = Math.round(Math.abs(driveState.speed) * 3.6);
+          const boosting = driveState.boostTimer > 0;
+          const drifting = driveState.driftDir !== 0;
+          const chargeStep = Math.round(driveState.driftCharge * 20);
+          const sig = `${speedKmh}|${driveState.lap}|${boosting ? 1 : 0}|${drifting ? 1 : 0}|${chargeStep}`;
+          if (sig !== lastTelemetrySig) {
+            lastTelemetrySig = sig;
+            stateRef.current.onDriveTelemetry({
+              speedKmh,
+              lap: driveState.lap,
+              driftCharge: driveState.driftCharge,
+              boosting,
+              drifting,
+              t: driveState.t,
+              distanceMeters: driveState.distanceDriven,
+            });
+          }
         }
       } else if (mode === 'flythrough') {
         if (playing) {
@@ -675,4 +687,4 @@ export function SkyTrackViewport({
   }
 
   return <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />;
-}
+});

@@ -477,6 +477,37 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
   const m4 = new THREE.Matrix4();
   const col = new THREE.Color();
 
+  // Crisp fake contact shadow decal sitting flush beneath the kart (sharper & way faster than PCF shadows)
+  const shadowCanvas = document.createElement('canvas');
+  shadowCanvas.width = 64;
+  shadowCanvas.height = 64;
+  const sctx = shadowCanvas.getContext('2d');
+  if (sctx) {
+    const grad = sctx.createRadialGradient(32, 32, 6, 32, 32, 31);
+    grad.addColorStop(0, 'rgba(6, 10, 24, 0.62)');
+    grad.addColorStop(0.58, 'rgba(6, 10, 24, 0.34)');
+    grad.addColorStop(1, 'rgba(6, 10, 24, 0.0)');
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 64, 64);
+  }
+  const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+  const shadowGeo = trackGeo(new THREE.PlaneGeometry(28, 34));
+  const shadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const blobShadow = new THREE.Mesh(shadowGeo, shadowMat);
+  blobShadow.rotation.x = -Math.PI / 2;
+  blobShadow.position.set(0, 0.08, 0.3);
+  blobShadow.name = 'KartContactShadow';
+  inner.add(blobShadow);
+
   // Build seated driver rig
   const driverRoot = new THREE.Group();
   // Seat cushion sits at y=2..3; driver legs bent forward in cockpit
@@ -511,8 +542,8 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
         col.setHex(c).multiplyScalar(0.93 + hashVoxel(x + seed, y, z) * 0.1);
         mesh.setColorAt(j, col);
       });
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       pg.add(mesh);
     }
     parts[name] = pg;
@@ -602,15 +633,11 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
 
   const makeBoxMat = (color: number, emissive = 0, emissiveIntensity = 0) =>
     trackMat(
-      emissive
-        ? new THREE.MeshStandardMaterial({
-            color,
-            emissive,
-            emissiveIntensity,
-            roughness: 0.35,
-            metalness: 0.1,
-          })
-        : new THREE.MeshLambertMaterial({ color })
+      new THREE.MeshLambertMaterial(
+        emissive
+          ? { color, emissive, emissiveIntensity }
+          : { color }
+      )
     );
 
   const addBox = (
@@ -621,14 +648,11 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     y: number,
     z: number,
     mat: THREE.Material,
-    parent: THREE.Object3D = car,
-    shadow = true
+    parent: THREE.Object3D = car
   ) => {
     const geo = trackGeo(new THREE.BoxGeometry(w, h, d));
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z);
-    mesh.castShadow = shadow;
-    mesh.receiveShadow = shadow;
     parent.add(mesh);
     return mesh;
   };
@@ -656,13 +680,13 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
   // Twin rear voxel exhaust pipes with boost glow rings
   [-3.8, 3.8].forEach((ex) => {
     addBox(2.2, 2.2, 2.8, ex, 3.6, -10.8, exhaustMat);
-    addBox(1.6, 1.6, 0.6, ex, 3.6, -12.3, glowTipMat, car, false);
+    addBox(1.6, 1.6, 0.6, ex, 3.6, -12.3, glowTipMat, car);
   });
 
   // Headlights & Taillights
   [-5.5, 5.5].forEach((lx) => {
-    addBox(2.2, 1.5, 0.6, lx, 4, 12.1, headlightMat, car, false);
-    addBox(2.4, 1.1, 0.6, lx, 3.5, -10.1, taillightMat, car, false);
+    addBox(2.2, 1.5, 0.6, lx, 4, 12.1, headlightMat, car);
+    addBox(2.4, 1.1, 0.6, lx, 3.5, -10.1, taillightMat, car);
   });
 
   // Wheels (local +Z is forward, +X is left, -X is right)
@@ -685,9 +709,8 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
 
     const tire = new THREE.Mesh(tireGeo, wheelMat);
     tire.rotation.z = Math.PI / 2;
-    tire.castShadow = true;
     spinG.add(tire);
-    addBox(2.3, 0.9, 4, 0, 0, 0, hubMat, spinG, false);
+    addBox(2.3, 0.9, 4, 0, 0, 0, hubMat, spinG);
 
     car.add(steerG);
     spinGroups.push(spinG);
@@ -701,10 +724,10 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
   car.add(steeringMount);
   const steeringWheel = new THREE.Group();
   steeringMount.add(steeringWheel);
-  addBox(8, 0.7, 0.7, 0, 3, 0, chassisMat, steeringWheel, false);
-  addBox(8, 0.7, 0.7, 0, -3, 0, chassisMat, steeringWheel, false);
-  addBox(0.7, 6.7, 0.7, -4, 0, 0, chassisMat, steeringWheel, false);
-  addBox(0.7, 6.7, 0.7, 4, 0, 0, chassisMat, steeringWheel, false);
+  addBox(8, 0.7, 0.7, 0, 3, 0, chassisMat, steeringWheel);
+  addBox(8, 0.7, 0.7, 0, -3, 0, chassisMat, steeringWheel);
+  addBox(0.7, 6.7, 0.7, -4, 0, 0, chassisMat, steeringWheel);
+  addBox(0.7, 6.7, 0.7, 4, 0, 0, chassisMat, steeringWheel);
 
   // Subtle voxel boost / drift spark trail attached inside car local space (cheap InstancedMesh)
   const SPARK_COUNT = 24;
@@ -851,6 +874,7 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
   };
 
   const dispose = () => {
+    shadowTex.dispose();
     geometries.forEach((g) => g.dispose());
     materials.forEach((m) => m.dispose());
   };

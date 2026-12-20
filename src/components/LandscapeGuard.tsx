@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { Maximize2, Smartphone } from 'lucide-react';
 
 async function tryLockLandscape(): Promise<boolean> {
@@ -24,7 +24,7 @@ function checkNeedsRotate(): boolean {
   return isCoarse || window.innerWidth < 768;
 }
 
-export function LandscapeGuard() {
+export const LandscapeGuard = memo(function LandscapeGuard() {
   const [needsRotate, setNeedsRotate] = useState<boolean>(checkNeedsRotate);
   const [dismissed, setDismissed] = useState(false);
 
@@ -111,4 +111,4 @@ export function LandscapeGuard() {
       </div>
     </div>
   );
-}
+});

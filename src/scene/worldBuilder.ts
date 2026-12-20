@@ -572,7 +572,8 @@ function buildVoxelCloud(
 /**
  * Builds the complete floating voxel archipelago around the 2.2 km sky race track.
  */
-export function buildWorldEnvironment(): WorldBuildResult {
+export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBuildResult {
+  const isMobile = Boolean(options?.isMobile);
   const group = new THREE.Group();
   group.name = 'VoxelWorld';
   const rng = createSeededRandom(2026);
@@ -581,17 +582,13 @@ export function buildWorldEnvironment(): WorldBuildResult {
 
   const trackSamples: TrackFrame[] = sampleTrackArray(260);
 
-  // Shared PBR voxel materials
-  const solidMat = new THREE.MeshStandardMaterial({
+  // Shared lightweight Lambert voxel materials (baked vertex AO delivers crisp depth without PBR cost!)
+  const solidMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.86,
-    metalness: 0.04,
   });
 
-  const crystalMat = new THREE.MeshStandardMaterial({
+  const crystalMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.16,
-    metalness: 0.16,
   });
   const crystalGlowUniform = { value: 0.85 };
   crystalMat.onBeforeCompile = (shader) => {
@@ -605,10 +602,8 @@ export function buildWorldEnvironment(): WorldBuildResult {
       );
   };
 
-  const waterPoolMat = new THREE.MeshStandardMaterial({
+  const waterPoolMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.14,
-    metalness: 0.14,
   });
   const waterGlowUniform = { value: 0.72 };
   waterPoolMat.onBeforeCompile = (shader) => {
@@ -1051,18 +1046,20 @@ export function buildWorldEnvironment(): WorldBuildResult {
     group.add(aqMesh);
   }
 
-  // --- 4d. 3 Hero Localized Colored Point Lights (lighter per-pixel PBR cost, rich bounce!) ---
+  // --- 4d. Localized Colored Point Lights (desktop only; skipped on mobile for fast per-pixel shading!) ---
   const ptDefs: Array<{ x: number; y: number; z: number; color: number; intensity: number; dist: number }> = [
     { x: -55, y: 122, z: -62, color: 0xa855f7, intensity: 1600, dist: 230 }, // Central Sanctum amethyst
     { x: 165, y: 48, z: -22, color: 0x22d3ee, intensity: 1250, dist: 195 },  // East Waterfall cyan
     { x: -102, y: 68, z: -210, color: 0xf43f5e, intensity: 1050, dist: 180 }, // Crystal Tunnel coral-magenta
   ];
   const pointLights: THREE.PointLight[] = [];
-  for (const pd of ptDefs) {
-    const pl = new THREE.PointLight(pd.color, pd.intensity, pd.dist, 2);
-    pl.position.set(pd.x, pd.y, pd.z);
-    group.add(pl);
-    pointLights.push(pl);
+  if (!isMobile) {
+    for (const pd of ptDefs) {
+      const pl = new THREE.PointLight(pd.color, pd.intensity, pd.dist, 2);
+      pl.position.set(pd.x, pd.y, pd.z);
+      group.add(pl);
+      pointLights.push(pl);
+    }
   }
 
   // --- 5. Seamless Layered Voxel Cloud Sea Horizon + Upper Horizon Puffs ---
@@ -1465,48 +1462,69 @@ export function buildWorldEnvironment(): WorldBuildResult {
   }
   group.updateMatrixWorld(true);
 
+  const _centerTmp = new THREE.Vector3();
+  const _boxTmp = new THREE.Box3();
+
+  // Merge static meshes by material into 4 spatial quadrants (NW/NE/SW/SE) so Three.js
+  // frustum-culls ~60-70% of unseen island triangles behind the camera during Drive mode!
   const batchStaticByMat = (
     name: string,
     mat: THREE.Material,
-    castShadowFilter?: boolean,
-    receiveShadow?: boolean
+    quadrantSplit: boolean
   ) => {
-    const geoms: THREE.BufferGeometry[] = [];
-    const toRemove: THREE.Mesh[] = [];
+    const buckets: Array<{ geoms: THREE.BufferGeometry[]; meshes: THREE.Mesh[] }> = quadrantSplit
+      ? [
+          { geoms: [], meshes: [] },
+          { geoms: [], meshes: [] },
+          { geoms: [], meshes: [] },
+          { geoms: [], meshes: [] },
+        ]
+      : [{ geoms: [], meshes: [] }];
+
     group.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
       if (skipSet.has(obj) || obj.material !== mat) return;
-      if (castShadowFilter !== undefined && obj.castShadow !== castShadowFilter) return;
       const g = obj.geometry.clone();
       g.applyMatrix4(obj.matrixWorld);
-      geoms.push(g);
-      toRemove.push(obj);
+      let bIdx = 0;
+      if (quadrantSplit) {
+        g.computeBoundingBox();
+        if (g.boundingBox) {
+          _boxTmp.copy(g.boundingBox);
+          _boxTmp.getCenter(_centerTmp);
+          bIdx = (_centerTmp.x >= 0 ? 1 : 0) + (_centerTmp.z >= 0 ? 2 : 0);
+        }
+      }
+      buckets[bIdx].geoms.push(g);
+      buckets[bIdx].meshes.push(obj);
     });
-    if (geoms.length < 2) {
-      geoms.forEach((g) => g.dispose());
-      return;
+
+    for (let q = 0; q < buckets.length; q++) {
+      const bucket = buckets[q];
+      if (bucket.geoms.length === 0) continue;
+      if (bucket.geoms.length === 1) {
+        bucket.geoms[0].dispose();
+        continue;
+      }
+      const merged = mergeGeometries(bucket.geoms, false);
+      bucket.geoms.forEach((g) => g.dispose());
+      if (!merged) continue;
+      merged.computeBoundingSphere();
+      disposables.geoms.push(merged);
+      for (const m of bucket.meshes) {
+        m.parent?.remove(m);
+      }
+      const batchMesh = new THREE.Mesh(merged, mat);
+      batchMesh.name = quadrantSplit ? `${name}_Q${q}` : name;
+      group.add(batchMesh);
     }
-    const merged = mergeGeometries(geoms, false);
-    geoms.forEach((g) => g.dispose());
-    if (!merged) return;
-    merged.computeBoundingSphere();
-    disposables.geoms.push(merged);
-    for (const m of toRemove) {
-      m.parent?.remove(m);
-    }
-    const batchMesh = new THREE.Mesh(merged, mat);
-    batchMesh.name = name;
-    batchMesh.castShadow = !!castShadowFilter;
-    batchMesh.receiveShadow = !!receiveShadow;
-    group.add(batchMesh);
   };
 
-  batchStaticByMat('WorldSolidCastShadowBatch', solidMat, true, true);
-  batchStaticByMat('WorldSolidNoShadowBatch', solidMat, false, false);
-  batchStaticByMat('WorldCrystalsBatch', crystalMat, false, false);
-  batchStaticByMat('WorldWaterPoolsBatch', waterPoolMat, false, false);
-  batchStaticByMat('WorldWaterfallsBatch', waterfallShaderMat, false, false);
-  batchStaticByMat('WorldWaterfallVeilsBatch', glowVeilMat, false, false);
+  batchStaticByMat('WorldSolidBatch', solidMat, true);
+  batchStaticByMat('WorldCrystalsBatch', crystalMat, true);
+  batchStaticByMat('WorldWaterPoolsBatch', waterPoolMat, true);
+  batchStaticByMat('WorldWaterfallsBatch', waterfallShaderMat, false);
+  batchStaticByMat('WorldWaterfallVeilsBatch', glowVeilMat, false);
 
   // Batch 42 clouds into 3 gentle drift bands (42 -> 3 draw calls!)
   const cloudBands: Array<{ geoms: THREE.BufferGeometry[]; meshes: THREE.Mesh[]; speed: number }> = [

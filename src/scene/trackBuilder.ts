@@ -13,7 +13,7 @@ import { ProceduralTextureSet } from './textures';
 
 export interface TrackBuildResult {
   group: THREE.Group;
-  emissiveMaterials: THREE.MeshStandardMaterial[];
+  emissiveMaterials: THREE.MeshLambertMaterial[];
   animatedCrystals: THREE.Object3D[];
   dispose: () => void;
 }
@@ -48,11 +48,9 @@ function frameToMatrix(frame: TrackFrame, out = new THREE.Matrix4()): THREE.Matr
  * Creates a vibrant emissive PBR material whose glow multiplies by per-vertex color
  * instead of washing everything out to flat white.
  */
-function createGlowingVoxelMaterial(initialIntensity: number): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({
+function createGlowingVoxelMaterial(initialIntensity: number): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.16,
-    metalness: 0.14,
   });
   mat.userData.glowIntensity = { value: initialIntensity };
   mat.onBeforeCompile = (shader) => {
@@ -79,7 +77,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
-  const emissiveMaterials: THREE.MeshStandardMaterial[] = [];
+  const emissiveMaterials: THREE.MeshLambertMaterial[] = [];
   const animatedCrystals: THREE.Object3D[] = [];
 
   const meta = getTrackMetadata();
@@ -135,19 +133,18 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   roadGeom.setIndex(roadIdx);
   geometries.push(roadGeom);
 
-  const roadMat = new THREE.MeshStandardMaterial({
+  const roadMat = new THREE.MeshLambertMaterial({
     color: 0xffffff, // Never darken mapped albedo texture
     map: textures.roadAlbedo,
-    roughnessMap: textures.roadRoughness,
     bumpMap: textures.roadBump,
-    bumpScale: 0.18,
-    roughness: 0.78,
-    metalness: 0.12,
+    bumpScale: 0.14,
+    emissive: 0x6b7c9e,
+    emissiveMap: textures.roadAlbedo,
+    emissiveIntensity: 0.85,
   });
   materials.push(roadMat);
 
   const roadMesh = new THREE.Mesh(roadGeom, roadMat);
-  roadMesh.receiveShadow = true;
   roadMesh.name = 'TrackRoadSurface';
   group.add(roadMesh);
 
@@ -215,17 +212,16 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   deckGeom.computeVertexNormals();
   geometries.push(deckGeom);
 
-  const deckMat = new THREE.MeshStandardMaterial({
+  const deckMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.deckSideAlbedo,
-    roughness: 0.86,
-    metalness: 0.14,
+    emissive: 0x455678,
+    emissiveMap: textures.deckSideAlbedo,
+    emissiveIntensity: 0.55,
   });
   materials.push(deckMat);
 
   const deckMesh = new THREE.Mesh(deckGeom, deckMat);
-  deckMesh.castShadow = true;
-  deckMesh.receiveShadow = true;
   deckMesh.name = 'TrackDeckBody';
   group.add(deckMesh);
 
@@ -234,12 +230,10 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   materials.push(cyanRailMat);
   emissiveMaterials.push(cyanRailMat);
 
-  const amberRailMat = new THREE.MeshStandardMaterial({
+  const amberRailMat = new THREE.MeshLambertMaterial({
     color: 0xfbbf24,
     emissive: 0xf59e0b,
     emissiveIntensity: 1.25,
-    roughness: 0.25,
-    metalness: 0.1,
   });
   materials.push(amberRailMat);
   emissiveMaterials.push(amberRailMat);
@@ -317,10 +311,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const lanternTopGeom = new THREE.BoxGeometry(1.35, 1.1, 1.35);
   geometries.push(postGeom, ribGeom, lanternTopGeom);
 
-  const darkStoneMat = new THREE.MeshStandardMaterial({
+  const darkStoneMat = new THREE.MeshLambertMaterial({
     color: 0x36415c,
-    roughness: 0.85,
-    metalness: 0.15,
   });
   materials.push(darkStoneMat);
 
@@ -568,31 +560,26 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const gateGlowGeom = buildVoxelGeometry(gateGlowGrid, gateVoxelSize, true);
   geometries.push(gateStoneGeom, gateGlowGeom);
 
-  const voxVertexMat = new THREE.MeshStandardMaterial({
+  const voxVertexMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.82,
-    metalness: 0.08,
   });
   const voxGlowMat = createGlowingVoxelMaterial(0.85);
   materials.push(voxVertexMat, voxGlowMat);
   emissiveMaterials.push(voxGlowMat);
 
   const gateMesh = new THREE.Mesh(gateStoneGeom, voxVertexMat);
-  gateMesh.castShadow = true;
-  gateMesh.receiveShadow = true;
   const gateGlowMesh = new THREE.Mesh(gateGlowGeom, voxGlowMat);
   archGroup.add(gateMesh, gateGlowMesh);
 
   // Checkered voxel banner plane spanning front & back faces of the gate
   const bannerGeom = new THREE.PlaneGeometry(TRACK_WIDTH + 3.5, 4.6);
   geometries.push(bannerGeom);
-  const bannerMat = new THREE.MeshStandardMaterial({
+  const bannerMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.finishBanner,
     emissive: 0xffffff,
     emissiveMap: textures.finishBanner,
     emissiveIntensity: 0.25,
-    roughness: 0.45,
     side: THREE.DoubleSide,
   });
   materials.push(bannerMat);
@@ -709,15 +696,12 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   curbRibbonGeom.setIndex(curbIdxArr);
   curbRibbonGeom.computeVertexNormals();
   geometries.push(curbRibbonGeom);
-  const curbMat = new THREE.MeshStandardMaterial({
+  const curbMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.72,
-    metalness: 0.06,
   });
   materials.push(curbMat);
   if (curbIdxArr.length > 0) {
     const curbsMesh = new THREE.Mesh(curbRibbonGeom, curbMat);
-    curbsMesh.receiveShadow = true;
     curbsMesh.name = 'TrackCornerCurbs';
     group.add(curbsMesh);
   }
@@ -856,13 +840,12 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   // --- 9. Curved Hairpin Chevron Billboards on Outer Edge of Sharp Turns ---
   const chevGeom = new THREE.BoxGeometry(5.6, 2.9, 0.65);
   geometries.push(chevGeom);
-  const chevMat = new THREE.MeshStandardMaterial({
+  const chevMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.chevronSign,
     emissive: 0xffffff,
     emissiveMap: textures.chevronSign,
     emissiveIntensity: 0.45,
-    roughness: 0.35,
   });
   materials.push(chevMat);
   emissiveMaterials.push(chevMat);

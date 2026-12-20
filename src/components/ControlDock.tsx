@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ChevronDown, ChevronUp, Compass, Pause, Play } from 'lucide-react';
 import { CameraMode } from '../scene/SkyTrackViewport';
 import { LIGHTING_MOODS, LightingMood } from '../scene/skyAndLighting';
@@ -30,7 +31,7 @@ const CAMERA_ITEMS: Array<{ id: CameraMode; label: string }> = [
 
 const MOOD_ITEMS: LightingMood[] = ['twilight', 'daybreak', 'starlight'];
 
-export function ControlDock({
+export const ControlDock = memo(function ControlDock({
   cameraMode,
   lightingMood,
   isPlaying,
@@ -193,4 +194,4 @@ export function ControlDock({
       </div>
     </div>
   );
-}
+});

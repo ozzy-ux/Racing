@@ -172,6 +172,9 @@ export default function App() {
     });
   }, []);
 
+  const handleTogglePlay = useCallback(() => setIsPlaying((p) => !p), []);
+  const handleToggleCollapsed = useCallback(() => setDockCollapsed((c) => !c), []);
+
   const kmLabel = (trackMeta.totalLengthMeters / 1000).toFixed(2);
   const elevLabel = Math.round(trackMeta.elevationSpanMeters);
 
@@ -236,10 +239,10 @@ export default function App() {
         collapsed={dockCollapsed}
         onCameraModeChange={handleCameraModeChange}
         onLightingMoodChange={setLightingMood}
-        onTogglePlay={() => setIsPlaying((p) => !p)}
+        onTogglePlay={handleTogglePlay}
         onToggleAutoTour={handleToggleAutoTour}
         onScrub={handleScrub}
-        onToggleCollapsed={() => setDockCollapsed((c) => !c)}
+        onToggleCollapsed={handleToggleCollapsed}
       />
 
       {/* Landscape orientation auto-lock + rotate-phone fallback */}

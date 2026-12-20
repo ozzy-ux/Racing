@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 export type LightingMood = 'twilight' | 'daybreak' | 'starlight';
 
@@ -41,16 +40,16 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     starIntensity: 0.65,
     fogColor: 0x6f6899,
     fogDensity: 0.00095,
-    keyColor: 0xffc89e,
-    keyIntensity: 2.35,
-    hemiSky: 0x8fb0f5,
-    hemiGround: 0x454073,
-    hemiIntensity: 1.25,
-    rimColor: 0x5ce1ff,
-    rimIntensity: 0.85,
-    exposure: 1.12,
-    cloudTint: 0xeed4e0,
-    crystalEmissive: 0.85,
+    keyColor: 0xffd2a8,
+    keyIntensity: 2.75,
+    hemiSky: 0xc8daff,
+    hemiGround: 0x9b8ec8,
+    hemiIntensity: 2.45,
+    rimColor: 0x7ce8ff,
+    rimIntensity: 1.35,
+    exposure: 1.24,
+    cloudTint: 0xf4dde8,
+    crystalEmissive: 0.88,
     waterfallGlow: 1.05,
   },
   daybreak: {
@@ -65,17 +64,17 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     starIntensity: 0.0,
     fogColor: 0xaad3ed,
     fogDensity: 0.00084,
-    keyColor: 0xffebc0,
-    keyIntensity: 2.95,
-    hemiSky: 0x91d0ff,
-    hemiGround: 0x4c6278,
-    hemiIntensity: 1.15,
-    rimColor: 0x62e3ff,
-    rimIntensity: 0.65,
-    exposure: 1.04,
-    cloudTint: 0xe6effa,
-    crystalEmissive: 0.68,
-    waterfallGlow: 0.92,
+    keyColor: 0xffefc6,
+    keyIntensity: 3.1,
+    hemiSky: 0xd0eaff,
+    hemiGround: 0x96b6d2,
+    hemiIntensity: 2.35,
+    rimColor: 0x7ce8ff,
+    rimIntensity: 1.05,
+    exposure: 1.12,
+    cloudTint: 0xecf3fc,
+    crystalEmissive: 0.72,
+    waterfallGlow: 0.95,
   },
   starlight: {
     label: 'Starlight',
@@ -89,16 +88,16 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     starIntensity: 1.0,
     fogColor: 0x173252,
     fogDensity: 0.00105,
-    keyColor: 0x9fd0ff,
-    keyIntensity: 1.55,
-    hemiSky: 0x4b74bd,
-    hemiGround: 0x21294d,
-    hemiIntensity: 0.95,
-    rimColor: 0x22e8ff,
-    rimIntensity: 1.05,
-    exposure: 1.18,
-    cloudTint: 0x4b6891,
-    crystalEmissive: 1.12,
+    keyColor: 0xabd6ff,
+    keyIntensity: 1.95,
+    hemiSky: 0x86adeb,
+    hemiGround: 0x526e99,
+    hemiIntensity: 2.1,
+    rimColor: 0x4beeff,
+    rimIntensity: 1.45,
+    exposure: 1.28,
+    cloudTint: 0x6280ab,
+    crystalEmissive: 1.15,
     waterfallGlow: 1.28,
   },
 };
@@ -197,15 +196,9 @@ const SKY_FRAG = `
 export function createSkyAndLighting(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
-  isSoftwareGl: boolean,
+  _isSoftwareGl: boolean,
   initialMood: LightingMood
 ): SkyAndLightingRig {
-  // Mandatory studio PMREM reflection environment for crisp crystal & metal sheen
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environment = envTex;
-  pmrem.dispose();
-
   const m = LIGHTING_MOODS[initialMood];
 
   const skyGeo = new THREE.SphereGeometry(1450, 32, 20);
@@ -241,20 +234,6 @@ export function createSkyAndLighting(
 
   const keyLight = new THREE.DirectionalLight(m.keyColor, m.keyIntensity);
   keyLight.position.set(m.sunDir[0] * 450, m.sunDir[1] * 450 + 180, m.sunDir[2] * 450);
-  if (!isSoftwareGl) {
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
-    const d = 310;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.camera.near = 60;
-    keyLight.shadow.camera.far = 950;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.35;
-  }
   scene.add(keyLight);
 
   const rimLight = new THREE.DirectionalLight(m.rimColor, m.rimIntensity);
@@ -306,7 +285,6 @@ export function createSkyAndLighting(
     dispose: () => {
       skyGeo.dispose();
       skyMat.dispose();
-      envTex.dispose();
     },
   };
 }
