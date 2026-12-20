@@ -77,15 +77,15 @@ const BOOST_PAD_FRAG = `
     // Smooth entry/exit fade
     float endFade = smoothstep(0.0, 0.12, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
 
-    // Vibrant electric cyan -> solar gold -> hot white core palette
-    vec3 baseCol = vec3(0.04, 0.22, 0.42);
-    vec3 cyanCol = vec3(0.18, 0.94, 1.0);
-    vec3 goldCol = vec3(1.0, 0.82, 0.26);
+    // Warm solar-gold & sunlit turquoise temple boost pad palette
+    vec3 baseCol = vec3(0.28, 0.16, 0.06);
+    vec3 goldCol = vec3(1.0, 0.78, 0.24);
+    vec3 aquaCol = vec3(0.28, 0.9, 0.86);
     float pulse = 0.88 + 0.12 * sin(uTime * 6.5 - vUv.y * 10.0);
 
-    vec3 col = mix(baseCol, cyanCol, chev * 0.95);
-    col = mix(col, goldCol, chevCore * 0.85);
-    col = mix(col, vec3(0.96, 0.99, 1.0), border * 0.9 + chevCore * 0.35);
+    vec3 col = mix(baseCol, goldCol, chev * 0.95);
+    col = mix(col, aquaCol, chevCore * 0.65);
+    col = mix(col, vec3(1.0, 0.97, 0.88), border * 0.9 + chevCore * 0.35);
     col *= pulse * uGlow;
 
     float alpha = (0.42 * innerMask + chev * 0.58 * innerMask + border * 0.85) * endFade;
@@ -263,9 +263,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const deckMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.deckSideAlbedo,
-    emissive: 0x455678,
+    emissive: 0x9b8060,
     emissiveMap: textures.deckSideAlbedo,
-    emissiveIntensity: 0.55,
+    emissiveIntensity: 0.25,
   });
   materials.push(deckMat);
 
@@ -391,7 +391,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   geometries.push(ribGeom, lanternTopGeom);
 
   const darkStoneMat = new THREE.MeshLambertMaterial({
-    color: 0x36415c,
+    color: 0x6b533b, // antique bronze ribs & lantern posts
   });
   materials.push(darkStoneMat);
 
@@ -440,7 +440,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     }
 
     if (i % lampStride === 0 && li + 1 < lampCount) {
-      const tint = new THREE.Color(i % (lampStride * 2) === 0 ? 0x38e8ff : 0xfbbf24);
+      const tint = new THREE.Color(i % (lampStride * 2) === 0 ? 0xfbbf24 : 0xfde68a);
       for (const side of [-1, 1]) {
         const ox = side * (halfW + 0.42);
         railPos.set(
@@ -547,67 +547,67 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
           if (Math.abs(dx) === taper && Math.abs(dz) === taper && y % 2 === 0) continue;
           const col =
             y === 1 || y === 11 || y === 15
-              ? 0x7688a6
+              ? 0xba583e // terracotta frieze trim
               : y < -1
-              ? 0x26314a
+              ? 0x9e8565 // shaded travertine footing
               : y % 4 === 0
-              ? 0x4b5c7d
-              : 0x364463;
+              ? 0xc9b492 // warm sandstone band
+              : 0xe6d8bd; // sunlit ivory marble
           gateGrid.set(px + dx, y, dz, col);
         }
       }
-      // Accent glowing crystal veins on inner & front pillar faces
+      // Accent glowing gold & warm amber crystal veins on inner & front pillar faces
       if (y >= 2 && y <= 11 && y % 2 === 0) {
-        const innerCol = side < 0 ? 0x38e8ff : 0xfb7185;
+        const innerCol = y % 4 === 0 ? 0xfef08a : 0xfbbf24;
         gateGlowGrid.set(px - side * 2, y, 0, innerCol);
-        gateGlowGrid.set(px, y, 2, y % 4 === 0 ? 0xfbbf24 : innerCol);
-        gateGlowGrid.set(px, y, -2, y % 4 === 0 ? 0xfbbf24 : innerCol);
+        gateGlowGrid.set(px, y, 2, y % 4 === 0 ? 0xf59e0b : 0xfbbf24);
+        gateGlowGrid.set(px, y, -2, y % 4 === 0 ? 0xf59e0b : 0xfbbf24);
       }
     }
     // Outer flying buttress wing extending further outward
     for (let y = 0; y <= 11; y++) {
       const reach = Math.round(side * (12 + Math.max(0, (11 - y) * 0.25)));
-      gateGrid.set(reach, y, 0, 0x415273);
+      gateGrid.set(reach, y, 0, y === 11 ? 0xba583e : 0xd6c3a3);
       if (y < 7) {
-        gateGrid.set(reach + side, y, 0, 0x2f3c59);
+        gateGrid.set(reach + side, y, 0, 0xa88f6c);
       }
     }
-    // Glowing crown crystal finials & bottom anchor crystal
+    // Glowing solar-gold crown finials & soft aqua sky-magic bottom anchor crystal
     for (let cy = 19; cy <= 22; cy++) {
-      gateGlowGrid.set(px, cy, 0, cy >= 21 ? 0xa5f3fc : side < 0 ? 0x22d3ee : 0xf43f5e);
+      gateGlowGrid.set(px, cy, 0, cy >= 21 ? 0xfef08a : 0xf59e0b);
     }
-    gateGlowGrid.set(px - 1, 19, 0, side < 0 ? 0x0891b2 : 0xbe123c);
-    gateGlowGrid.set(px + 1, 19, 0, side < 0 ? 0x0891b2 : 0xbe123c);
+    gateGlowGrid.set(px - 1, 19, 0, 0xd97706);
+    gateGlowGrid.set(px + 1, 19, 0, 0xd97706);
     gateGlowGrid.set(px, -7, 0, 0x22d3ee);
     gateGlowGrid.set(px, -8, 0, 0x67e8f9);
     gateGlowGrid.set(px, -9, 0, 0xa5f3fc);
   }
 
-  // Multi-tiered overhead citadel bridge span
+  // Multi-tiered overhead marble & terracotta temple bridge span
   for (let x = -11; x <= 11; x++) {
     for (let dz = -2; dz <= 2; dz++) {
-      gateGrid.set(x, 11, dz, Math.abs(dz) === 2 ? 0x5c6e91 : 0x2b3652);
+      gateGrid.set(x, 11, dz, Math.abs(dz) === 2 ? 0xba583e : 0xa88f6c);
       if (Math.abs(dz) <= 2) {
-        gateGrid.set(x, 12, dz, Math.abs(dz) === 2 ? 0x475778 : 0x3b4a6c);
+        gateGrid.set(x, 12, dz, Math.abs(dz) === 2 ? 0xe6d8bd : 0xcab796);
       }
       if (Math.abs(x) <= 8 && Math.abs(dz) <= 1) {
-        gateGrid.set(x, 13, dz, 0x56678a);
+        gateGrid.set(x, 13, dz, 0xefe4ce);
       }
       if (Math.abs(x) <= 5 && dz === 0) {
-        gateGrid.set(x, 14, 0, 0x6d7fa3);
+        gateGrid.set(x, 14, 0, 0xba583e);
       }
     }
     if (x % 2 === 0 && Math.abs(x) <= 8) {
-      gateGlowGrid.set(x, 10, -2, x % 4 === 0 ? 0x38e8ff : 0xfbbf24);
-      gateGlowGrid.set(x, 10, 2, x % 4 === 0 ? 0x38e8ff : 0xfbbf24);
+      gateGlowGrid.set(x, 10, -2, x % 4 === 0 ? 0xfef08a : 0xfbbf24);
+      gateGlowGrid.set(x, 10, 2, x % 4 === 0 ? 0xfef08a : 0xfbbf24);
     }
   }
-  // Central citadel spire crown with glowing amber-gold crystal core
+  // Central temple spire crown with glowing solar-gold crystal core
   for (let y = 14; y <= 19; y++) {
-    gateGrid.set(0, y, 0, 0x46567a);
+    gateGrid.set(0, y, 0, y % 2 === 0 ? 0xe6d8bd : 0xcab796);
     if (y <= 16) {
-      gateGrid.set(-1, y, 0, 0x364463);
-      gateGrid.set(1, y, 0, 0x364463);
+      gateGrid.set(-1, y, 0, 0xba583e);
+      gateGrid.set(1, y, 0, 0xba583e);
     }
   }
   gateGlowGrid.set(0, 20, 0, 0xf59e0b);
@@ -658,41 +658,41 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   for (let z = -10; z <= 10; z++) {
     for (let x = 0; x <= 6; x++) {
       // Base platform extending slightly under road shoulder
-      standStoneGrid.set(x, -1, z, x % 2 === 0 ? 0x3b4868 : 0x2f3b57);
-      standStoneGrid.set(x, 0, z, 0x4f6082);
-      // Tapered floating rock support underside
+      standStoneGrid.set(x, -1, z, x % 2 === 0 ? 0xb69e7a : 0x9e8565);
+      standStoneGrid.set(x, 0, z, 0xe6d8bd);
+      // Tapered floating travertine rock support underside
       if (x >= 1 && x <= 5 && Math.abs(z) <= 8) {
         const drop = 2 + Math.round((3 - Math.abs(x - 3)) * 0.9 + (8 - Math.abs(z)) * 0.25);
         for (let y = -2; y >= -drop; y--) {
-          standStoneGrid.set(x, y, z, y % 2 === 0 ? 0x2a344f : 0x364361);
+          standStoneGrid.set(x, y, z, y % 2 === 0 ? 0x8c7355 : 0xa88f6c);
         }
       }
-      // Tiered voxel bleachers stepping upward away from track
+      // Tiered marble voxel bleachers stepping upward away from track
       if (x >= 2 && x <= 5 && Math.abs(z) <= 8) {
         const seatH = x - 1;
         for (let y = 1; y <= seatH; y++) {
-          standStoneGrid.set(x, y, z, y === seatH ? 0x7385a8 : 0x435170);
+          standStoneGrid.set(x, y, z, y === seatH ? 0xefe4ce : 0xcab796);
         }
       }
     }
-    // Overhanging roof awning supported on corner pillars
+    // Terracotta overhanging temple roof awning supported on sandstone pillars
     if (Math.abs(z) <= 9) {
       for (let x = 2; x <= 6; x++) {
-        standStoneGrid.set(x, 8, z, x === 2 ? 0x627499 : 0x344261);
+        standStoneGrid.set(x, 8, z, x === 2 ? 0xba583e : 0x9c4530);
       }
       if (z % 3 === 0) {
-        standGlowGrid.set(2, 7, z, z % 6 === 0 ? 0x38e8ff : 0xfbbf24);
+        standGlowGrid.set(2, 7, z, z % 6 === 0 ? 0xfef08a : 0xfbbf24);
       }
     }
-    // Front railing accent lights
+    // Front railing golden brazier lights
     if (z % 4 === 0 && Math.abs(z) <= 8) {
-      standGlowGrid.set(0, 1, z, 0x22d3ee);
+      standGlowGrid.set(0, 1, z, 0xfbbf24);
     }
   }
-  // Support roof pillars & bottom anchor crystal
+  // Support roof pillars & bottom aqua sky-magic anchor crystal
   for (const pz of [-8, 0, 8]) {
     for (let y = 1; y <= 7; y++) {
-      standStoneGrid.set(5, y, pz, 0x526487);
+      standStoneGrid.set(5, y, pz, 0xd6c3a3);
     }
   }
   standGlowGrid.set(3, -8, 0, 0x22d3ee);
@@ -725,9 +725,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
   // --- 6d. Glowing Energy Suspension Tethers Linking Skybridge Overpass to Central Sanctum ---
   const tetherMat = new THREE.MeshBasicMaterial({
-    color: 0x38e8ff,
+    color: 0xfbbf24,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.68,
   });
   materials.push(tetherMat);
   const tetherAnchors: Array<{ t: number; side: number; target: THREE.Vector3 }> = [
@@ -768,7 +768,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       for (let dz = -1; dz <= 1; dz++) {
         // Taper top thickness slightly for a refined gothic arch profile
         if (Math.abs(dz) === 1 && ry > archHeightY && Math.abs(dx) === 1) continue;
-        archStoneGrid.set(rx + dx, ry, dz, (rx + ry) % 2 === 0 ? 0x354461 : 0x4b5d82);
+        archStoneGrid.set(rx + dx, ry, dz, (rx + ry) % 2 === 0 ? 0xcab796 : 0xe6d8bd);
       }
     }
     if (angleIdx >= 9 && angleIdx <= 51 && angleIdx % 6 === 0) {
@@ -788,7 +788,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     for (let y = -2; y <= 3; y++) {
       for (let dx = -1; dx <= 1; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
-          archStoneGrid.set(Math.round(s * archSpanX) + dx, y, dz, y <= 0 ? 0x2a344c : 0x405173);
+          archStoneGrid.set(Math.round(s * archSpanX) + dx, y, dz, y <= 0 ? 0x9e8565 : y === 3 ? 0xba583e : 0xd6c3a3);
         }
       }
     }
@@ -821,7 +821,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     for (let dx = -r; dx <= r; dx++) {
       for (let dz = -r; dz <= r; dz++) {
         if (Math.abs(dx) === r && Math.abs(dz) === r && r >= 2) continue;
-        pylonStoneGrid.set(dx, y, dz, y % 3 === 0 ? 0x4b5b7a : 0x28334d);
+        pylonStoneGrid.set(dx, y, dz, y % 3 === 0 ? 0xcab796 : 0x8c7355);
       }
     }
   }

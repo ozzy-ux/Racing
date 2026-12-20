@@ -148,7 +148,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const roadAlbedo = configurePixelTexture(new THREE.CanvasTexture(albedoCanvas), true, maxAniso, 1, 1);
   const roadBump = configurePixelTexture(new THREE.CanvasTexture(bumpCanvas), false, maxAniso, 1, 1);
 
-  // 2. Deck Side / Underside Stone Block Texture (128x64)
+  // 2. Deck Side / Underside Warm Travertine Sandstone Block Texture (128x64)
   const sideRng = createSeededRandom(4021);
   const sCanvas = document.createElement('canvas');
   sCanvas.width = 128;
@@ -161,33 +161,33 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     for (let x = 0; x < 128; x++) {
       const lx = x / 4;
       const mortar = y % 16 === 0 || (Math.floor(lx) + (Math.floor(ly / 4) % 2) * 4) % 8 === 0;
-      const n = (sideRng() - 0.5) * 11;
-      const base = ly < 3 ? 62 : ly > 12 ? 32 : 46;
-      const c = mortar ? base - 10 : base + n;
+      const n = (sideRng() - 0.5) * 14;
+      const base = ly < 3 ? 196 : ly > 12 ? 128 : 164;
+      const c = mortar ? base - 30 : base + n;
       const idx = (y * 128 + x) * 4;
-      sData[idx] = clampByte(c * 0.85);
+      sData[idx] = clampByte(c * 1.06);
       sData[idx + 1] = clampByte(c * 0.96);
-      sData[idx + 2] = clampByte(c * 1.28);
+      sData[idx + 2] = clampByte(c * 0.8);
       sData[idx + 3] = 255;
     }
   }
   sCtx.putImageData(sImg, 0, 0);
   const deckSideAlbedo = configurePixelTexture(new THREE.CanvasTexture(sCanvas), true, maxAniso, 1, 1);
 
-  // 3. Start/Finish Checkered Banner (256x64)
+  // 3. Start/Finish Checkered Banner (256x64 — dark espresso, ivory checkers, antique gold borders)
   const bCanvas = document.createElement('canvas');
   bCanvas.width = 256;
   bCanvas.height = 64;
   const bnCtx = bCanvas.getContext('2d')!;
-  bnCtx.fillStyle = '#131a2e';
+  bnCtx.fillStyle = '#2a2018';
   bnCtx.fillRect(0, 0, 256, 64);
-  bnCtx.fillStyle = '#22d3ee';
+  bnCtx.fillStyle = '#d4a644';
   bnCtx.fillRect(0, 0, 256, 8);
   bnCtx.fillRect(0, 56, 256, 8);
   for (let row = 0; row < 3; row++) {
     for (let col = 0; col < 16; col++) {
       if ((row + col) % 2 === 0) {
-        bnCtx.fillStyle = '#f8fafc';
+        bnCtx.fillStyle = '#f3ead8';
         bnCtx.fillRect(col * 16, 8 + row * 16, 16, 16);
       }
     }
@@ -196,16 +196,16 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   finishBanner.wrapS = THREE.ClampToEdgeWrapping;
   finishBanner.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 4. Corner Chevron Sign (128x64)
+  // 4. Corner Chevron Sign (128x64 — dark bronze frame, terracotta trim, glowing gold chevron)
   const cCanvas = document.createElement('canvas');
   cCanvas.width = 128;
   cCanvas.height = 64;
   const cCtx = cCanvas.getContext('2d')!;
-  cCtx.fillStyle = '#12192e';
+  cCtx.fillStyle = '#2b2017';
   cCtx.fillRect(0, 0, 128, 64);
-  cCtx.fillStyle = '#f59e0b';
-  cCtx.fillRect(0, 0, 128, 4);
-  cCtx.fillRect(0, 60, 128, 4);
+  cCtx.fillStyle = '#ba583e';
+  cCtx.fillRect(0, 0, 128, 5);
+  cCtx.fillRect(0, 59, 128, 5);
   cCtx.beginPath();
   cCtx.moveTo(46, 8);
   cCtx.lineTo(74, 8);
@@ -214,7 +214,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   cCtx.lineTo(46, 56);
   cCtx.lineTo(70, 32);
   cCtx.closePath();
-  cCtx.fillStyle = '#fbbf24';
+  cCtx.fillStyle = '#f59e0b';
   cCtx.fill();
   cCtx.beginPath();
   cCtx.moveTo(64, 8);
@@ -230,7 +230,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   chevronSign.wrapS = THREE.ClampToEdgeWrapping;
   chevronSign.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 5. Start/Finish Line Grid Decal (256x256)
+  // 5. Start/Finish Line Grid Decal (256x256 — warm ivory/charcoal checkers & antique gold bar)
   const gCanvas = document.createElement('canvas');
   gCanvas.width = 256;
   gCanvas.height = 256;
@@ -239,13 +239,13 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   for (let row = 0; row < 4; row++) {
     for (let col = 0; col < 13; col++) {
       const check = (row + col) % 2 === 0;
-      gCtx.fillStyle = check ? 'rgba(248,250,252,0.96)' : 'rgba(15,23,42,0.92)';
+      gCtx.fillStyle = check ? 'rgba(244,235,216,0.96)' : 'rgba(52,39,28,0.9)';
       gCtx.fillRect(24 + col * 16, row * 16, 16, 16);
     }
   }
-  gCtx.fillStyle = '#22d3ee';
+  gCtx.fillStyle = '#d4a644';
   gCtx.fillRect(24, 64, 208, 8);
-  gCtx.fillStyle = 'rgba(241,245,249,0.78)';
+  gCtx.fillStyle = 'rgba(244,235,216,0.86)';
   const drawSlot = (sx: number, sy: number) => {
     gCtx.fillRect(sx, sy, 32, 4);
     gCtx.fillRect(sx, sy, 4, 20);
