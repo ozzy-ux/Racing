@@ -102,9 +102,10 @@ export function SkyTrackViewport({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = LIGHTING_MOODS[stateRef.current.lightingMood].exposure;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.setAttribute('data-testid', 'sky-track-canvas');
     renderer.domElement.style.display = 'block';
@@ -170,6 +171,9 @@ export function SkyTrackViewport({
           mat.emissiveIntensity = Math.min(1.5, glow * 1.4);
         }
       }
+      if (!isSoftwareGl) {
+        renderer.shadowMap.needsUpdate = true;
+      }
     };
     appliedRef.current.applyMoodFn = applyMoodAll;
     applyMoodAll(stateRef.current.lightingMood);
@@ -217,7 +221,7 @@ export function SkyTrackViewport({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     };
     window.addEventListener('resize', handleResize);
 

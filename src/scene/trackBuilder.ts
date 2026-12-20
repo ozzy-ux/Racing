@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   sampleTrackArray,
   sampleTrackAt,
@@ -889,6 +890,42 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     }
     group.add(mesh);
   }
+
+  // Merge static voxel track props & tethers to collapse ~40 draw calls to 3!
+  const trackSkip = new Set<THREE.Object3D>(animatedCrystals);
+  group.updateMatrixWorld(true);
+  const mergeTrackBatch = (name: string, mat: THREE.Material, castShadow: boolean, receiveShadow: boolean) => {
+    const geoms: THREE.BufferGeometry[] = [];
+    const toRemove: THREE.Mesh[] = [];
+    group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
+      if (trackSkip.has(obj) || obj.material !== mat) return;
+      // Avoid flipping winding on mirrored left grandstand (scale.x = -1)
+      if (obj.matrixWorld.determinant() < 0) return;
+      const g = obj.geometry.clone();
+      g.applyMatrix4(obj.matrixWorld);
+      geoms.push(g);
+      toRemove.push(obj);
+    });
+    if (geoms.length < 2) {
+      geoms.forEach((g) => g.dispose());
+      return;
+    }
+    const merged = mergeGeometries(geoms, false);
+    geoms.forEach((g) => g.dispose());
+    if (!merged) return;
+    merged.computeBoundingSphere();
+    geometries.push(merged);
+    for (const m of toRemove) m.parent?.remove(m);
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = name;
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    group.add(mesh);
+  };
+  mergeTrackBatch('TrackPropsStoneBatch', voxVertexMat, true, true);
+  mergeTrackBatch('TrackPropsGlowBatch', voxGlowMat, false, false);
+  mergeTrackBatch('TrackTethersBatch', tetherMat, false, false);
 
   return {
     group,

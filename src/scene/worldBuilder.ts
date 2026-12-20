@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
 import { createSeededRandom, fbm2D, pick, range } from './seededRandom';
 import { sampleTrackArray, sampleTrackAt, minClearanceFromTrack, TrackFrame } from './trackMath';
@@ -551,7 +552,19 @@ function buildVoxelCloud(
       }
     }
   }
-  const geom = voxelDataToGeometry(grid, voxelSize, false);
+  const data = meshVoxelGrid(grid, {
+    voxelSize,
+    enableAO: false,
+    colorJitter: 0,
+    unshaded: false,
+    greedy: true,
+  });
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
+  geom.computeBoundingSphere();
   disposables.geoms.push(geom);
   return new THREE.Mesh(geom, cloudMat);
 }
@@ -609,11 +622,9 @@ export function buildWorldEnvironment(): WorldBuildResult {
       );
   };
 
-  const cloudMat = new THREE.MeshStandardMaterial({
+  const cloudMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     color: 0xeed4e0,
-    roughness: 0.94,
-    metalness: 0.0,
   });
 
   const waterfallShaderMat = new THREE.ShaderMaterial({
@@ -1040,13 +1051,11 @@ export function buildWorldEnvironment(): WorldBuildResult {
     group.add(aqMesh);
   }
 
-  // --- 4d. 5 Localized Colored Point Lights (strict budget <= 6) for Rich Crystal & Gate Bounce ---
+  // --- 4d. 3 Hero Localized Colored Point Lights (lighter per-pixel PBR cost, rich bounce!) ---
   const ptDefs: Array<{ x: number; y: number; z: number; color: number; intensity: number; dist: number }> = [
-    { x: -55, y: 122, z: -62, color: 0xa855f7, intensity: 1400, dist: 210 }, // Central Sanctum amethyst
-    { x: 165, y: 38, z: -22, color: 0x22d3ee, intensity: 1100, dist: 180 },  // East Waterfall cyan
-    { x: -8, y: 38, z: 113, color: 0x38e8ff, intensity: 650, dist: 130 },    // Start/Finish Gate aqua
-    { x: -102, y: 68, z: -210, color: 0xf43f5e, intensity: 950, dist: 160 }, // Crystal Tunnel coral-magenta
-    { x: -315, y: 74, z: 68, color: 0xf59e0b, intensity: 950, dist: 165 },  // West Sunset amber
+    { x: -55, y: 122, z: -62, color: 0xa855f7, intensity: 1600, dist: 230 }, // Central Sanctum amethyst
+    { x: 165, y: 48, z: -22, color: 0x22d3ee, intensity: 1250, dist: 195 },  // East Waterfall cyan
+    { x: -102, y: 68, z: -210, color: 0xf43f5e, intensity: 1050, dist: 180 }, // Crystal Tunnel coral-magenta
   ];
   const pointLights: THREE.PointLight[] = [];
   for (const pd of ptDefs) {
@@ -1058,12 +1067,10 @@ export function buildWorldEnvironment(): WorldBuildResult {
 
   // --- 5. Seamless Layered Voxel Cloud Sea Horizon + Upper Horizon Puffs ---
   const cloudEntries: Array<{ mesh: THREE.Mesh; baseX: number; speed: number }> = [];
-  // Large interlocking undulating lower cloud sea floor extending past horizon fog fade
-  const seaMat = new THREE.MeshStandardMaterial({
+  // Lightweight Lambert cloud sea floor (zero PMREM/specular cost) with greedy meshing (jitter=0)
+  const seaMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     color: 0xe6d2e0,
-    roughness: 0.96,
-    metalness: 0.0,
   });
   materials.push(seaMat);
 
@@ -1078,7 +1085,13 @@ export function buildWorldEnvironment(): WorldBuildResult {
       seaGrid.set(gx, h, gz, h >= 2 ? 0xf7f9ff : h === 1 ? 0xdde4f4 : 0xbac7e0);
     }
   }
-  const seaGeom = voxelDataToGeometry(seaGrid, 40, false);
+  const seaData = meshVoxelGrid(seaGrid, { voxelSize: 40, enableAO: false, colorJitter: 0, greedy: true });
+  const seaGeom = new THREE.BufferGeometry();
+  seaGeom.setAttribute('position', new THREE.BufferAttribute(seaData.positions, 3));
+  seaGeom.setAttribute('normal', new THREE.BufferAttribute(seaData.normals, 3));
+  seaGeom.setAttribute('color', new THREE.BufferAttribute(seaData.colors, 3));
+  seaGeom.setIndex(new THREE.BufferAttribute(seaData.indices, 1));
+  seaGeom.computeBoundingSphere();
   disposables.geoms.push(seaGeom);
   const seaMesh = new THREE.Mesh(seaGeom, seaMat);
   seaMesh.position.set(0, -156, -20);
@@ -1334,11 +1347,10 @@ export function buildWorldEnvironment(): WorldBuildResult {
       s.obj.rotation.y += s.spin * 0.008;
     }
 
-    // Subtle slow cloud drift along X axis
+    // Subtle slow cloud band sway along X axis (no teleport wrap on batched bands)
     for (let i = 0; i < cloudEntries.length; i++) {
       const c = cloudEntries[i];
-      const drift = ((c.baseX + time * c.speed + 780) % 1560) - 780;
-      c.mesh.position.x = drift;
+      c.mesh.position.x = Math.sin(time * 0.045 * c.speed + i * 2.1) * 28;
     }
 
     // Falling voxel splash droplets & billowing base mist cushions
@@ -1442,6 +1454,139 @@ export function buildWorldEnvironment(): WorldBuildResult {
       pointLights[i].intensity = ptDefs[i].intensity * ptMul;
     }
   };
+
+  // --- 8. Merge Static Voxel Meshes by Material + Batch Clouds/Spires/Waterfalls (~162 -> ~20 draw calls!) ---
+  const skipSet = new Set<THREE.Object3D>([haloRingA, haloRingB, seaMesh]);
+  for (const s of animatedSpires) {
+    s.obj.traverse((child) => skipSet.add(child));
+  }
+  for (const c of cloudEntries) {
+    skipSet.add(c.mesh);
+  }
+  group.updateMatrixWorld(true);
+
+  const batchStaticByMat = (
+    name: string,
+    mat: THREE.Material,
+    castShadowFilter?: boolean,
+    receiveShadow?: boolean
+  ) => {
+    const geoms: THREE.BufferGeometry[] = [];
+    const toRemove: THREE.Mesh[] = [];
+    group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
+      if (skipSet.has(obj) || obj.material !== mat) return;
+      if (castShadowFilter !== undefined && obj.castShadow !== castShadowFilter) return;
+      const g = obj.geometry.clone();
+      g.applyMatrix4(obj.matrixWorld);
+      geoms.push(g);
+      toRemove.push(obj);
+    });
+    if (geoms.length < 2) {
+      geoms.forEach((g) => g.dispose());
+      return;
+    }
+    const merged = mergeGeometries(geoms, false);
+    geoms.forEach((g) => g.dispose());
+    if (!merged) return;
+    merged.computeBoundingSphere();
+    disposables.geoms.push(merged);
+    for (const m of toRemove) {
+      m.parent?.remove(m);
+    }
+    const batchMesh = new THREE.Mesh(merged, mat);
+    batchMesh.name = name;
+    batchMesh.castShadow = !!castShadowFilter;
+    batchMesh.receiveShadow = !!receiveShadow;
+    group.add(batchMesh);
+  };
+
+  batchStaticByMat('WorldSolidCastShadowBatch', solidMat, true, true);
+  batchStaticByMat('WorldSolidNoShadowBatch', solidMat, false, false);
+  batchStaticByMat('WorldCrystalsBatch', crystalMat, false, false);
+  batchStaticByMat('WorldWaterPoolsBatch', waterPoolMat, false, false);
+  batchStaticByMat('WorldWaterfallsBatch', waterfallShaderMat, false, false);
+  batchStaticByMat('WorldWaterfallVeilsBatch', glowVeilMat, false, false);
+
+  // Batch 42 clouds into 3 gentle drift bands (42 -> 3 draw calls!)
+  const cloudBands: Array<{ geoms: THREE.BufferGeometry[]; meshes: THREE.Mesh[]; speed: number }> = [
+    { geoms: [], meshes: [], speed: 1.15 },
+    { geoms: [], meshes: [], speed: 1.8 },
+    { geoms: [], meshes: [], speed: 2.55 },
+  ];
+  cloudEntries.forEach((entry, idx) => {
+    const band = cloudBands[idx % 3];
+    const g = entry.mesh.geometry.clone();
+    g.applyMatrix4(entry.mesh.matrixWorld);
+    band.geoms.push(g);
+    band.meshes.push(entry.mesh);
+  });
+  cloudEntries.length = 0;
+  for (let b = 0; b < cloudBands.length; b++) {
+    const band = cloudBands[b];
+    if (band.geoms.length === 0) continue;
+    const merged = mergeGeometries(band.geoms, false);
+    band.geoms.forEach((g) => g.dispose());
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    disposables.geoms.push(merged);
+    for (const m of band.meshes) m.parent?.remove(m);
+    const mesh = new THREE.Mesh(merged, cloudMat);
+    mesh.name = `CloudBand_${b}`;
+    group.add(mesh);
+    cloudEntries.push({ mesh, baseX: 0, speed: band.speed });
+  }
+
+  // Batch 30 floating crystal spires into 3 gentle levitation groups (60 -> 6 draw calls!)
+  const spireBands: Array<{
+    rockGeoms: THREE.BufferGeometry[];
+    crysGeoms: THREE.BufferGeometry[];
+    objs: THREE.Object3D[];
+    phase: number;
+    speed: number;
+  }> = [
+    { rockGeoms: [], crysGeoms: [], objs: [], phase: 0.0, speed: 0.65 },
+    { rockGeoms: [], crysGeoms: [], objs: [], phase: 2.1, speed: 0.85 },
+    { rockGeoms: [], crysGeoms: [], objs: [], phase: 4.2, speed: 1.05 },
+  ];
+  animatedSpires.forEach((s, idx) => {
+    const band = spireBands[idx % 3];
+    band.objs.push(s.obj);
+    s.obj.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const g = child.geometry.clone();
+      g.applyMatrix4(child.matrixWorld);
+      if (child.material === crystalMat) band.crysGeoms.push(g);
+      else band.rockGeoms.push(g);
+    });
+  });
+  animatedSpires.length = 0;
+  for (let b = 0; b < spireBands.length; b++) {
+    const band = spireBands[b];
+    for (const o of band.objs) o.parent?.remove(o);
+    const bGroup = new THREE.Group();
+    bGroup.name = `FloatingSpiresBand_${b}`;
+    if (band.rockGeoms.length > 0) {
+      const m = mergeGeometries(band.rockGeoms, false);
+      band.rockGeoms.forEach((g) => g.dispose());
+      if (m) {
+        m.computeBoundingSphere();
+        disposables.geoms.push(m);
+        bGroup.add(new THREE.Mesh(m, solidMat));
+      }
+    }
+    if (band.crysGeoms.length > 0) {
+      const m = mergeGeometries(band.crysGeoms, false);
+      band.crysGeoms.forEach((g) => g.dispose());
+      if (m) {
+        m.computeBoundingSphere();
+        disposables.geoms.push(m);
+        bGroup.add(new THREE.Mesh(m, crystalMat));
+      }
+    }
+    group.add(bGroup);
+    animatedSpires.push({ obj: bGroup, baseY: 0, phase: band.phase, speed: band.speed, spin: 0 });
+  }
 
   // Run one initial tick so instanced matrices are placed before first render
   update(0);
