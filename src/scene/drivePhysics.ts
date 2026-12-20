@@ -24,11 +24,13 @@ export interface DriveState {
   lapProgress: number; // total continuous laps since spawn
   boostPadCooldown?: number; // seconds before another pad trigger can fire
   padHitCounter?: number; // increments each time kart hits a boost pad (for VFX pulse)
+  fellOff?: boolean; // true once kart drives past the open road edge
 }
 
 export const DRIVE_CONSTANTS = {
   START_T: 0.015,
-  MAX_LATERAL: TRACK_WIDTH * 0.5 - 1.75, // ~9.25 m before gentle guardrail bounce (matches 0.145 kart scale)
+  MAX_LATERAL: TRACK_WIDTH * 0.5 - 1.75, // ~9.25 m edge-warning threshold before drop-off
+  FALL_OFF_LATERAL: TRACK_WIDTH * 0.5 + 0.85, // ~11.85 m past shoulder edge -> fall & respawn
   MAX_SPEED: 62, // ~223 km/h arcade cruise
   BOOST_MAX_SPEED: 82, // ~295 km/h mini-turbo
   MAX_REVERSE_SPEED: -18,
@@ -58,6 +60,7 @@ export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T
     lapProgress: 0,
     boostPadCooldown: 0,
     padHitCounter: 0,
+    fellOff: false,
   };
 }
 
@@ -171,8 +174,8 @@ export function stepDrivePhysics(
   const speedSteerFactor = Math.min(1, Math.abs(speed) / 14);
   let turnInput = steer;
   if (driftDir !== 0) {
-    // Biased toward drift direction so you can feather wide or tighten the apex
-    turnInput = driftDir * 0.72 + steer * 0.62;
+    // Biased toward drift direction, while counter-steering strongly pulls away from open edges
+    turnInput = driftDir * 0.42 + steer * 0.98;
   }
 
   const turnRate = (driftDir !== 0 ? 1.55 : 1.28) * turnInput * speedSteerFactor * speedSign;
@@ -203,22 +206,18 @@ export function stepDrivePhysics(
 
   lateral += dl;
 
-  // Gentle arcade guardrail bounce (never fall off the floating sky track!)
-  if (lateral > DRIVE_CONSTANTS.MAX_LATERAL) {
-    lateral = DRIVE_CONSTANTS.MAX_LATERAL;
-    if (headingOffset > 0) headingOffset *= -0.25;
-    if (wallHitTimer <= 0 && speed > 14) {
-      speed *= 0.9;
-      wallHitTimer = 0.28;
-      if (driftDir > 0) driftCharge = Math.max(0, driftCharge - 0.12);
-    }
-  } else if (lateral < -DRIVE_CONSTANTS.MAX_LATERAL) {
-    lateral = -DRIVE_CONSTANTS.MAX_LATERAL;
-    if (headingOffset < 0) headingOffset *= -0.25;
-    if (wallHitTimer <= 0 && speed > 14) {
-      speed *= 0.9;
-      wallHitTimer = 0.28;
-      if (driftDir < 0) driftCharge = Math.max(0, driftCharge - 0.12);
+  // Open-edge danger zone: shoulder rumble warning, then fall off the sky track past the cliff edge!
+  let fellOff = state.fellOff ?? false;
+  if (Math.abs(lateral) > DRIVE_CONSTANTS.FALL_OFF_LATERAL) {
+    fellOff = true;
+    driftDir = 0;
+    driftCharge = 0;
+    boostTimer = 0;
+  } else if (Math.abs(lateral) > DRIVE_CONSTANTS.MAX_LATERAL) {
+    // Tactile warning rumble & subtle drag on the shoulder strip right before falling
+    if (speed > 18) {
+      speed *= 1 - Math.min(0.2, dt * 0.55);
+      wallHitTimer = Math.max(wallHitTimer, 0.12);
     }
   }
 
@@ -274,5 +273,6 @@ export function stepDrivePhysics(
     lapProgress,
     boostPadCooldown,
     padHitCounter,
+    fellOff,
   };
 }

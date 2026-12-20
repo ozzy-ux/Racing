@@ -32,6 +32,8 @@ export interface RaceAudioEngine {
   playNearMiss: () => void;
   playLockOn: () => void;
   playSlingshot: () => void;
+  playFall: () => void;
+  playRespawn: () => void;
   dispose: () => void;
 }
 
@@ -540,6 +542,20 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     playTone(493.88, 1174.66, 0.32, 0.09, 'sine', 0.04);
   };
 
+  const playFall = () => {
+    unlock();
+    playAirBurst(0.65, 1100, 180, 0.24);
+    playTone(620, 130, 0.72, 0.14, 'triangle', 0);
+    playTone(310, 68, 0.78, 0.12, 'sine', 0.04);
+  };
+
+  const playRespawn = () => {
+    unlock();
+    playAirBurst(0.28, 320, 1400, 0.15);
+    playTone(392.0, 587.33, 0.18, 0.11, 'sine', 0);
+    playTone(587.33, 880.0, 0.24, 0.1, 'triangle', 0.06);
+  };
+
   const dispose = () => {
     if (ctx) {
       ctx.close().catch(() => {});
@@ -565,6 +581,8 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     playNearMiss,
     playLockOn,
     playSlingshot,
+    playFall,
+    playRespawn,
     dispose,
   };
 }

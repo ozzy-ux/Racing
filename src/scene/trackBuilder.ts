@@ -360,9 +360,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     }
   };
 
-  const railHalf = 0.28;
-  const railYBot = 0.56;
-  const railYTop = 1.12;
+  const railHalf = 0.24;
+  const railYBot = 0.44;
+  const railYTop = 0.58;
   const railColorFn = (f: TrackFrame) =>
     Math.abs(f.curvature) > 0.014 / WORLD_SCALE ? railColCoral : railColCyan;
 
@@ -389,20 +389,15 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   railsMesh.name = 'TrackGuardrailEnergy';
   group.add(railsMesh);
 
-  // --- 4. Instanced Stepped Voxel Barrier Posts & Trackside Crystal Lanterns ---
-  const postGeom = new THREE.BoxGeometry(0.95, 1.85, 0.95);
+  // --- 4. Instanced Underside Structural Ribs & Trackside Crystal Lanterns (open cliff edges — no barrier posts!) ---
   const ribGeom = new THREE.BoxGeometry(TRACK_WIDTH - 4.4, 1.4, 1.6);
   const lanternTopGeom = new THREE.BoxGeometry(1.35, 1.1, 1.35);
-  geometries.push(postGeom, ribGeom, lanternTopGeom);
+  geometries.push(ribGeom, lanternTopGeom);
 
   const darkStoneMat = new THREE.MeshLambertMaterial({
     color: 0x36415c,
   });
   materials.push(darkStoneMat);
-
-  const postStride = 6;
-  const postCount = Math.ceil(SEGMENTS / postStride) * 2;
-  const postsMesh = new THREE.InstancedMesh(postGeom, darkStoneMat, postCount);
 
   const ribStride = 12;
   const ribCount = Math.ceil(SEGMENTS / ribStride);
@@ -427,7 +422,6 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const fwdV = new THREE.Vector3();
   const basisM = new THREE.Matrix4();
 
-  let pi = 0;
   let ri = 0;
   let li = 0;
   for (let i = 0; i < SEGMENTS; i++) {
@@ -437,19 +431,6 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     fwdV.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
     basisM.makeBasis(rightV, upV, fwdV);
     railQuat.setFromRotationMatrix(basisM);
-
-    if (i % postStride === 0 && pi + 1 < postCount) {
-      for (const side of [-1, 1]) {
-        railPos.set(
-          f.position.x + f.binormal.x * side * (underWTop - 0.15) + f.normal.x * 0.55,
-          f.position.y + f.binormal.y * side * (underWTop - 0.15) + f.normal.y * 0.55,
-          f.position.z + f.binormal.z * side * (underWTop - 0.15) + f.normal.z * 0.55
-        );
-        railScale.set(1, 1, 1);
-        railMat4.compose(railPos, railQuat, railScale);
-        postsMesh.setMatrixAt(pi++, railMat4);
-      }
-    }
 
     if (i % ribStride === 0 && ri < ribCount) {
       railPos.set(
@@ -486,20 +467,17 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       }
     }
   }
-  postsMesh.count = pi;
   ribsMesh.count = ri;
   lampPostsMesh.count = li;
   lampHeadsMesh.count = li;
-  postsMesh.instanceMatrix.needsUpdate = true;
   ribsMesh.instanceMatrix.needsUpdate = true;
   lampPostsMesh.instanceMatrix.needsUpdate = true;
   lampHeadsMesh.instanceMatrix.needsUpdate = true;
   if (lampHeadsMesh.instanceColor) lampHeadsMesh.instanceColor.needsUpdate = true;
-  postsMesh.computeBoundingSphere();
   ribsMesh.computeBoundingSphere();
   lampPostsMesh.computeBoundingSphere();
   lampHeadsMesh.computeBoundingSphere();
-  group.add(postsMesh, ribsMesh, lampPostsMesh, lampHeadsMesh);
+  group.add(ribsMesh, lampPostsMesh, lampHeadsMesh);
 
   // --- 5. Start / Finish Line Road Decal (curved flush onto the spline to eliminate clipping/Z-fighting) ---
   const startFrame = sampleTrackAt(0.04);

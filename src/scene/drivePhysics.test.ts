@@ -15,21 +15,22 @@ test('throttle accelerates kart forward along track', () => {
   assert.ok(s.distanceDriven > 10, 'expected positive distance driven');
 });
 
-test('steering right moves kart laterally right and stays clamped by soft guardrails', () => {
+test('steering hard right past the road edge triggers fall-off state', () => {
   let s = createInitialDriveState(0.015);
   // Build up speed
   for (let i = 0; i < 90; i++) {
     s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
   }
-  // Hard right steer for several seconds into the guardrail
+  // Hard right steer off the open edge
   for (let i = 0; i < 180; i++) {
     s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 1, drift: false }, 1 / 60, TOTAL_LEN);
-    assert.ok(
-      Math.abs(s.lateral) <= DRIVE_CONSTANTS.MAX_LATERAL + 1e-6,
-      `kart escaped lateral bounds: ${s.lateral}`
-    );
+    if (s.fellOff) break;
   }
-  assert.ok(s.lateral > 0, 'steering right should produce positive lateral offset');
+  assert.equal(s.fellOff, true, 'expected kart to fall off past the open road edge');
+  assert.ok(
+    s.lateral > DRIVE_CONSTANTS.FALL_OFF_LATERAL,
+    `expected lateral > ${DRIVE_CONSTANTS.FALL_OFF_LATERAL}, got ${s.lateral}`
+  );
 });
 
 test('braking slows down and eventually reverses smoothly', () => {
@@ -45,9 +46,12 @@ test('braking slows down and eventually reverses smoothly', () => {
 test('holding drift charges meter and releasing triggers mini-turbo boost', () => {
   let s = createInitialDriveState(0.015);
   s.speed = 45;
-  for (let i = 0; i < 90; i++) {
-    s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 1, drift: true }, 1 / 60, TOTAL_LEN);
+  s.lateral = -6;
+  for (let i = 0; i < 75; i++) {
+    const steer = i === 0 ? 1 : s.lateral > -1 ? -0.7 : 0.25;
+    s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer, drift: true }, 1 / 60, TOTAL_LEN);
   }
+  assert.equal(s.fellOff, false, 'expected controlled drift to stay on track');
   assert.ok(s.driftCharge >= 0.45, `expected charged drift meter, got ${s.driftCharge}`);
 
   // Release drift
@@ -66,17 +70,20 @@ test('track parameter t wraps cleanly around 0/1 and increments lap', () => {
 });
 
 test('smart brakeOrDrift button drifts when steering at speed and brakes when straight', () => {
-  // Fast + turning -> drifts and charges mini-turbo
+  // Fast + turning -> drifts and charges mini-turbo (feathering steering to stay on the open road)
   let s = createInitialDriveState(0.015);
   s.speed = 45;
-  for (let i = 0; i < 90; i++) {
+  s.lateral = -6;
+  for (let i = 0; i < 75; i++) {
+    const steer = i === 0 ? 1 : s.lateral > -1 ? -0.7 : 0.25;
     s = stepDrivePhysics(
       s,
-      { throttle: 1, brake: 0, steer: 1, drift: false, brakeOrDrift: true },
+      { throttle: 1, brake: 0, steer, drift: false, brakeOrDrift: true },
       1 / 60,
       TOTAL_LEN
     );
   }
+  assert.equal(s.fellOff, false, 'expected controlled dual-pedal drift to stay on track');
   assert.ok(s.driftCharge >= 0.45, `expected dual pedal to charge drift, got ${s.driftCharge}`);
 
   // Slow/straight -> brakes cleanly
