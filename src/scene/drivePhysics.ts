@@ -29,6 +29,7 @@ export interface DriveState {
 
 export const DRIVE_CONSTANTS = {
   START_T: 0.015,
+  FINISH_T: 0.04, // aligned with Start/Finish Citadel Gate & checkered line decal
   MAX_LATERAL: TRACK_WIDTH * 0.5 - 1.75, // ~9.25 m edge-warning threshold before drop-off
   FALL_OFF_LATERAL: TRACK_WIDTH * 0.5 + 0.85, // ~11.85 m past shoulder edge -> fall & respawn
   MAX_SPEED: 62, // ~223 km/h arcade cruise
@@ -223,8 +224,9 @@ export function stepDrivePhysics(
   t = ((t + dT) % 1 + 1) % 1;
   lapProgress += dT;
 
-  // Count lap crossings when passing the start/finish straight forward
-  if (prevT > 0.9 && t < 0.1 && dT > 0) {
+  // Count lap crossings when passing the Start/Finish gate forward (skip initial spawn roll-through)
+  const finishT = DRIVE_CONSTANTS.FINISH_T;
+  if (prevT < finishT && t >= finishT && dT > 0 && lapProgress >= 0.5) {
     lap += 1;
   }
 

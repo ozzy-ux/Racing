@@ -59,14 +59,32 @@ test('holding drift charges meter and releasing triggers mini-turbo boost', () =
   assert.ok(s.boostTimer > 0.5, `expected boostTimer > 0.5s after drift release, got ${s.boostTimer}`);
 });
 
-test('track parameter t wraps cleanly around 0/1 and increments lap', () => {
+test('track parameter t wraps cleanly around 0/1 and increments lap at FINISH_T', () => {
   let s = createInitialDriveState(0.999);
   s.speed = 55;
   for (let i = 0; i < 60; i++) {
     s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
   }
   assert.ok(s.t >= 0 && s.t < 1, `t must stay in [0,1), got ${s.t}`);
-  assert.equal(s.lap, 2, 'crossing finish line forward should increment lap');
+  assert.equal(s.lap, 1, 'should not increment lap before reaching Start/Finish gate at FINISH_T');
+
+  // Crossing FINISH_T on Lap 1 roll-through right after spawn must not count as a completed lap
+  let spawn = createInitialDriveState(DRIVE_CONSTANTS.START_T);
+  spawn.speed = 55;
+  for (let i = 0; i < 120; i++) {
+    spawn = stepDrivePhysics(spawn, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  }
+  assert.ok(spawn.t > DRIVE_CONSTANTS.FINISH_T, 'expected kart to pass gate after spawn');
+  assert.equal(spawn.lap, 1, 'initial pass under Start/Finish gate must stay on lap 1');
+
+  // Crossing FINISH_T after completing a lap increments lap to 2
+  let fin = createInitialDriveState(DRIVE_CONSTANTS.FINISH_T - 0.002);
+  fin.lapProgress = 0.998;
+  fin.speed = 55;
+  for (let i = 0; i < 20; i++) {
+    fin = stepDrivePhysics(fin, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  }
+  assert.equal(fin.lap, 2, 'crossing FINISH_T forward after completing a lap should increment lap');
 });
 
 test('smart brakeOrDrift button drifts when steering at speed and brakes when straight', () => {

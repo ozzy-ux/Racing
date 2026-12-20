@@ -372,7 +372,8 @@ export function stepAiRacer(
   const prevT = ai.t;
   ai.t = ((ai.t + dT) % 1 + 1) % 1;
   ai.lapProgress += dT;
-  if (prevT > 0.9 && ai.t < 0.1 && dT > 0) {
+  const finishT = DRIVE_CONSTANTS.FINISH_T;
+  if (prevT < finishT && ai.t >= finishT && dT > 0 && ai.lapProgress >= 0.5) {
     ai.lap += 1;
   }
   ai.wheelSpin += (ai.speed * dt) / DRIVE_CONSTANTS.WHEEL_RADIUS;

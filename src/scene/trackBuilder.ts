@@ -494,7 +494,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const decalSpanT = 26 / meta.totalLengthMeters;
   for (let i = 0; i <= dSegL; i++) {
     const v = i / dSegL;
-    const f = sampleTrackAt(0.04 + (v - 0.5) * decalSpanT);
+    const f = sampleTrackAt(0.04 + (v - 0.875) * decalSpanT);
     for (let c = 0; c <= dSegW; c++) {
       const u = c / dSegW;
       const ox = (u - 0.5) * TRACK_WIDTH;
