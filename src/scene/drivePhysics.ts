@@ -181,14 +181,10 @@ export function stepDrivePhysics(
   const turnRate = (driftDir !== 0 ? 1.55 : 1.28) * turnInput * speedSteerFactor * speedSign;
   headingOffset += turnRate * dt;
 
-  // Track curvature naturally rotates the road under the kart
-  // Curvature > 0 turns right (+binormal), so staying parallel shifts headingOffset opposite
+  // 100% manual steering: no auto-alignment toward the track tangent.
+  // Track curvature naturally rotates the road under the kart, so going hands-off
+  // on a curve carries you straight toward the outside edge.
   headingOffset -= frame.curvature * speed * dt;
-
-  // Gentle auto-alignment toward forward tangent so straightaways feel rock-steady
-  if (Math.abs(steer) < 0.08 && driftDir === 0 && speed > 4) {
-    headingOffset *= Math.exp(-2.8 * dt);
-  }
 
   headingOffset = Math.max(
     -DRIVE_CONSTANTS.HEADING_LIMIT,

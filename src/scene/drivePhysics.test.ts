@@ -112,3 +112,14 @@ test('driving across a boost pad triggers turbo boost and increments hit counter
   assert.ok(s.boostTimer > 0.5, `expected boostTimer > 0.5s after boost pad, got ${s.boostTimer}`);
   assert.ok(s.speed > DRIVE_CONSTANTS.MAX_SPEED * 0.9, `expected turbo speed surge, got ${s.speed}`);
 });
+
+test('100% manual steering does not auto-align headingOffset when hands are off the wheel', () => {
+  let s = createInitialDriveState(0.015);
+  s.speed = 35;
+  s.headingOffset = 0.25;
+  // Advance on start straight with zero steering — headingOffset must not auto-decay toward 0
+  for (let i = 0; i < 10; i++) {
+    s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  }
+  assert.ok(s.headingOffset > 0.2, `expected headingOffset to stay manual (no auto-center), got ${s.headingOffset}`);
+});

@@ -189,10 +189,10 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     color: 0xffffff, // Never darken mapped albedo texture
     map: textures.roadAlbedo,
     bumpMap: textures.roadBump,
-    bumpScale: 0.14,
-    emissive: 0x6b7c9e,
+    bumpScale: 0.18,
+    emissive: 0xd9c3a3,
     emissiveMap: textures.roadAlbedo,
-    emissiveIntensity: 0.85,
+    emissiveIntensity: 0.24,
   });
   materials.push(roadMat);
 
@@ -200,8 +200,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   roadMesh.name = 'TrackRoadSurface';
   group.add(roadMesh);
 
-  // --- 2. Thick Trapezoidal Voxel Deck Underside & Retaining Sides ---
-  const underWTop = halfW + 1.4;
+  // --- 2. Thick Trapezoidal Voxel Deck Underside & Retaining Sides (flush with flat road edge!) ---
+  const underWTop = halfW;
   const underWBot = halfW - 3.6;
   const dropY = TRACK_DECK_THICKNESS;
   const sidePos: number[] = [];
@@ -246,16 +246,12 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       f.position.z + f.binormal.z * right + f.normal.z * up
     );
 
-  // Outer left shoulder wall (outward normal points -binormal)
-  addQuadStrip((f) => [makePt(f, -underWTop, 0.5), makePt(f, -underWBot, -dropY)], 0.5, true);
+  // Outer left cliff wall (flush with road kerb edge at y = 0, outward normal points -binormal)
+  addQuadStrip((f) => [makePt(f, -underWTop, 0.0), makePt(f, -underWBot, -dropY)], 0.5, true);
   // Flat belly (outward normal points -normal)
   addQuadStrip((f) => [makePt(f, -underWBot, -dropY), makePt(f, underWBot, -dropY)], 2.0, true);
-  // Outer right shoulder wall (outward normal points +binormal)
-  addQuadStrip((f) => [makePt(f, underWBot, -dropY), makePt(f, underWTop, 0.5)], 0.5, true);
-  // Left shoulder cap (outward normal points +normal)
-  addQuadStrip((f) => [makePt(f, -underWTop, 0.5), makePt(f, -halfW, 0.02)], 0.25, false);
-  // Right shoulder cap (outward normal points +normal)
-  addQuadStrip((f) => [makePt(f, halfW, 0.02), makePt(f, underWTop, 0.5)], 0.25, false);
+  // Outer right cliff wall (flush with road kerb edge at y = 0, outward normal points +binormal)
+  addQuadStrip((f) => [makePt(f, underWBot, -dropY), makePt(f, underWTop, 0.0)], 0.5, true);
 
   const deckGeom = new THREE.BufferGeometry();
   deckGeom.setAttribute('position', new THREE.Float32BufferAttribute(sidePos, 3));
@@ -318,8 +314,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const railColArr: number[] = [];
   const railUvArr: number[] = [];
   const railIdxArr: number[] = [];
-  const railColCyan = new THREE.Color(0x38e8ff);
-  const railColCoral = new THREE.Color(0xff7b54);
+  const railColCyan = new THREE.Color(0xfbbf24);
+  const railColCoral = new THREE.Color(0xf97316);
 
   const addColoredQuadStrip = (
     posOut: number[],
@@ -360,17 +356,17 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     }
   };
 
-  const railHalf = 0.24;
-  const railYBot = 0.44;
-  const railYTop = 0.58;
+  const railHalf = 0.14;
+  const railYBot = -0.22;
+  const railYTop = 0.02;
   const railColorFn = (f: TrackFrame) =>
     Math.abs(f.curvature) > 0.014 / WORLD_SCALE ? railColCoral : railColCyan;
 
   for (const side of [-1, 1]) {
-    const cx = side * (underWTop - 0.15);
+    const cx = side * (halfW + 0.08);
     const inX = cx - railHalf;
     const outX = cx + railHalf;
-    // Top cap (+normal)
+    // Top cap flush with flat road surface (+normal)
     addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, outX, railYTop)], railColorFn, false, undefined, railUvArr);
     // Left face (-binormal)
     addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, inX, railYBot)], railColorFn, true, undefined, railUvArr);
@@ -446,19 +442,19 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     if (i % lampStride === 0 && li + 1 < lampCount) {
       const tint = new THREE.Color(i % (lampStride * 2) === 0 ? 0x38e8ff : 0xfbbf24);
       for (const side of [-1, 1]) {
-        const ox = side * (underWTop + 0.25);
+        const ox = side * (halfW + 0.42);
         railPos.set(
-          f.position.x + f.binormal.x * ox + f.normal.x * 2.9,
-          f.position.y + f.binormal.y * ox + f.normal.y * 2.9,
-          f.position.z + f.binormal.z * ox + f.normal.z * 2.9
+          f.position.x + f.binormal.x * ox + f.normal.x * 2.4,
+          f.position.y + f.binormal.y * ox + f.normal.y * 2.4,
+          f.position.z + f.binormal.z * ox + f.normal.z * 2.4
         );
         railMat4.compose(railPos, railQuat, new THREE.Vector3(1, 1, 1));
         lampPostsMesh.setMatrixAt(li, railMat4);
 
         railPos.set(
-          f.position.x + f.binormal.x * ox + f.normal.x * 5.8,
-          f.position.y + f.binormal.y * ox + f.normal.y * 5.8,
-          f.position.z + f.binormal.z * ox + f.normal.z * 5.8
+          f.position.x + f.binormal.x * ox + f.normal.x * 5.3,
+          f.position.y + f.binormal.y * ox + f.normal.y * 5.3,
+          f.position.z + f.binormal.z * ox + f.normal.z * 5.3
         );
         railMat4.compose(railPos, railQuat, new THREE.Vector3(1, 1, 1));
         lampHeadsMesh.setMatrixAt(li, railMat4);
@@ -725,48 +721,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(sGroup);
   }
 
-  // --- 6c. Continuous Beveled Raised Curb Strips (zero floating/overlapping blocks!) ---
-  const curbPosArr: number[] = [];
-  const curbColArr: number[] = [];
-  const curbIdxArr: number[] = [];
-  const curbColWhite = new THREE.Color(0xf1f5f9);
-  const curbColCoral = new THREE.Color(0xf9735e);
-  const curbColorFn = (_f: TrackFrame, i: number) => (Math.floor(i / 2) % 2 === 0 ? curbColWhite : curbColCoral);
-  const curbPred = (f: TrackFrame) => Math.abs(f.curvature) > 0.011 / WORLD_SCALE;
-
-  for (const side of [-1, 1]) {
-    const innerX = side * (halfW - 1.0);
-    const outerX = side * (halfW + 0.04);
-    const xMin = Math.min(innerX, outerX);
-    const xMax = Math.max(innerX, outerX);
-    // Flat raised curb top
-    addColoredQuadStrip(curbPosArr, curbColArr, curbIdxArr, (f) => [makePt(f, xMin, 0.24), makePt(f, xMax, 0.24)], curbColorFn, false, curbPred);
-    // Inner bevel facing track center
-    addColoredQuadStrip(
-      curbPosArr,
-      curbColArr,
-      curbIdxArr,
-      (f) => [makePt(f, innerX, side < 0 ? 0.24 : 0.01), makePt(f, innerX, side < 0 ? 0.01 : 0.24)],
-      curbColorFn,
-      true,
-      curbPred
-    );
-  }
-  const curbRibbonGeom = new THREE.BufferGeometry();
-  curbRibbonGeom.setAttribute('position', new THREE.Float32BufferAttribute(curbPosArr, 3));
-  curbRibbonGeom.setAttribute('color', new THREE.Float32BufferAttribute(curbColArr, 3));
-  curbRibbonGeom.setIndex(curbIdxArr);
-  curbRibbonGeom.computeVertexNormals();
-  geometries.push(curbRibbonGeom);
-  const curbMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-  });
-  materials.push(curbMat);
-  if (curbIdxArr.length > 0) {
-    const curbsMesh = new THREE.Mesh(curbRibbonGeom, curbMat);
-    curbsMesh.name = 'TrackCornerCurbs';
-    group.add(curbsMesh);
-  }
+  // Flat kerbs are baked level into the road surface texture across the entire loop (no raised curb lip).
 
   // --- 6d. Glowing Energy Suspension Tethers Linking Skybridge Overpass to Central Sanctum ---
   const tetherMat = new THREE.MeshBasicMaterial({

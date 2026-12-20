@@ -3,7 +3,6 @@ import { createSeededRandom } from './seededRandom';
 
 export interface ProceduralTextureSet {
   roadAlbedo: THREE.CanvasTexture;
-  roadRoughness: THREE.CanvasTexture;
   roadBump: THREE.CanvasTexture;
   deckSideAlbedo: THREE.CanvasTexture;
   finishBanner: THREE.CanvasTexture;
@@ -33,170 +32,146 @@ function configurePixelTexture(
   return tex;
 }
 
+const clampByte = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+
 /**
- * Generates crisp pixel-voxel procedural textures for the racing road deck,
+ * Generates crisp pixel-voxel procedural textures for the sunlit marble racing road deck,
  * under-structure masonry, start/finish checkered banner, and corner chevron signs.
  */
 export function createProceduralTextures(renderer: THREE.WebGLRenderer): ProceduralTextureSet {
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
-  const rng = createSeededRandom(4021);
+  const rng = createSeededRandom(4023);
 
-  // 1. Road Deck Albedo (256x256 crisp high-DPI voxel paving tiles across road width U, along length V)
+  // 1. Marble Sky-Temple Road Deck (256x256 albedo + bump packed into a single texture pair)
   const rw = 256;
   const rh = 256;
-  const roadCanvas = document.createElement('canvas');
-  roadCanvas.width = rw;
-  roadCanvas.height = rh;
-  const rctx = roadCanvas.getContext('2d')!;
 
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = rw;
-  roughCanvas.height = rh;
-  const rfCtx = roughCanvas.getContext('2d')!;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = rw;
+  albedoCanvas.height = rh;
+  const aCtx = albedoCanvas.getContext('2d')!;
+  const aImg = aCtx.createImageData(rw, rh);
+  const aData = aImg.data;
 
   const bumpCanvas = document.createElement('canvas');
   bumpCanvas.width = rw;
   bumpCanvas.height = rh;
   const bCtx = bumpCanvas.getContext('2d')!;
+  const bImg = bCtx.createImageData(rw, rh);
+  const bData = bImg.data;
 
-  const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-
-  // Base basalt-slate tarmac tiles with subtle micro-grain (preserves voxel grid feel without pixelation)
   for (let y = 0; y < rh; y++) {
     const ly = y / 4; // logical 0..64 coordinate
+    const offsetRow = (Math.floor(y / 32) % 2) * 16;
     for (let x = 0; x < rw; x++) {
       const lx = x / 4;
+      const idx = (y * rw + x) * 4;
       const tx = Math.floor(lx / 2);
       const ty = Math.floor(ly / 2);
-      const seam = x % 16 === 0 || y % 16 === 0;
       const microNoise = (rng() - 0.5) * 9;
       const blockTint = ((tx * 13 + ty * 29) % 7) - 3;
 
-      let r = 34 + microNoise * 0.55 + blockTint * 1.4;
-      let g = 42 + microNoise * 0.6 + blockTint * 1.5;
-      let b = 66 + microNoise * 0.7 + blockTint * 2.0;
-
-      if (seam) {
-        r -= 7;
-        g -= 7;
-        b -= 9;
-      }
-
-      let rough = seam ? 228 : 185 + Math.floor(microNoise * 1.8);
-      let bump = seam ? 105 : 155 + Math.floor(blockTint * 7);
-
-      // Centerline crisp glowing aqua dashed stripe
       const isCenter = lx >= 31.1 && lx <= 32.9;
       const isDash = (ly % 16) < 9;
-      if (isCenter && isDash) {
-        r = 120;
-        g = 232;
-        b = 250;
-        rough = 82;
-        bump = 180;
-      }
-
-      // Smooth Blur-inspired forward glowing chevron arrows embedded inside lanes
       const localY = ly % 32;
       const distLeft = Math.abs(lx - 16);
       const distRight = Math.abs(lx - 47.5);
       const chevY = localY >= 12 && localY <= 18;
-      if (
+      const isChev =
         chevY &&
-        ((Math.abs((localY - 12) - distLeft) < 0.75 && distLeft <= 5.2) ||
-          (Math.abs((localY - 12) - distRight) < 0.75 && distRight <= 5.2))
-      ) {
-        r = 72;
-        g = 205;
-        b = 235;
-        rough = 78;
-        bump = 172;
-      }
+        ((Math.abs(localY - 12 - distLeft) < 0.75 && distLeft <= 5.2) ||
+          (Math.abs(localY - 12 - distRight) < 0.75 && distRight <= 5.2));
+      const isInnerEdge = (lx >= 4 && lx < 5.0) || (lx >= 59.0 && lx < 60);
+      const isCurb = lx < 4 || lx >= 60;
+      const curbStripe = Math.floor(ly / 8) % 2 === 0;
 
-      // Secondary lane guide ticks
-      if (
-        (Math.abs(lx - 16) < 0.5 || Math.abs(lx - 47.5) < 0.5) &&
-        ly % 16 >= 2 &&
-        ly % 16 < 5 &&
-        !chevY
-      ) {
-        r = 160;
-        g = 184;
-        b = 214;
-        rough = 148;
-      }
+      // Clean sunlit ivory & sandstone temple flagstones with subtle veining & gold inlays
+      const mSeam = y % 32 === 0 || (x + offsetRow) % 32 === 0;
+      const vein = Math.sin(lx * 0.28 + ly * 0.14 + Math.sin(ly * 0.22) * 2.2) * 0.5 + 0.5;
 
-      // Crisp inner racing edge lines
-      if ((lx >= 4 && lx < 5.75) || (lx >= 58.25 && lx < 60)) {
+      let r = 222 - vein * 18 + blockTint * 2.2 + microNoise * 0.65;
+      let g = 210 - vein * 19 + blockTint * 2.0 + microNoise * 0.65;
+      let b = 186 - vein * 18 + blockTint * 1.8 + microNoise * 0.55;
+      if (mSeam) {
+        r -= 40;
+        g -= 38;
+        b -= 34;
+      }
+      let bump = mSeam ? 92 : 168 + blockTint * 5 + (vein > 0.85 ? -8 : 0);
+
+      if (isCenter && isDash) {
+        r = 224;
+        g = 178;
+        b = 68;
+        bump = 192;
+      }
+      if (isChev) {
         r = 232;
-        g = 242;
-        b = 252;
-        rough = 138;
-        bump = 182;
+        g = 184;
+        b = 74;
+        bump = 190;
       }
-
-      // Alternating coral-amber & crisp alabaster rumble curbs
-      if (lx < 4 || lx >= 60) {
-        const stripe = Math.floor(ly / 8) % 2 === 0;
-        if (stripe) {
-          r = 242;
-          g = 104;
-          b = 88;
-          rough = 158;
+      if (isInnerEdge) {
+        r = 212;
+        g = 168;
+        b = 64;
+        bump = 196;
+      }
+      if (isCurb) {
+        if (curbStripe) {
+          r = 186;
+          g = 88;
+          b = 62;
         } else {
-          r = 238;
-          g = 244;
-          b = 252;
-          rough = 148;
+          r = 236;
+          g = 224;
+          b = 198;
         }
-        bump = 215;
+        bump = 218;
       }
 
-      // Edge cyan energy groove right along inside of rumble strip
-      if ((lx >= 5.75 && lx < 6.9) || (lx >= 57.1 && lx < 58.25)) {
-        r = 56;
-        g = 218;
-        b = 245;
-        rough = 68;
-      }
-
-      rctx.fillStyle = `rgb(${clampByte(r)},${clampByte(g)},${clampByte(b)})`;
-      rctx.fillRect(x, y, 1, 1);
-
-      const rv = clampByte(rough);
-      rfCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-      rfCtx.fillRect(x, y, 1, 1);
+      aData[idx] = clampByte(r);
+      aData[idx + 1] = clampByte(g);
+      aData[idx + 2] = clampByte(b);
+      aData[idx + 3] = 255;
 
       const bv = clampByte(bump);
-      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.fillRect(x, y, 1, 1);
+      bData[idx] = bv;
+      bData[idx + 1] = bv;
+      bData[idx + 2] = bv;
+      bData[idx + 3] = 255;
     }
   }
 
-  const roadAlbedo = configurePixelTexture(new THREE.CanvasTexture(roadCanvas), true, maxAniso, 1, 1);
-  const roadRoughness = configurePixelTexture(new THREE.CanvasTexture(roughCanvas), false, maxAniso, 1, 1);
+  aCtx.putImageData(aImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+  const roadAlbedo = configurePixelTexture(new THREE.CanvasTexture(albedoCanvas), true, maxAniso, 1, 1);
   const roadBump = configurePixelTexture(new THREE.CanvasTexture(bumpCanvas), false, maxAniso, 1, 1);
 
   // 2. Deck Side / Underside Stone Block Texture (128x64)
+  const sideRng = createSeededRandom(4021);
   const sCanvas = document.createElement('canvas');
   sCanvas.width = 128;
   sCanvas.height = 64;
   const sCtx = sCanvas.getContext('2d')!;
+  const sImg = sCtx.createImageData(128, 64);
+  const sData = sImg.data;
   for (let y = 0; y < 64; y++) {
     const ly = y / 4;
     for (let x = 0; x < 128; x++) {
       const lx = x / 4;
       const mortar = y % 16 === 0 || (Math.floor(lx) + (Math.floor(ly / 4) % 2) * 4) % 8 === 0;
-      const n = (rng() - 0.5) * 11;
+      const n = (sideRng() - 0.5) * 11;
       const base = ly < 3 ? 62 : ly > 12 ? 32 : 46;
       const c = mortar ? base - 10 : base + n;
-      const r = clampByte(c * 0.85);
-      const g = clampByte(c * 0.96);
-      const b = clampByte(c * 1.28);
-      sCtx.fillStyle = `rgb(${r},${g},${b})`;
-      sCtx.fillRect(x, y, 1, 1);
+      const idx = (y * 128 + x) * 4;
+      sData[idx] = clampByte(c * 0.85);
+      sData[idx + 1] = clampByte(c * 0.96);
+      sData[idx + 2] = clampByte(c * 1.28);
+      sData[idx + 3] = 255;
     }
   }
+  sCtx.putImageData(sImg, 0, 0);
   const deckSideAlbedo = configurePixelTexture(new THREE.CanvasTexture(sCanvas), true, maxAniso, 1, 1);
 
   // 3. Start/Finish Checkered Banner (256x64)
@@ -231,7 +206,6 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   cCtx.fillStyle = '#f59e0b';
   cCtx.fillRect(0, 0, 128, 4);
   cCtx.fillRect(0, 60, 128, 4);
-  // Crisp anti-aliased glowing amber-white chevron pointing right
   cCtx.beginPath();
   cCtx.moveTo(46, 8);
   cCtx.lineTo(74, 8);
@@ -287,7 +261,6 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
 
   return {
     roadAlbedo,
-    roadRoughness,
     roadBump,
     deckSideAlbedo,
     finishBanner,
@@ -295,7 +268,6 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     startGridDecal,
     dispose: () => {
       roadAlbedo.dispose();
-      roadRoughness.dispose();
       roadBump.dispose();
       deckSideAlbedo.dispose();
       finishBanner.dispose();
