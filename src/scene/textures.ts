@@ -22,10 +22,10 @@ function configurePixelTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.magFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.anisotropy = Math.min(16, maxAnisotropy);
   if (isColor) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
@@ -41,9 +41,9 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const rng = createSeededRandom(4021);
 
-  // 1. Road Deck Albedo (64x64 crisp voxel paving tiles across road width U, along length V)
-  const rw = 64;
-  const rh = 64;
+  // 1. Road Deck Albedo (256x256 crisp high-DPI voxel paving tiles across road width U, along length V)
+  const rw = 256;
+  const rh = 256;
   const roadCanvas = document.createElement('canvas');
   roadCanvas.width = rw;
   roadCanvas.height = rh;
@@ -59,113 +59,115 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   bumpCanvas.height = rh;
   const bCtx = bumpCanvas.getContext('2d')!;
 
-  // Base basalt-slate voxel tarmac tiles
+  const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+
+  // Base basalt-slate tarmac tiles with subtle micro-grain (preserves voxel grid feel without pixelation)
   for (let y = 0; y < rh; y++) {
+    const ly = y / 4; // logical 0..64 coordinate
     for (let x = 0; x < rw; x++) {
-      // Subtle tile grid (2x2 pixel bricks) for crisp voxel character
-      const tx = Math.floor(x / 2);
-      const ty = Math.floor(y / 2);
-      const seam = x % 4 === 0 || y % 4 === 0;
-      const noise = (rng() - 0.5) * 14;
+      const lx = x / 4;
+      const tx = Math.floor(lx / 2);
+      const ty = Math.floor(ly / 2);
+      const seam = x % 16 === 0 || y % 16 === 0;
+      const microNoise = (rng() - 0.5) * 9;
       const blockTint = ((tx * 13 + ty * 29) % 7) - 3;
 
-      let r = 34 + noise * 0.55 + blockTint * 1.4;
-      let g = 42 + noise * 0.6 + blockTint * 1.5;
-      let b = 66 + noise * 0.7 + blockTint * 2.0;
+      let r = 34 + microNoise * 0.55 + blockTint * 1.4;
+      let g = 42 + microNoise * 0.6 + blockTint * 1.5;
+      let b = 66 + microNoise * 0.7 + blockTint * 2.0;
 
       if (seam) {
-        r -= 8;
-        g -= 8;
-        b -= 10;
+        r -= 7;
+        g -= 7;
+        b -= 9;
       }
 
-      let rough = seam ? 230 : 185 + Math.floor(noise * 2);
-      let bump = seam ? 95 : 155 + Math.floor(blockTint * 8);
+      let rough = seam ? 228 : 185 + Math.floor(microNoise * 1.8);
+      let bump = seam ? 105 : 155 + Math.floor(blockTint * 7);
 
-      // Centerline faint glowing aqua dashed voxel stripe
-      const isCenter = x >= 31 && x <= 32;
-      const isDash = y % 16 < 9;
+      // Centerline crisp glowing aqua dashed stripe
+      const isCenter = lx >= 31.1 && lx <= 32.9;
+      const isDash = (ly % 16) < 9;
       if (isCenter && isDash) {
         r = 120;
         g = 232;
         b = 250;
-        rough = 85;
+        rough = 82;
         bump = 180;
       }
 
-      // Subtle Blur-inspired forward glowing chevron arrows embedded inside lanes
-      const localY = y % 32;
-      const distLeft = Math.abs(x - 16);
-      const distRight = Math.abs(x - 47);
+      // Smooth Blur-inspired forward glowing chevron arrows embedded inside lanes
+      const localY = ly % 32;
+      const distLeft = Math.abs(lx - 16);
+      const distRight = Math.abs(lx - 47.5);
       const chevY = localY >= 12 && localY <= 18;
-      if (chevY && (Math.abs((localY - 12) - distLeft) < 0.9 || Math.abs((localY - 12) - distRight) < 0.9)) {
-        if (distLeft <= 5 || distRight <= 5) {
-          r = 72;
-          g = 205;
-          b = 235;
-          rough = 80;
-          bump = 172;
-        }
+      if (
+        chevY &&
+        ((Math.abs((localY - 12) - distLeft) < 0.75 && distLeft <= 5.2) ||
+          (Math.abs((localY - 12) - distRight) < 0.75 && distRight <= 5.2))
+      ) {
+        r = 72;
+        g = 205;
+        b = 235;
+        rough = 78;
+        bump = 172;
       }
 
-      // Secondary lane guide ticks (subtle cool slate-white)
-      if ((x === 16 || x === 47) && y % 16 >= 2 && y % 16 < 5 && !chevY) {
+      // Secondary lane guide ticks
+      if (
+        (Math.abs(lx - 16) < 0.5 || Math.abs(lx - 47.5) < 0.5) &&
+        ly % 16 >= 2 &&
+        ly % 16 < 5 &&
+        !chevY
+      ) {
         r = 160;
         g = 184;
         b = 214;
         rough = 148;
       }
 
-      // Crisp inner racing edge lines (white voxel stripe)
-      if (x >= 4 && x <= 5) {
-        r = 230;
-        g = 240;
-        b = 250;
-        rough = 140;
-        bump = 180;
-      }
-      if (x >= 58 && x <= 59) {
-        r = 230;
-        g = 240;
-        b = 250;
-        rough = 140;
-        bump = 180;
+      // Crisp inner racing edge lines
+      if ((lx >= 4 && lx < 5.75) || (lx >= 58.25 && lx < 60)) {
+        r = 232;
+        g = 242;
+        b = 252;
+        rough = 138;
+        bump = 182;
       }
 
-      // Alternating voxel shoulder rumble curbs (coral-amber & crisp alabaster)
-      if (x < 4 || x >= 60) {
-        const stripe = Math.floor(y / 8) % 2 === 0;
+      // Alternating coral-amber & crisp alabaster rumble curbs
+      if (lx < 4 || lx >= 60) {
+        const stripe = Math.floor(ly / 8) % 2 === 0;
         if (stripe) {
           r = 242;
           g = 104;
           b = 88;
-          rough = 160;
+          rough = 158;
         } else {
-          r = 235;
-          g = 242;
-          b = 250;
-          rough = 150;
+          r = 238;
+          g = 244;
+          b = 252;
+          rough = 148;
         }
         bump = 215;
       }
 
       // Edge cyan energy groove right along inside of rumble strip
-      if (x === 6 || x === 57) {
+      if ((lx >= 5.75 && lx < 6.9) || (lx >= 57.1 && lx < 58.25)) {
         r = 56;
         g = 218;
         b = 245;
-        rough = 70;
+        rough = 68;
       }
 
-      const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-      rctx.fillStyle = `rgb(${clamp(r)},${clamp(g)},${clamp(b)})`;
+      rctx.fillStyle = `rgb(${clampByte(r)},${clampByte(g)},${clampByte(b)})`;
       rctx.fillRect(x, y, 1, 1);
 
-      const rv = clamp(rough);
+      const rv = clampByte(rough);
       rfCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
       rfCtx.fillRect(x, y, 1, 1);
 
-      const bv = clamp(bump);
+      const bv = clampByte(bump);
       bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
       bCtx.fillRect(x, y, 1, 1);
     }
@@ -175,98 +177,109 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const roadRoughness = configurePixelTexture(new THREE.CanvasTexture(roughCanvas), false, maxAniso, 1, 1);
   const roadBump = configurePixelTexture(new THREE.CanvasTexture(bumpCanvas), false, maxAniso, 1, 1);
 
-  // 2. Deck Side / Underside Stone Block Texture (32x16)
+  // 2. Deck Side / Underside Stone Block Texture (128x64)
   const sCanvas = document.createElement('canvas');
-  sCanvas.width = 32;
-  sCanvas.height = 16;
+  sCanvas.width = 128;
+  sCanvas.height = 64;
   const sCtx = sCanvas.getContext('2d')!;
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 32; x++) {
-      const mortar = y % 4 === 0 || (x + (Math.floor(y / 4) % 2) * 4) % 8 === 0;
-      const n = (rng() - 0.5) * 14;
-      const base = y < 3 ? 62 : y > 12 ? 32 : 46;
+  for (let y = 0; y < 64; y++) {
+    const ly = y / 4;
+    for (let x = 0; x < 128; x++) {
+      const lx = x / 4;
+      const mortar = y % 16 === 0 || (Math.floor(lx) + (Math.floor(ly / 4) % 2) * 4) % 8 === 0;
+      const n = (rng() - 0.5) * 11;
+      const base = ly < 3 ? 62 : ly > 12 ? 32 : 46;
       const c = mortar ? base - 10 : base + n;
-      const r = Math.max(12, Math.min(255, Math.round(c * 0.85)));
-      const g = Math.max(16, Math.min(255, Math.round(c * 0.96)));
-      const b = Math.max(28, Math.min(255, Math.round(c * 1.28)));
+      const r = clampByte(c * 0.85);
+      const g = clampByte(c * 0.96);
+      const b = clampByte(c * 1.28);
       sCtx.fillStyle = `rgb(${r},${g},${b})`;
       sCtx.fillRect(x, y, 1, 1);
     }
   }
   const deckSideAlbedo = configurePixelTexture(new THREE.CanvasTexture(sCanvas), true, maxAniso, 1, 1);
 
-  // 3. Start/Finish Checkered Voxel Banner (64x16)
+  // 3. Start/Finish Checkered Banner (256x64)
   const bCanvas = document.createElement('canvas');
-  bCanvas.width = 64;
-  bCanvas.height = 16;
+  bCanvas.width = 256;
+  bCanvas.height = 64;
   const bnCtx = bCanvas.getContext('2d')!;
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 64; x++) {
-      if (y < 2 || y >= 14) {
-        bnCtx.fillStyle = '#22d3ee';
-      } else {
-        const cx = Math.floor(x / 4);
-        const cy = Math.floor((y - 2) / 4);
-        const isWhite = (cx + cy) % 2 === 0;
-        bnCtx.fillStyle = isWhite ? '#f8fafc' : '#131a2e';
+  bnCtx.fillStyle = '#131a2e';
+  bnCtx.fillRect(0, 0, 256, 64);
+  bnCtx.fillStyle = '#22d3ee';
+  bnCtx.fillRect(0, 0, 256, 8);
+  bnCtx.fillRect(0, 56, 256, 8);
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 16; col++) {
+      if ((row + col) % 2 === 0) {
+        bnCtx.fillStyle = '#f8fafc';
+        bnCtx.fillRect(col * 16, 8 + row * 16, 16, 16);
       }
-      bnCtx.fillRect(x, y, 1, 1);
     }
   }
   const finishBanner = configurePixelTexture(new THREE.CanvasTexture(bCanvas), true, maxAniso, 1, 1);
   finishBanner.wrapS = THREE.ClampToEdgeWrapping;
   finishBanner.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 4. Corner Chevron Voxel Sign (32x16)
+  // 4. Corner Chevron Sign (128x64)
   const cCanvas = document.createElement('canvas');
-  cCanvas.width = 32;
-  cCanvas.height = 16;
+  cCanvas.width = 128;
+  cCanvas.height = 64;
   const cCtx = cCanvas.getContext('2d')!;
   cCtx.fillStyle = '#12192e';
-  cCtx.fillRect(0, 0, 32, 16);
-  // Crisp pixel border
+  cCtx.fillRect(0, 0, 128, 64);
   cCtx.fillStyle = '#f59e0b';
-  cCtx.fillRect(0, 0, 32, 1);
-  cCtx.fillRect(0, 15, 32, 1);
-  // Bold glowing amber-white chevron pointing right
-  for (let y = 2; y < 14; y++) {
-    const dist = Math.abs(y - 7.5);
-    const tipX = 22 - Math.floor(dist * 1.6);
-    cCtx.fillStyle = '#fbbf24';
-    cCtx.fillRect(tipX - 5, y, 5, 1);
-    cCtx.fillStyle = '#fef3c7';
-    cCtx.fillRect(tipX - 1, y, 2, 1);
-  }
+  cCtx.fillRect(0, 0, 128, 4);
+  cCtx.fillRect(0, 60, 128, 4);
+  // Crisp anti-aliased glowing amber-white chevron pointing right
+  cCtx.beginPath();
+  cCtx.moveTo(46, 8);
+  cCtx.lineTo(74, 8);
+  cCtx.lineTo(98, 32);
+  cCtx.lineTo(74, 56);
+  cCtx.lineTo(46, 56);
+  cCtx.lineTo(70, 32);
+  cCtx.closePath();
+  cCtx.fillStyle = '#fbbf24';
+  cCtx.fill();
+  cCtx.beginPath();
+  cCtx.moveTo(64, 8);
+  cCtx.lineTo(74, 8);
+  cCtx.lineTo(98, 32);
+  cCtx.lineTo(74, 56);
+  cCtx.lineTo(64, 56);
+  cCtx.lineTo(88, 32);
+  cCtx.closePath();
+  cCtx.fillStyle = '#fef3c7';
+  cCtx.fill();
   const chevronSign = configurePixelTexture(new THREE.CanvasTexture(cCanvas), true, maxAniso, 1, 1);
   chevronSign.wrapS = THREE.ClampToEdgeWrapping;
   chevronSign.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 5. Start/Finish Line Grid Decal (64x64)
+  // 5. Start/Finish Line Grid Decal (256x256)
   const gCanvas = document.createElement('canvas');
-  gCanvas.width = 64;
-  gCanvas.height = 64;
+  gCanvas.width = 256;
+  gCanvas.height = 256;
   const gCtx = gCanvas.getContext('2d')!;
-  gCtx.clearRect(0, 0, 64, 64);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 6; x < 58; x++) {
-      const check = (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0;
-      gCtx.fillStyle = check ? 'rgba(248,250,252,0.95)' : 'rgba(15,23,42,0.9)';
-      gCtx.fillRect(x, y, 1, 1);
+  gCtx.clearRect(0, 0, 256, 256);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 13; col++) {
+      const check = (row + col) % 2 === 0;
+      gCtx.fillStyle = check ? 'rgba(248,250,252,0.96)' : 'rgba(15,23,42,0.92)';
+      gCtx.fillRect(24 + col * 16, row * 16, 16, 16);
     }
   }
-  // Thin cyan start bar
   gCtx.fillStyle = '#22d3ee';
-  gCtx.fillRect(6, 16, 52, 2);
-  // Staggered starting grid boxes behind line
-  gCtx.fillStyle = 'rgba(241,245,249,0.75)';
+  gCtx.fillRect(24, 64, 208, 8);
+  gCtx.fillStyle = 'rgba(241,245,249,0.78)';
   const drawSlot = (sx: number, sy: number) => {
-    gCtx.fillRect(sx, sy, 8, 1);
-    gCtx.fillRect(sx, sy, 1, 5);
-    gCtx.fillRect(sx + 7, sy, 1, 5);
+    gCtx.fillRect(sx, sy, 32, 4);
+    gCtx.fillRect(sx, sy, 4, 20);
+    gCtx.fillRect(sx + 28, sy, 4, 20);
   };
   for (let row = 0; row < 3; row++) {
-    drawSlot(14, 24 + row * 12);
-    drawSlot(42, 28 + row * 12);
+    drawSlot(56, 96 + row * 48);
+    drawSlot(168, 112 + row * 48);
   }
   const startGridDecal = configurePixelTexture(new THREE.CanvasTexture(gCanvas), true, maxAniso, 1, 1);
   startGridDecal.wrapS = THREE.ClampToEdgeWrapping;

@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
+  BOOST_PADS,
   sampleTrackArray,
   sampleTrackAt,
   TRACK_DECK_THICKNESS,
   TRACK_WIDTH,
   TrackFrame,
+  WORLD_SCALE,
   getTrackMetadata,
 } from './trackMath';
 import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
@@ -15,6 +17,7 @@ export interface TrackBuildResult {
   group: THREE.Group;
   emissiveMaterials: THREE.MeshLambertMaterial[];
   animatedCrystals: THREE.Object3D[];
+  update: (time: number) => void;
   dispose: () => void;
 }
 
@@ -44,6 +47,55 @@ function frameToMatrix(frame: TrackFrame, out = new THREE.Matrix4()): THREE.Matr
   return out;
 }
 
+const BOOST_PAD_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const BOOST_PAD_FRAG = `
+  uniform float uTime;
+  uniform float uGlow;
+  varying vec2 vUv;
+
+  void main() {
+    // Crisp quantized voxel forward-scrolling chevrons
+    vec2 q = vec2(floor(vUv.x * 24.0) / 24.0, floor(vUv.y * 44.0) / 44.0);
+    float distCenter = abs(q.x - 0.5) * 2.0; // 0 center .. 1 edges
+
+    // 4 scrolling chevron bands pointing forward (^) and racing along +v
+    float scroll = fract(q.y * 3.5 - uTime * 2.8 + distCenter * 0.65);
+    float chev = smoothstep(0.08, 0.22, scroll) * (1.0 - smoothstep(0.55, 0.68, scroll));
+    float chevCore = smoothstep(0.24, 0.34, scroll) * (1.0 - smoothstep(0.45, 0.54, scroll));
+
+    // Glowing side border rails
+    float border = smoothstep(0.82, 0.90, distCenter) * (1.0 - smoothstep(0.96, 1.0, distCenter));
+    float innerMask = 1.0 - smoothstep(0.92, 1.0, distCenter);
+
+    // Smooth entry/exit fade
+    float endFade = smoothstep(0.0, 0.12, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+
+    // Vibrant electric cyan -> solar gold -> hot white core palette
+    vec3 baseCol = vec3(0.04, 0.22, 0.42);
+    vec3 cyanCol = vec3(0.18, 0.94, 1.0);
+    vec3 goldCol = vec3(1.0, 0.82, 0.26);
+    float pulse = 0.88 + 0.12 * sin(uTime * 6.5 - vUv.y * 10.0);
+
+    vec3 col = mix(baseCol, cyanCol, chev * 0.95);
+    col = mix(col, goldCol, chevCore * 0.85);
+    col = mix(col, vec3(0.96, 0.99, 1.0), border * 0.9 + chevCore * 0.35);
+    col *= pulse * uGlow;
+
+    float alpha = (0.42 * innerMask + chev * 0.58 * innerMask + border * 0.85) * endFade;
+    if (alpha < 0.03) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.98));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 /**
  * Creates a vibrant emissive PBR material whose glow multiplies by per-vertex color
  * instead of washing everything out to flat white.
@@ -67,7 +119,7 @@ function createGlowingVoxelMaterial(initialIntensity: number): THREE.MeshLambert
 }
 
 /**
- * Builds the 2.2 km floating voxel race track: road surface, structural girder underside,
+ * Builds the 3.5 km floating voxel race track: road surface, structural girder underside,
  * raised stepped curbs & glowing guardrails, anchor pylons, start/finish citadel arch,
  * crystal tunnel section, trackside lanterns, and corner chevron billboards.
  */
@@ -81,7 +133,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const animatedCrystals: THREE.Object3D[] = [];
 
   const meta = getTrackMetadata();
-  const SEGMENTS = 720;
+  const SEGMENTS = 1080;
   const CROSS_SEGS = 8;
   const frames = sampleTrackArray(SEGMENTS);
   const halfW = TRACK_WIDTH * 0.5;
@@ -225,8 +277,32 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   deckMesh.name = 'TrackDeckBody';
   group.add(deckMesh);
 
-  // --- 3. Continuous Extruded Glowing Side Energy Guardrails (zero sawtooth gaps or inner-corner spikes!) ---
-  const cyanRailMat = createGlowingVoxelMaterial(0.9);
+  // --- 3. Continuous Extruded Glowing Side Energy Guardrails (animated scrolling pulses!) ---
+  const railTimeUniform = { value: 0 };
+  const cyanRailMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+  });
+  cyanRailMat.userData.glowIntensity = { value: 0.9 };
+  cyanRailMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGlowIntensity = cyanRailMat.userData.glowIntensity;
+    shader.uniforms.uTime = railTimeUniform;
+    shader.vertexShader =
+      'varying float vRailDist;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vRailDist = uv.y;`
+      );
+    shader.fragmentShader =
+      'uniform float uGlowIntensity;\nuniform float uTime;\nvarying float vRailDist;\n' +
+      shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float railWave = pow(0.5 + 0.5 * sin(vRailDist * 0.42 - uTime * 6.5), 4.0);
+        float railPulse = 0.62 + 0.95 * railWave;
+        totalEmissiveRadiance += diffuseColor.rgb * uGlowIntensity * railPulse;`
+      );
+  };
   materials.push(cyanRailMat);
   emissiveMaterials.push(cyanRailMat);
 
@@ -240,6 +316,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
   const railPosArr: number[] = [];
   const railColArr: number[] = [];
+  const railUvArr: number[] = [];
   const railIdxArr: number[] = [];
   const railColCyan = new THREE.Color(0x38e8ff);
   const railColCoral = new THREE.Color(0xff7b54);
@@ -251,7 +328,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     samplePair: (f: TrackFrame) => [THREE.Vector3, THREE.Vector3],
     colorAt: (f: TrackFrame, i: number) => THREE.Color,
     flipWinding: boolean,
-    predicate?: (f: TrackFrame) => boolean
+    predicate?: (f: TrackFrame) => boolean,
+    uvOut?: number[]
   ) => {
     const startVert = posOut.length / 3;
     const pA = new THREE.Vector3();
@@ -264,6 +342,10 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       posOut.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
       const col = colorAt(f, i);
       colOut.push(col.r, col.g, col.b, col.r, col.g, col.b);
+      if (uvOut) {
+        const dist = (i / SEGMENTS) * meta.totalLengthMeters;
+        uvOut.push(0, dist, 1, dist);
+      }
       if (i < SEGMENTS && (!predicate || predicate(f))) {
         const i0 = startVert + i * 2;
         const i1 = i0 + 1;
@@ -281,23 +363,25 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const railHalf = 0.28;
   const railYBot = 0.56;
   const railYTop = 1.12;
-  const railColorFn = (f: TrackFrame) => (Math.abs(f.curvature) > 0.014 ? railColCoral : railColCyan);
+  const railColorFn = (f: TrackFrame) =>
+    Math.abs(f.curvature) > 0.014 / WORLD_SCALE ? railColCoral : railColCyan;
 
   for (const side of [-1, 1]) {
     const cx = side * (underWTop - 0.15);
     const inX = cx - railHalf;
     const outX = cx + railHalf;
     // Top cap (+normal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, outX, railYTop)], railColorFn, false);
+    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, outX, railYTop)], railColorFn, false, undefined, railUvArr);
     // Left face (-binormal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, inX, railYBot)], railColorFn, true);
+    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, inX, railYBot)], railColorFn, true, undefined, railUvArr);
     // Right face (+binormal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, outX, railYBot), makePt(f, outX, railYTop)], railColorFn, true);
+    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, outX, railYBot), makePt(f, outX, railYTop)], railColorFn, true, undefined, railUvArr);
   }
 
   const railRibbonGeom = new THREE.BufferGeometry();
   railRibbonGeom.setAttribute('position', new THREE.Float32BufferAttribute(railPosArr, 3));
   railRibbonGeom.setAttribute('color', new THREE.Float32BufferAttribute(railColArr, 3));
+  railRibbonGeom.setAttribute('uv', new THREE.Float32BufferAttribute(railUvArr, 2));
   railRibbonGeom.setIndex(railIdxArr);
   railRibbonGeom.computeVertexNormals();
   geometries.push(railRibbonGeom);
@@ -670,7 +754,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const curbColWhite = new THREE.Color(0xf1f5f9);
   const curbColCoral = new THREE.Color(0xf9735e);
   const curbColorFn = (_f: TrackFrame, i: number) => (Math.floor(i / 2) % 2 === 0 ? curbColWhite : curbColCoral);
-  const curbPred = (f: TrackFrame) => Math.abs(f.curvature) > 0.011;
+  const curbPred = (f: TrackFrame) => Math.abs(f.curvature) > 0.011 / WORLD_SCALE;
 
   for (const side of [-1, 1]) {
     const innerX = side * (halfW - 1.0);
@@ -714,9 +798,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   });
   materials.push(tetherMat);
   const tetherAnchors: Array<{ t: number; side: number; target: THREE.Vector3 }> = [
-    { t: 0.725, side: -1, target: new THREE.Vector3(-48, 86, -54) },
-    { t: 0.745, side: -1, target: new THREE.Vector3(-44, 78, -48) },
-    { t: 0.768, side: -1, target: new THREE.Vector3(-42, 70, -45) },
+    { t: 0.725, side: -1, target: new THREE.Vector3(-48 * WORLD_SCALE, 86 * WORLD_SCALE, -54 * WORLD_SCALE) },
+    { t: 0.745, side: -1, target: new THREE.Vector3(-44 * WORLD_SCALE, 78 * WORLD_SCALE, -48 * WORLD_SCALE) },
+    { t: 0.768, side: -1, target: new THREE.Vector3(-42 * WORLD_SCALE, 70 * WORLD_SCALE, -45 * WORLD_SCALE) },
   ];
   for (const ta of tetherAnchors) {
     const f = sampleTrackAt(ta.t);
@@ -782,7 +866,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
   const tunnelStart = 0.562;
   const tunnelEnd = 0.678;
-  const ribCountTunnel = 9;
+  const ribCountTunnel = 14;
   for (let i = 0; i < ribCountTunnel; i++) {
     const t = tunnelStart + (i / (ribCountTunnel - 1)) * (tunnelEnd - tunnelStart);
     const f = sampleTrackAt(t);
@@ -821,7 +905,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const pylonGlowGeom = buildVoxelGeometry(pylonGlowGrid, 2.0, true);
   geometries.push(pylonStoneGeom, pylonGlowGeom);
 
-  const pylonTValues = [0.1, 0.22, 0.3, 0.44, 0.52, 0.72, 0.82, 0.92];
+  const pylonTValues = [0.08, 0.16, 0.24, 0.32, 0.42, 0.5, 0.71, 0.78, 0.85, 0.92];
   for (const t of pylonTValues) {
     const f = sampleTrackAt(t);
     const pGroup = new THREE.Group();
@@ -837,9 +921,10 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(pGroup);
   }
 
-  // --- 9. Curved Hairpin Chevron Billboards on Outer Edge of Sharp Turns ---
+  // --- 9. Curved Hairpin Chevron Billboards (with sequential chasing pulse shader!) ---
   const chevGeom = new THREE.BoxGeometry(5.6, 2.9, 0.65);
   geometries.push(chevGeom);
+  const chevTimeUniform = { value: 0 };
   const chevMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
     map: textures.chevronSign,
@@ -847,32 +932,133 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     emissiveMap: textures.chevronSign,
     emissiveIntensity: 0.45,
   });
+  chevMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = chevTimeUniform;
+    shader.vertexShader =
+      'attribute float aPhase;\nvarying float vChevPhase;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vChevPhase = aPhase;`
+      );
+    shader.fragmentShader =
+      'uniform float uTime;\nvarying float vChevPhase;\n' +
+      shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float chase = pow(0.5 + 0.5 * sin(uTime * 7.2 - vChevPhase * 0.9), 3.0);
+        totalEmissiveRadiance *= (0.45 + 1.55 * chase);`
+      );
+  };
   materials.push(chevMat);
   emissiveMaterials.push(chevMat);
 
+  const chevGeoms: THREE.BufferGeometry[] = [];
   const chevPos = new THREE.Vector3();
+  const chevDummy = new THREE.Object3D();
+  let chevSeq = 0;
   for (let i = 0; i < SEGMENTS; i += 8) {
     const f = frames[i];
-    if (Math.abs(f.curvature) < 0.015) continue;
-    // Place on the outside of the turn: if curving right (curvature > 0), outside is left (-binormal)
+    if (Math.abs(f.curvature) < 0.015 / WORLD_SCALE) continue;
     const outsideSign = f.curvature > 0 ? -1 : 1;
-    const mesh = new THREE.Mesh(chevGeom, chevMat);
     chevPos.set(
       f.position.x + f.binormal.x * outsideSign * (underWTop + 2.2) + f.normal.x * 3.1,
       f.position.y + f.binormal.y * outsideSign * (underWTop + 2.2) + f.normal.y * 3.1,
       f.position.z + f.binormal.z * outsideSign * (underWTop + 2.2) + f.normal.z * 3.1
     );
-    mesh.position.copy(chevPos);
-    // Face approaching traffic
+    chevDummy.position.copy(chevPos);
+    chevDummy.scale.set(outsideSign === -1 ? 1 : -1, 1, 1);
+    chevDummy.up.set(f.normal.x, f.normal.y, f.normal.z);
     const lookTarget = chevPos.clone().sub(new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z).multiplyScalar(10));
-    mesh.lookAt(lookTarget);
-    if (outsideSign === -1) {
-      mesh.rotateZ(0); // already points right toward corner
-    } else {
-      mesh.scale.x = -1; // mirror chevron left toward corner
+    chevDummy.lookAt(lookTarget);
+    chevDummy.updateMatrix();
+
+    const g = chevGeom.clone();
+    g.applyMatrix4(chevDummy.matrix);
+    // Keep winding outward if mirrored on left/right corners
+    if (outsideSign !== -1 && g.index) {
+      const idx = g.index.array as Uint16Array | Uint32Array;
+      for (let k = 0; k < idx.length; k += 3) {
+        const tmp = idx[k + 1];
+        idx[k + 1] = idx[k + 2];
+        idx[k + 2] = tmp;
+      }
+      g.computeVertexNormals();
     }
-    group.add(mesh);
+    const vCount = g.getAttribute('position').count;
+    const phases = new Float32Array(vCount);
+    phases.fill(chevSeq++);
+    g.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    chevGeoms.push(g);
   }
+  if (chevGeoms.length > 0) {
+    const mergedChev = mergeGeometries(chevGeoms, false);
+    chevGeoms.forEach((g) => g.dispose());
+    if (mergedChev) {
+      mergedChev.computeBoundingSphere();
+      geometries.push(mergedChev);
+      const chevBatch = new THREE.Mesh(mergedChev, chevMat);
+      chevBatch.name = 'TrackChevronsBatch';
+      group.add(chevBatch);
+    }
+  }
+
+  // --- 10. Animated Scrolling Boost Pad Chevron Ribbons (shared with drivePhysics BOOST_PADS) ---
+  const boostPadMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uGlow: { value: 1.35 },
+    },
+    vertexShader: BOOST_PAD_VERT,
+    fragmentShader: BOOST_PAD_FRAG,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  materials.push(boostPadMat);
+
+  const padPos: number[] = [];
+  const padUV: number[] = [];
+  const padIdx: number[] = [];
+  const pSegL = 10;
+  const pSegW = 2;
+  for (const pad of BOOST_PADS) {
+    const spanT = pad.lengthMeters / meta.totalLengthMeters;
+    const baseVert = padPos.length / 3;
+    for (let i = 0; i <= pSegL; i++) {
+      const v = i / pSegL;
+      const f = sampleTrackAt(pad.t + (v - 0.5) * spanT);
+      for (let c = 0; c <= pSegW; c++) {
+        const u = c / pSegW;
+        const ox = pad.lateralCenter + (u - 0.5) * pad.widthMeters;
+        padPos.push(
+          f.position.x + f.binormal.x * ox + f.normal.x * 0.11,
+          f.position.y + f.binormal.y * ox + f.normal.y * 0.11,
+          f.position.z + f.binormal.z * ox + f.normal.z * 0.11
+        );
+        padUV.push(u, v);
+      }
+      if (i < pSegL) {
+        const rowA = baseVert + i * (pSegW + 1);
+        const rowB = baseVert + (i + 1) * (pSegW + 1);
+        for (let c = 0; c < pSegW; c++) {
+          padIdx.push(rowA + c, rowA + c + 1, rowB + c, rowA + c + 1, rowB + c + 1, rowB + c);
+        }
+      }
+    }
+  }
+  const boostPadsGeom = new THREE.BufferGeometry();
+  boostPadsGeom.setAttribute('position', new THREE.Float32BufferAttribute(padPos, 3));
+  boostPadsGeom.setAttribute('uv', new THREE.Float32BufferAttribute(padUV, 2));
+  boostPadsGeom.setIndex(padIdx);
+  boostPadsGeom.computeBoundingSphere();
+  geometries.push(boostPadsGeom);
+  const boostPadsMesh = new THREE.Mesh(boostPadsGeom, boostPadMat);
+  boostPadsMesh.name = 'TrackBoostPads';
+  boostPadsMesh.renderOrder = 3;
+  group.add(boostPadsMesh);
 
   // Merge static voxel track props & tethers to collapse ~40 draw calls to 3!
   const trackSkip = new Set<THREE.Object3D>(animatedCrystals);
@@ -910,10 +1096,20 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   mergeTrackBatch('TrackPropsGlowBatch', voxGlowMat, false, false);
   mergeTrackBatch('TrackTethersBatch', tetherMat, false, false);
 
+  const update = (time: number) => {
+    railTimeUniform.value = time;
+    chevTimeUniform.value = time;
+    boostPadMat.uniforms.uTime.value = time;
+    for (let i = 0; i < animatedCrystals.length; i++) {
+      animatedCrystals[i].position.y = Math.sin(time * 1.4 + i * 0.9) * 0.45;
+    }
+  };
+
   return {
     group,
     emissiveMaterials,
     animatedCrystals,
+    update,
     dispose: () => {
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());

@@ -7,11 +7,11 @@ import {
   TRACK_WIDTH,
 } from './trackMath';
 
-test('track length is approximately one Blur circuit (~2.2 km)', () => {
+test('track length is approximately one full Blur circuit (~3.5 km)', () => {
   const meta = getTrackMetadata();
   assert.ok(
-    meta.totalLengthMeters >= 2000 && meta.totalLengthMeters <= 2800,
-    `Expected track length between 2000m and 2800m, got ${meta.totalLengthMeters.toFixed(1)}m`
+    meta.totalLengthMeters >= 3300 && meta.totalLengthMeters <= 3700,
+    `Expected track length between 3300m and 3700m, got ${meta.totalLengthMeters.toFixed(1)}m`
   );
   assert.ok(TRACK_WIDTH >= 18 && TRACK_WIDTH <= 26, 'Wide Blur-style racing road width');
 });

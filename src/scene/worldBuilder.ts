@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
 import { createSeededRandom, fbm2D, pick, range } from './seededRandom';
-import { sampleTrackArray, sampleTrackAt, minClearanceFromTrack, TrackFrame } from './trackMath';
+import { sampleTrackArray, sampleTrackAt, minClearanceFromTrack, TrackFrame, WORLD_SCALE } from './trackMath';
 import { LIGHTING_MOODS, LightingMood } from './skyAndLighting';
 
 export interface ScenicAnchors {
@@ -570,17 +570,19 @@ function buildVoxelCloud(
 }
 
 /**
- * Builds the complete floating voxel archipelago around the 2.2 km sky race track.
+ * Builds the complete floating voxel archipelago around the 3.5 km sky race track.
  */
 export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBuildResult {
   const isMobile = Boolean(options?.isMobile);
+  const S = WORLD_SCALE;
+  const VS = 1.42; // Slightly larger voxel scale so islands feel monumental beside the 3.5 km deck
   const group = new THREE.Group();
   group.name = 'VoxelWorld';
   const rng = createSeededRandom(2026);
   const disposables = { geoms: [] as THREE.BufferGeometry[] };
   const materials: THREE.Material[] = [];
 
-  const trackSamples: TrackFrame[] = sampleTrackArray(260);
+  const trackSamples: TrackFrame[] = sampleTrackArray(320);
 
   // Shared lightweight Lambert voxel materials (baked vertex AO delivers crisp depth without PBR cost!)
   const solidMat = new THREE.MeshLambertMaterial({
@@ -670,21 +672,21 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   materials.push(solidMat, crystalMat, waterPoolMat, cloudMat, waterfallShaderMat, glowVeilMat);
 
-  // --- 1. Hero Floating Islands (carefully framed vistas around the 2.2 km circuit!) ---
+  // --- 1. Hero Floating Islands (carefully framed vistas around the 3.5 km circuit!) ---
   const heroSpecs: IslandSpec[] = [
     // Central towering Crystal Sanctum Island (dramatic centerpiece framed inside the circuit loop!)
     {
-      x: -55,
-      y: 78,
-      z: -62,
+      x: -55 * S,
+      y: 78 * S,
+      z: -62 * S,
       radius: 13,
       depth: 18,
-      voxelSize: 2.6,
+      voxelSize: 2.6 * VS,
       seed: 101,
       hasWaterfall: true,
       waterfallAngle: Math.PI * 0.25,
-      waterfallDrop: 175,
-      waterfallWidth: 16,
+      waterfallDrop: 175 * S,
+      waterfallWidth: 16 * VS,
       hasRuins: true,
       hasGiantCrystal: true,
       crystalPaletteIdx: 1, // amethyst spire
@@ -693,17 +695,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     },
     // East Twin Waterfall Island (dramatic cascade cleanly clear of Turn 1 sweep!)
     {
-      x: 188,
-      y: 68,
-      z: -18,
+      x: 188 * S,
+      y: 68 * S,
+      z: -18 * S,
       radius: 12,
       depth: 15,
-      voxelSize: 2.5,
+      voxelSize: 2.5 * VS,
       seed: 202,
       hasWaterfall: true,
       waterfallAngle: Math.PI * 1.05,
-      waterfallDrop: 175,
-      waterfallWidth: 15,
+      waterfallDrop: 175 * S,
+      waterfallWidth: 15 * VS,
       hasGiantCrystal: true,
       crystalPaletteIdx: 0, // electric cyan
       treeCount: 9,
@@ -711,17 +713,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     },
     // Southeast Foreground Cascade Island (dramatic vista beside start straight!)
     {
-      x: 165,
-      y: 62,
-      z: 196,
+      x: 165 * S,
+      y: 62 * S,
+      z: 196 * S,
       radius: 11,
       depth: 14,
-      voxelSize: 2.4,
+      voxelSize: 2.4 * VS,
       seed: 303,
       hasWaterfall: true,
       waterfallAngle: -Math.PI * 0.65,
-      waterfallDrop: 160,
-      waterfallWidth: 13,
+      waterfallDrop: 160 * S,
+      waterfallWidth: 13 * VS,
       hasRuins: true,
       hasGiantCrystal: true,
       crystalPaletteIdx: 2, // coral rose
@@ -730,17 +732,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     },
     // North Ridge Crystal Cliff Island (towering next to the Crystal Tunnel!)
     {
-      x: -115,
-      y: 96,
-      z: -305,
+      x: -115 * S,
+      y: 96 * S,
+      z: -305 * S,
       radius: 14,
       depth: 20,
-      voxelSize: 2.7,
+      voxelSize: 2.7 * VS,
       seed: 404,
       hasWaterfall: true,
       waterfallAngle: Math.PI * 0.45,
-      waterfallDrop: 195,
-      waterfallWidth: 17,
+      waterfallDrop: 195 * S,
+      waterfallWidth: 17 * VS,
       hasGiantCrystal: true,
       crystalPaletteIdx: 4, // jade emerald
       treeCount: 11,
@@ -748,17 +750,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     },
     // West Sunset Island (framing the banked final slingshot!)
     {
-      x: -332,
-      y: 66,
-      z: 68,
+      x: -332 * S,
+      y: 66 * S,
+      z: 68 * S,
       radius: 12,
       depth: 16,
-      voxelSize: 2.5,
+      voxelSize: 2.5 * VS,
       seed: 505,
       hasWaterfall: true,
       waterfallAngle: -Math.PI * 0.15,
-      waterfallDrop: 165,
-      waterfallWidth: 14,
+      waterfallDrop: 165 * S,
+      waterfallWidth: 14 * VS,
       hasRuins: true,
       hasGiantCrystal: true,
       crystalPaletteIdx: 3, // solar amber
@@ -767,17 +769,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     },
     // South Lower Basin Catch Island (below start straight waterfall!)
     {
-      x: 92,
-      y: -52,
-      z: 158,
+      x: 92 * S,
+      y: -52 * S,
+      z: 158 * S,
       radius: 12,
       depth: 13,
-      voxelSize: 2.5,
+      voxelSize: 2.5 * VS,
       seed: 606,
       hasWaterfall: true,
       waterfallAngle: Math.PI * 0.52,
-      waterfallDrop: 95,
-      waterfallWidth: 13,
+      waterfallDrop: 95 * S,
+      waterfallWidth: 13 * VS,
       hasGiantCrystal: true,
       crystalPaletteIdx: 0,
       treeCount: 7,
@@ -809,17 +811,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   }
 
   // --- 2. Mid-Ground Trackside Floating Islands (procedural with track clearance check!) ---
-  const midTargetCount = 16;
+  const midTargetCount = 20;
   let midPlaced = 0;
   let attempts = 0;
-  while (midPlaced < midTargetCount && attempts < 220) {
+  while (midPlaced < midTargetCount && attempts < 280) {
     attempts++;
     const angle = rng() * Math.PI * 2;
-    const rad = range(rng, 100, 345);
+    const rad = range(rng, 100 * S, 345 * S);
     const ix = Math.cos(angle) * rad;
-    const iz = Math.sin(angle) * rad - 25;
-    const iy = range(rng, -55, 88);
-    const voxelSize = range(rng, 1.9, 2.5);
+    const iz = Math.sin(angle) * rad - 25 * S;
+    const iy = range(rng, -55 * S, 88 * S);
+    const voxelSize = range(rng, 1.9, 2.5) * VS;
     const iRadius = Math.round(range(rng, 6, 9));
     const worldRadius = iRadius * voxelSize;
 
@@ -829,7 +831,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
     // Avoid crowding existing hero or mid islands
     const tooCloseHero = heroSpecs.some(
-      (h) => Math.hypot(h.x - ix, h.z - iz) < h.radius * h.voxelSize + worldRadius + 24 && Math.abs(h.y - iy) < 55
+      (h) => Math.hypot(h.x - ix, h.z - iz) < h.radius * h.voxelSize + worldRadius + 24 * S && Math.abs(h.y - iy) < 55 * S
     );
     if (tooCloseHero) continue;
 
@@ -839,12 +841,12 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     let wfClear = true;
     for (let k = 0; k < trackSamples.length; k++) {
       const tp = trackSamples[k].position;
-      if (tp.y < iy + 6 && Math.hypot(lipX - tp.x, lipZ - tp.z) < 28) {
+      if (tp.y < iy + 6 && Math.hypot(lipX - tp.x, lipZ - tp.z) < 30) {
         wfClear = false;
         break;
       }
     }
-    const hasWf = midPlaced < 6 && wfClear; // extra glowing falls with guaranteed deck clearance
+    const hasWf = midPlaced < 7 && wfClear; // extra glowing falls with guaranteed deck clearance
     const built = buildFloatingIsland(
       {
         x: ix,
@@ -856,8 +858,8 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         seed: 700 + midPlaced * 37,
         hasWaterfall: hasWf,
         waterfallAngle: wfAngle,
-        waterfallDrop: range(rng, 90, 140),
-        waterfallWidth: range(rng, 7, 10),
+        waterfallDrop: range(rng, 90, 140) * S,
+        waterfallWidth: range(rng, 7, 10) * VS,
         hasGiantCrystal: midPlaced % 2 === 0,
         crystalPaletteIdx: midPlaced % CRYSTAL_PALETTES.length,
         treeCount: Math.round(range(rng, 2, 6)),
@@ -882,13 +884,13 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   }
 
   // --- 3. Distant Horizon Archipelago (epic depth & atmospheric scale!) ---
-  const horizonCount = 18;
+  const horizonCount = 20;
   for (let i = 0; i < horizonCount; i++) {
     const angle = (i / horizonCount) * Math.PI * 2 + range(rng, -0.14, 0.14);
-    const dist = range(rng, 440, 740);
+    const dist = range(rng, 440 * S, 740 * S);
     const ix = Math.cos(angle) * dist;
-    const iz = Math.sin(angle) * dist - 25;
-    const iy = range(rng, -70, 115);
+    const iz = Math.sin(angle) * dist - 25 * S;
+    const iy = range(rng, -70 * S, 115 * S);
     const built = buildFloatingIsland(
       {
         x: ix,
@@ -896,12 +898,12 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         z: iz,
         radius: Math.round(range(rng, 8, 13)),
         depth: Math.round(range(rng, 10, 16)),
-        voxelSize: range(rng, 3.6, 5.2),
+        voxelSize: range(rng, 3.6, 5.2) * VS,
         seed: 1500 + i * 53,
         hasWaterfall: i % 4 === 0,
         waterfallAngle: angle + Math.PI,
-        waterfallDrop: range(rng, 130, 210),
-        waterfallWidth: 16,
+        waterfallDrop: range(rng, 130, 210) * S,
+        waterfallWidth: 16 * VS,
         hasGiantCrystal: i % 3 === 0,
         crystalPaletteIdx: i % CRYSTAL_PALETTES.length,
         treeCount: 3,
@@ -921,20 +923,20 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const animatedSpires: Array<{ obj: THREE.Object3D; baseY: number; phase: number; speed: number; spin: number }> = [];
   let spireCount = 0;
   let spireAttempts = 0;
-  while (spireCount < 30 && spireAttempts < 320) {
+  while (spireCount < 38 && spireAttempts < 420) {
     spireAttempts++;
     const angle = rng() * Math.PI * 2;
-    const rad = range(rng, 55, 390);
+    const rad = range(rng, 55 * S, 390 * S);
     const sx = Math.cos(angle) * rad;
-    const sz = Math.sin(angle) * rad - 25;
-    const sy = range(rng, -38, 112);
+    const sz = Math.sin(angle) * rad - 25 * S;
+    const sy = range(rng, -38 * S, 112 * S);
 
     const clearance = minClearanceFromTrack(sx, sy, sz, trackSamples);
-    if (clearance < 30) continue; // crisp visibility right alongside road, zero clipping!
+    if (clearance < 34) continue; // crisp visibility right alongside road, zero clipping!
 
     const palIdx = spireCount % CRYSTAL_PALETTES.length;
     const h = Math.round(range(rng, 6, 12));
-    const vs = range(rng, 1.5, 2.3);
+    const vs = range(rng, 1.5, 2.3) * VS;
     const spire = buildFloatingCrystalSpire(palIdx, h, vs, 3000 + spireCount * 19, solidMat, crystalMat, disposables);
     spire.position.set(sx, sy, sz);
     spire.rotation.y = rng() * Math.PI * 2;
@@ -951,7 +953,8 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   // --- 4b. Iconic Central Crystal Sanctum Citadel & Rotating Double Halo Rings ---
   const sanctumGroup = new THREE.Group();
-  sanctumGroup.position.set(-55, 84, -62);
+  sanctumGroup.position.set(-55 * S, 78 * S + 6, -62 * S);
+  sanctumGroup.scale.setScalar(VS);
   const sanctumStone = new VoxelGrid();
   const sanctumGlow = new VoxelGrid();
   // Tapered obsidian/slate pedestal crowning the Central Sanctum Island
@@ -1016,14 +1019,14 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   // --- 4c. Ancient Ruined Floating Stone Aqueduct Bridges ---
   const aqueductPairs: Array<[THREE.Vector3, THREE.Vector3]> = [
-    [new THREE.Vector3(-115, 92, -305), new THREE.Vector3(-255, 86, -240)],
-    [new THREE.Vector3(165, 58, 196), new THREE.Vector3(92, 48, 178)],
+    [new THREE.Vector3(-115 * S, 92 * S, -305 * S), new THREE.Vector3(-255 * S, 86 * S, -240 * S)],
+    [new THREE.Vector3(165 * S, 58 * S, 196 * S), new THREE.Vector3(92 * S, 48 * S, 178 * S)],
   ];
   for (const [pA, pB] of aqueductPairs) {
     const aqGrid = new VoxelGrid();
     const dir = pB.clone().sub(pA);
     const dist = dir.length();
-    const steps = Math.floor(dist / 2.8);
+    const steps = Math.floor(dist / (2.8 * S));
     for (let i = 0; i < steps; i++) {
       const f = i / steps;
       // Intentional ancient broken gap in the middle
@@ -1038,7 +1041,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         }
       }
     }
-    const aqGeom = voxelDataToGeometry(aqGrid, 2.4, false);
+    const aqGeom = voxelDataToGeometry(aqGrid, 2.4 * S, false);
     disposables.geoms.push(aqGeom);
     const aqMesh = new THREE.Mesh(aqGeom, solidMat);
     aqMesh.position.copy(pA);
@@ -1048,9 +1051,9 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   // --- 4d. Localized Colored Point Lights (desktop only; skipped on mobile for fast per-pixel shading!) ---
   const ptDefs: Array<{ x: number; y: number; z: number; color: number; intensity: number; dist: number }> = [
-    { x: -55, y: 122, z: -62, color: 0xa855f7, intensity: 1600, dist: 230 }, // Central Sanctum amethyst
-    { x: 165, y: 48, z: -22, color: 0x22d3ee, intensity: 1250, dist: 195 },  // East Waterfall cyan
-    { x: -102, y: 68, z: -210, color: 0xf43f5e, intensity: 1050, dist: 180 }, // Crystal Tunnel coral-magenta
+    { x: -55 * S, y: 122 * S, z: -62 * S, color: 0xa855f7, intensity: 1600 * S * S, dist: 230 * S }, // Central Sanctum amethyst
+    { x: 165 * S, y: 48 * S, z: -22 * S, color: 0x22d3ee, intensity: 1250 * S * S, dist: 195 * S },  // East Waterfall cyan
+    { x: -102 * S, y: 68 * S, z: -210 * S, color: 0xf43f5e, intensity: 1050 * S * S, dist: 180 * S }, // Crystal Tunnel coral-magenta
   ];
   const pointLights: THREE.PointLight[] = [];
   if (!isMobile) {
@@ -1082,7 +1085,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       seaGrid.set(gx, h, gz, h >= 2 ? 0xf7f9ff : h === 1 ? 0xdde4f4 : 0xbac7e0);
     }
   }
-  const seaData = meshVoxelGrid(seaGrid, { voxelSize: 40, enableAO: false, colorJitter: 0, greedy: true });
+  const seaData = meshVoxelGrid(seaGrid, { voxelSize: 40 * S, enableAO: false, colorJitter: 0, greedy: true });
   const seaGeom = new THREE.BufferGeometry();
   seaGeom.setAttribute('position', new THREE.BufferAttribute(seaData.positions, 3));
   seaGeom.setAttribute('normal', new THREE.BufferAttribute(seaData.normals, 3));
@@ -1091,21 +1094,21 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   seaGeom.computeBoundingSphere();
   disposables.geoms.push(seaGeom);
   const seaMesh = new THREE.Mesh(seaGeom, seaMat);
-  seaMesh.position.set(0, -156, -20);
+  seaMesh.position.set(0, -156 * S, -20 * S);
   seaMesh.name = 'CloudSeaFloor';
   group.add(seaMesh);
 
   for (let i = 0; i < 42; i++) {
     const isLowerSea = i < 24;
     const angle = rng() * Math.PI * 2;
-    const dist = isLowerSea ? range(rng, 25, 680) : range(rng, 320, 760);
+    const dist = isLowerSea ? range(rng, 25 * S, 680 * S) : range(rng, 320 * S, 760 * S);
     const cx = Math.cos(angle) * dist;
-    const cz = Math.sin(angle) * dist - 20;
-    const cy = isLowerSea ? range(rng, -118, -76) : range(rng, 60, 160);
+    const cz = Math.sin(angle) * dist - 20 * S;
+    const cy = isLowerSea ? range(rng, -118 * S, -76 * S) : range(rng, 60 * S, 160 * S);
     const cw = Math.round(range(rng, isLowerSea ? 8 : 6, isLowerSea ? 13 : 10));
     const cd = Math.round(range(rng, isLowerSea ? 6 : 4, isLowerSea ? 9 : 7));
     const ch = Math.round(range(rng, 2, 4));
-    const vs = isLowerSea ? range(rng, 6.2, 9.4) : range(rng, 3.8, 5.8);
+    const vs = (isLowerSea ? range(rng, 6.2, 9.4) : range(rng, 3.8, 5.8)) * VS;
 
     const cloud = buildVoxelCloud(cw, cd, ch, vs, 5000 + i * 29, cloudMat, disposables);
     cloud.position.set(cx, cy, cz);
@@ -1144,9 +1147,9 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   });
   materials.push(beamMat);
   const beamDefs = [
-    { x: -30, y: 115, z: -85, w: 68, h: 320 },
-    { x: 145, y: 95, z: -45, w: 56, h: 290 },
-    { x: 40, y: 125, z: 95, w: 52, h: 280 },
+    { x: -30 * S, y: 115 * S, z: -85 * S, w: 68 * S, h: 320 * S },
+    { x: 145 * S, y: 95 * S, z: -45 * S, w: 56 * S, h: 290 * S },
+    { x: 40 * S, y: 125 * S, z: 95 * S, w: 52 * S, h: 280 * S },
   ];
   for (const bd of beamDefs) {
     const bg = new THREE.PlaneGeometry(bd.w, bd.h);
@@ -1211,7 +1214,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         scale: range(rng, 0.65, 1.5),
       });
     }
-    const baseY = Math.max(-135, wf.pos.y - wf.drop + 4);
+    const baseY = Math.max(-135 * S, wf.pos.y - wf.drop + 4);
     for (let m = 0; m < mistPerFall; m++) {
       const a = (m / mistPerFall) * Math.PI * 2;
       mistData.push({
@@ -1236,10 +1239,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const birdMesh = new THREE.InstancedMesh(birdWingGeom, birdMat, birdCount * 2);
   birdMesh.frustumCulled = false;
   const birds = Array.from({ length: birdCount }, (_, i) => ({
-    cx: i < 12 ? -55 : 165,
-    cy: i < 12 ? range(rng, 118, 168) : range(rng, 72, 128),
-    cz: i < 12 ? -62 : -22,
-    radius: range(rng, 42, 92),
+    cx: (i < 12 ? -55 : 165) * S,
+    cy: (i < 12 ? range(rng, 118, 168) : range(rng, 72, 128)) * S,
+    cz: (i < 12 ? -62 : -22) * S,
+    radius: range(rng, 42, 92) * S,
     speed: range(rng, 0.22, 0.38) * (i % 2 === 0 ? 1 : -1),
     phase: rng() * Math.PI * 2,
     flapSpeed: range(rng, 5.5, 8.2),
@@ -1247,7 +1250,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   group.add(birdMesh);
 
   // --- 7. Ambient Glowing Crystal Firefly Motes + Warm Drifting Sky Lanterns ---
-  const moteCount = 180;
+  const moteCount = 220;
   const moteGeom = new THREE.BoxGeometry(0.95, 0.95, 0.95);
   disposables.geoms.push(moteGeom);
   const moteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -1255,7 +1258,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const moteMesh = new THREE.InstancedMesh(moteGeom, moteMat, moteCount);
   moteMesh.frustumCulled = false;
 
-  const lanternCount = 34;
+  const lanternCount = 44;
   const lanternGeom = new THREE.BoxGeometry(1.15, 1.5, 1.15);
   disposables.geoms.push(lanternGeom);
   const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffdca0 });
@@ -1263,19 +1266,19 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const lanternMesh = new THREE.InstancedMesh(lanternGeom, lanternMat, lanternCount);
   lanternMesh.frustumCulled = false;
   const camAvoid = [
-    new THREE.Vector3(148, 52, 54), // overpassCamPos
-    new THREE.Vector3(78, 38, 62),  // waterfallCamPos
+    new THREE.Vector3(148 * S, 52 * S, 54 * S), // overpassCamPos
+    new THREE.Vector3(78 * S, 38 * S, 62 * S),  // waterfallCamPos
   ];
   const lanterns: Array<{ x: number; baseY: number; z: number; speed: number; phase: number }> = [];
-  for (let tries = 0; tries < 200 && lanterns.length < lanternCount; tries++) {
+  for (let tries = 0; tries < 240 && lanterns.length < lanternCount; tries++) {
     const a = rng() * Math.PI * 2;
-    const r = range(rng, 55, 290);
+    const r = range(rng, 55 * S, 290 * S);
     const lx = Math.cos(a) * r;
-    const lz = Math.sin(a) * r - 15;
-    const ly = range(rng, 32, 140);
+    const lz = Math.sin(a) * r - 15 * S;
+    const ly = range(rng, 32 * S, 140 * S);
     let tooClose = false;
     for (const cp of camAvoid) {
-      if (Math.hypot(lx - cp.x, ly - cp.y, lz - cp.z) < 58) {
+      if (Math.hypot(lx - cp.x, ly - cp.y, lz - cp.z) < 58 * S) {
         tooClose = true;
         break;
       }
@@ -1308,12 +1311,12 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     moteColor.setHex(pal.mid);
     moteMesh.setColorAt(i, moteColor);
     const a = rng() * Math.PI * 2;
-    const r = range(rng, 25, 340);
+    const r = range(rng, 25 * S, 340 * S);
     motes.push({
       cx: Math.cos(a) * r,
-      cy: range(rng, -35, 115),
-      cz: Math.sin(a) * r - 25,
-      radius: range(rng, 4, 14),
+      cy: range(rng, -35 * S, 115 * S),
+      cz: Math.sin(a) * r - 25 * S,
+      radius: range(rng, 4, 14) * S,
       speed: range(rng, 0.35, 0.95),
       phase: rng() * Math.PI * 2,
       scale: range(rng, 0.55, 1.45),
@@ -1615,11 +1618,11 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   // Hand-picked scenic camera anchor points derived from actual hero islands & track frames
   const anchors: ScenicAnchors = {
-    sanctumPos: new THREE.Vector3(-55, 78, -62),
-    waterfallCamPos: new THREE.Vector3(78, 38, 62),
-    waterfallTarget: new THREE.Vector3(176, 22, -20),
-    overpassCamPos: new THREE.Vector3(148, 52, 54),
-    overpassTarget: new THREE.Vector3(22, 20, -18),
+    sanctumPos: new THREE.Vector3(-55 * S, 78 * S, -62 * S),
+    waterfallCamPos: new THREE.Vector3(78 * S, 38 * S, 62 * S),
+    waterfallTarget: new THREE.Vector3(176 * S, 22 * S, -20 * S),
+    overpassCamPos: new THREE.Vector3(148 * S, 52 * S, 54 * S),
+    overpassTarget: new THREE.Vector3(22 * S, 20 * S, -18 * S),
     archCamPos: new THREE.Vector3(
       archEntry.position.x + archEntry.normal.x * 7.8,
       archEntry.position.y + archEntry.normal.y * 7.8,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DriveTelemetry, SkyTrackViewport, CameraMode } from './scene/SkyTrackViewport';
+import { DriveTelemetry, PowerUpActions, SkyTrackViewport, CameraMode } from './scene/SkyTrackViewport';
 import { LightingMood } from './scene/skyAndLighting';
 import { getTrackMetadata } from './scene/trackMath';
 import { DriveInput } from './scene/drivePhysics';
@@ -43,11 +43,29 @@ const TOUR_ORDER: CameraMode[] = ['overview', 'overpass', 'arch', 'waterfall', '
 const INITIAL_TELEMETRY: DriveTelemetry = {
   speedKmh: 0,
   lap: 1,
+  totalLaps: 3,
+  raceFinished: false,
+  totalRaceTimeMs: 0,
   driftCharge: 0,
   boosting: false,
   drifting: false,
   t: 0.015,
   distanceMeters: 0,
+  lapTimeMs: 0,
+  bestLapTimeMs: null,
+  lastLapTimeMs: null,
+  lapDeltaMs: null,
+  position: 6,
+  totalRacers: 6,
+  hp: 5,
+  maxHp: 5,
+  shieldActive: false,
+  inventory: [],
+  selectedSlot: 0,
+  eventToast: null,
+  countdownStep: null,
+  rivals: [],
+  standings: [],
 };
 
 export default function App() {
@@ -64,7 +82,27 @@ export default function App() {
     () => typeof window !== 'undefined' && window.innerHeight < 520
   );
   const [resetCounter, setResetCounter] = useState(0);
+  const [muted, setMuted] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('aether_circuit_muted') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [telemetry, setTelemetry] = useState<DriveTelemetry>(INITIAL_TELEMETRY);
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('aether_circuit_muted', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Keep short mobile landscape viewports clear by auto-collapsing the dock on resize
   useEffect(() => {
@@ -83,6 +121,7 @@ export default function App() {
     steer: 0,
     drift: false,
   });
+  const powerUpActionRef = useRef<PowerUpActions | null>(null);
 
   // Sync key state attributes to body for accessible/automated state checks
   useEffect(() => {
@@ -188,7 +227,9 @@ export default function App() {
         isPlaying={isPlaying}
         scrubTarget={scrubTarget}
         touchInputRef={touchInputRef}
+        powerUpActionRef={powerUpActionRef}
         resetCounter={resetCounter}
+        muted={muted}
         onUserOrbit={handleUserOrbit}
         onProgress={handleProgress}
         onDriveTelemetry={setTelemetry}
@@ -221,8 +262,11 @@ export default function App() {
         <DriveHud
           telemetry={telemetry}
           driverId={driverId}
+          muted={muted}
           touchInputRef={touchInputRef}
+          powerUpActionRef={powerUpActionRef}
           onSelectDriver={setDriverId}
+          onToggleMute={handleToggleMute}
           onReset={handleReset}
         />
       )}

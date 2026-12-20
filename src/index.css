@@ -36,6 +36,34 @@
   animation: rotate-to-landscape 2.6s cubic-bezier(0.45, 0, 0.25, 1) infinite;
 }
 
+@keyframes speed-lines-pulse {
+  0% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.06) rotate(2deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes countdown-pop {
+  0% { transform: scale(1.55); opacity: 0; }
+  22% { transform: scale(0.94); opacity: 1; }
+  40% { transform: scale(1.02); opacity: 1; }
+  100% { transform: scale(0.92); opacity: 0.92; }
+}
+
+.animate-countdown-pop {
+  animation: countdown-pop 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.speed-lines-overlay {
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(125, 249, 255, 0.42) 0deg 1.1deg,
+    transparent 1.1deg 9.5deg
+  );
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 46%, rgba(0, 0, 0, 0.72) 76%, #000 100%);
+  mask-image: radial-gradient(circle at 50% 50%, transparent 46%, rgba(0, 0, 0, 0.72) 76%, #000 100%);
+  animation: speed-lines-pulse 0.16s linear infinite;
+}
+
 /* Custom minimal hairline range slider for track scrub */
 input[type='range'].track-scrubber {
   -webkit-appearance: none;

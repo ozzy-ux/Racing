@@ -1,6 +1,6 @@
 /**
  * Pure 3D closed floating race track spline math (zero DOM/WebGL dependencies).
- * Scale: 1 world unit = 1 meter. Target circuit length ~2,200 m (comparable to a Blur lap).
+ * Scale: 1 world unit = 1 meter. Target circuit length ~3,500 m (full Blur-style circuit).
  */
 
 export interface Vec3 {
@@ -41,10 +41,29 @@ export interface TrackMetadata {
 export const TRACK_WIDTH = 22; // Wide Blur-style arcade racing deck (meters)
 export const TRACK_DECK_THICKNESS = 4.6;
 
+export interface BoostPadDef {
+  id: string;
+  t: number; // center arc-length parameter [0, 1)
+  lengthMeters: number;
+  lateralCenter: number; // offset from centerline (m), + = right
+  widthMeters: number;
+}
+
+/**
+ * Strategic arcade boost pads shared by physics collision and 3D ribbon rendering.
+ */
+export const BOOST_PADS: readonly BoostPadDef[] = [
+  { id: 'pad_underpass', t: 0.34, lengthMeters: 24, lateralCenter: 0, widthMeters: 7.8 },
+  { id: 'pad_spiral_exit', t: 0.515, lengthMeters: 22, lateralCenter: 3.2, widthMeters: 6.8 },
+  { id: 'pad_tunnel_out', t: 0.655, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
+  { id: 'pad_overpass', t: 0.748, lengthMeters: 24, lateralCenter: 0, widthMeters: 8.0 },
+  { id: 'pad_final', t: 0.962, lengthMeters: 24, lateralCenter: 0, widthMeters: 7.8 },
+];
+
 /**
  * Hand-crafted control loop forming a scenic figure-8 sky circuit with sweeping
  * S-curves, banked hairpins, dramatic elevation drops, and a high-clearance overpass.
- * Coordinates in meters. Designed to total ~2,200 m.
+ * Coordinates in meters. Scaled uniformly via WORLD_SCALE to total ~3,500 m.
  */
 const CONTROL_POINTS: readonly Vec3[] = [
   // Start / Finish Citadel Straight (heading +X along Z = 130)
@@ -89,9 +108,12 @@ const CONTROL_POINTS: readonly Vec3[] = [
   { x: -202, y: 28, z: 182 },
 ];
 
-// Scale factor tuned so the closed circuit length lands right around 2,150-2,200 m (Blur length)
-const SCALE_XZ = 0.78;
-const SCALE_Y = 0.92;
+// Uniform world scale multiplier relative to the base ~2.12 km layout (~3.50 km target circuit)
+export const WORLD_SCALE = 1.65;
+
+// Scale factor tuned so the closed circuit length lands right around 3,500 m (Blur length)
+const SCALE_XZ = 0.78 * WORLD_SCALE;
+const SCALE_Y = 0.92 * WORLD_SCALE;
 
 const SCALED_POINTS: readonly Vec3[] = CONTROL_POINTS.map((p) => ({
   x: p.x * SCALE_XZ,
@@ -296,7 +318,7 @@ function buildTrackCache(): TrackCache {
       sum += rawCurvature[wrapMod(i + k, N)];
     }
     const avgK = sum / (windowA * 2 + 1);
-    smoothBank[i] = Math.max(-MAX_BANK_RAD, Math.min(MAX_BANK_RAD, avgK * 24));
+    smoothBank[i] = Math.max(-MAX_BANK_RAD, Math.min(MAX_BANK_RAD, avgK * 24 * WORLD_SCALE));
   }
 
   const bankAngles = new Array<number>(N).fill(0);
@@ -362,10 +384,10 @@ function buildTrackCache(): TrackCache {
     },
     landmarks: [
       { id: 'start', label: 'Start Gate', t: 0.04 },
-      { id: 'falls', label: 'Waterfall Sweep', t: findClosestT({ x: 325 * SCALE_XZ, y: -4, z: 22 * SCALE_XZ }) },
-      { id: 'overpass_low', label: 'Lower Underpass', t: findClosestT({ x: 38 * SCALE_XZ, y: -4, z: -18 * SCALE_XZ }) },
-      { id: 'crystal_arch', label: 'Crystal Arch', t: findClosestT({ x: -130 * SCALE_XZ, y: 62, z: -275 * SCALE_XZ }) },
-      { id: 'overpass_high', label: 'Skybridge Overpass', t: findClosestT({ x: 40 * SCALE_XZ, y: 50, z: -18 * SCALE_XZ }) },
+      { id: 'falls', label: 'Waterfall Sweep', t: findClosestT({ x: 325 * SCALE_XZ, y: -4 * SCALE_Y, z: 22 * SCALE_XZ }) },
+      { id: 'overpass_low', label: 'Lower Underpass', t: findClosestT({ x: 38 * SCALE_XZ, y: -4 * SCALE_Y, z: -18 * SCALE_XZ }) },
+      { id: 'crystal_arch', label: 'Crystal Arch', t: findClosestT({ x: -130 * SCALE_XZ, y: 62 * SCALE_Y, z: -275 * SCALE_XZ }) },
+      { id: 'overpass_high', label: 'Skybridge Overpass', t: findClosestT({ x: 40 * SCALE_XZ, y: 50 * SCALE_Y, z: -18 * SCALE_XZ }) },
     ],
   };
 

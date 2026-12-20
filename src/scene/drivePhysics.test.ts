@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialDriveState, DRIVE_CONSTANTS, stepDrivePhysics } from './drivePhysics';
-import { getTrackMetadata } from './trackMath';
+import { BOOST_PADS, getTrackMetadata } from './trackMath';
 
 const TOTAL_LEN = getTrackMetadata().totalLengthMeters;
 
@@ -91,4 +91,17 @@ test('smart brakeOrDrift button drifts when steering at speed and brakes when st
     );
   }
   assert.ok(b.speed < 5, `expected dual pedal to brake when straight, got ${b.speed}`);
+});
+
+test('driving across a boost pad triggers turbo boost and increments hit counter', () => {
+  const pad = BOOST_PADS[0];
+  let s = createInitialDriveState(pad.t - 0.004);
+  s.lateral = pad.lateralCenter;
+  s.speed = 32;
+  for (let i = 0; i < 60; i++) {
+    s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  }
+  assert.ok((s.padHitCounter ?? 0) >= 1, 'expected padHitCounter to increment after crossing boost pad');
+  assert.ok(s.boostTimer > 0.5, `expected boostTimer > 0.5s after boost pad, got ${s.boostTimer}`);
+  assert.ok(s.speed > DRIVE_CONSTANTS.MAX_SPEED * 0.9, `expected turbo speed surge, got ${s.speed}`);
 });

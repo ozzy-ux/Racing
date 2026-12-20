@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WORLD_SCALE } from './trackMath';
 
 export type LightingMood = 'twilight' | 'daybreak' | 'starlight';
 
@@ -39,7 +40,7 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     sunSize: 0.052,
     starIntensity: 0.65,
     fogColor: 0x6f6899,
-    fogDensity: 0.00095,
+    fogDensity: 0.00095 / WORLD_SCALE,
     keyColor: 0xffd2a8,
     keyIntensity: 2.75,
     hemiSky: 0xc8daff,
@@ -63,7 +64,7 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     sunSize: 0.05,
     starIntensity: 0.0,
     fogColor: 0xaad3ed,
-    fogDensity: 0.00084,
+    fogDensity: 0.00084 / WORLD_SCALE,
     keyColor: 0xffefc6,
     keyIntensity: 3.1,
     hemiSky: 0xd0eaff,
@@ -87,7 +88,7 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     sunSize: 0.042,
     starIntensity: 1.0,
     fogColor: 0x173252,
-    fogDensity: 0.00105,
+    fogDensity: 0.00105 / WORLD_SCALE,
     keyColor: 0xabd6ff,
     keyIntensity: 1.95,
     hemiSky: 0x86adeb,
@@ -201,7 +202,7 @@ export function createSkyAndLighting(
 ): SkyAndLightingRig {
   const m = LIGHTING_MOODS[initialMood];
 
-  const skyGeo = new THREE.SphereGeometry(1450, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(2800, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     uniforms: {
       uZenith: { value: new THREE.Color(m.zenithColor) },

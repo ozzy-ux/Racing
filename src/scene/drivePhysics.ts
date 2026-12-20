@@ -1,4 +1,4 @@
-import { sampleTrackAt, TRACK_WIDTH } from './trackMath';
+import { BOOST_PADS, sampleTrackAt, TRACK_WIDTH } from './trackMath';
 
 export interface DriveInput {
   throttle: number; // 0..1
@@ -22,6 +22,8 @@ export interface DriveState {
   distanceDriven: number; // total meters traveled forward
   lap: number; // current lap (1-indexed)
   lapProgress: number; // total continuous laps since spawn
+  boostPadCooldown?: number; // seconds before another pad trigger can fire
+  padHitCounter?: number; // increments each time kart hits a boost pad (for VFX pulse)
 }
 
 export const DRIVE_CONSTANTS = {
@@ -54,6 +56,8 @@ export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T
     distanceDriven: 0,
     lap: 1,
     lapProgress: 0,
+    boostPadCooldown: 0,
+    padHitCounter: 0,
   };
 }
 
@@ -93,9 +97,13 @@ export function stepDrivePhysics(
     lapProgress,
   } = state;
 
+  let boostPadCooldown = state.boostPadCooldown ?? 0;
+  let padHitCounter = state.padHitCounter ?? 0;
+
   // Timers
   if (boostTimer > 0) boostTimer = Math.max(0, boostTimer - dt);
   if (wallHitTimer > 0) wallHitTimer = Math.max(0, wallHitTimer - dt);
+  if (boostPadCooldown > 0) boostPadCooldown = Math.max(0, boostPadCooldown - dt);
 
   // Subtle slope resistance / downhill gravity bonus
   const slopeAccel = -frame.tangent.y * 9.5;
@@ -229,6 +237,24 @@ export function stepDrivePhysics(
     distanceDriven += ds;
   }
 
+  // Check overlap with glowing track boost pads
+  if (boostPadCooldown <= 0 && speed > 4) {
+    const kartHalfW = 1.15;
+    for (let i = 0; i < BOOST_PADS.length; i++) {
+      const pad = BOOST_PADS[i];
+      let dtPad = Math.abs(t - pad.t);
+      if (dtPad > 0.5) dtPad = 1 - dtPad;
+      const halfLenT = (pad.lengthMeters * 0.5 + 1.8) / Math.max(1, totalLengthMeters);
+      if (dtPad <= halfLenT && Math.abs(lateral - pad.lateralCenter) <= pad.widthMeters * 0.5 + kartHalfW) {
+        boostTimer = Math.max(boostTimer, 1.55);
+        speed = Math.max(speed, DRIVE_CONSTANTS.MAX_SPEED * 0.98);
+        boostPadCooldown = 0.65;
+        padHitCounter += 1;
+        break;
+      }
+    }
+  }
+
   // Wheel rotation
   wheelSpin += (speed * dt) / DRIVE_CONSTANTS.WHEEL_RADIUS;
 
@@ -246,5 +272,7 @@ export function stepDrivePhysics(
     distanceDriven,
     lap,
     lapProgress,
+    boostPadCooldown,
+    padHitCounter,
   };
 }
