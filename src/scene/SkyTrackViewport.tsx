@@ -6,6 +6,10 @@ import { createProceduralTextures } from './textures';
 import { buildRaceTrack } from './trackBuilder';
 import { buildWorldEnvironment } from './worldBuilder';
 import { createSkyAndLighting, LIGHTING_MOODS, LightingMood } from './skyAndLighting';
+import { createSmoothTextures } from '../smooth/textures';
+import { buildSmoothRaceTrack } from '../smooth/trackBuilder';
+import { buildSmoothWorldEnvironment } from '../smooth/worldBuilder';
+import { createSmoothSkyAndLighting } from '../smooth/skyAndLighting';
 import { getTrackMetadata, sampleTrackAt, WORLD_SCALE } from './trackMath';
 import { createInitialDriveState, DRIVE_CONSTANTS, DriveInput, stepDrivePhysics } from './drivePhysics';
 import { createVoxelKartRig, VOXEL_ANIMALS, VoxelKartRig } from './voxelCharacters';
@@ -105,6 +109,7 @@ export interface SkyTrackViewportProps {
   powerUpActionRef?: MutableRefObject<PowerUpActions | null>;
   resetCounter: number;
   muted?: boolean;
+  visualStyle?: 'voxel' | 'smooth';
   onUserOrbit: () => void;
   onProgress: (t: number, distanceMeters: number) => void;
   onDriveTelemetry: (telemetry: DriveTelemetry) => void;
@@ -153,6 +158,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   powerUpActionRef,
   resetCounter,
   muted = false,
+  visualStyle = 'voxel',
   onUserOrbit,
   onProgress,
   onDriveTelemetry,
@@ -170,6 +176,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     scrubTarget,
     resetCounter,
     muted,
+    visualStyle,
     onUserOrbit,
     onProgress,
     onDriveTelemetry,
@@ -183,6 +190,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   stateRef.current.scrubTarget = scrubTarget;
   stateRef.current.resetCounter = resetCounter;
   stateRef.current.muted = muted;
+  stateRef.current.visualStyle = visualStyle;
   stateRef.current.onUserOrbit = onUserOrbit;
   stateRef.current.onProgress = onProgress;
   stateRef.current.onDriveTelemetry = onDriveTelemetry;
@@ -252,7 +260,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     renderer.toneMappingExposure = LIGHTING_MOODS[stateRef.current.lightingMood].exposure;
     renderer.setPixelRatio(targetDpr);
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = false;
+    const smoothStyle = stateRef.current.visualStyle === 'smooth';
+    renderer.shadowMap.enabled = smoothStyle && !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.setAttribute('data-testid', 'sky-track-canvas');
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -296,13 +306,27 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     controls.addEventListener('start', onControlStart);
 
     // Build sky, lighting, procedural textures, 3.5 km voxel track, and archipelago world
-    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, stateRef.current.lightingMood);
-    const textures = createProceduralTextures(renderer);
-    const track = buildRaceTrack(textures);
-    const world = buildWorldEnvironment({ isMobile });
+    const skyRig = smoothStyle
+      ? createSmoothSkyAndLighting(scene, renderer, stateRef.current.lightingMood)
+      : createSkyAndLighting(scene, renderer, isSoftwareGl, stateRef.current.lightingMood);
+    const textures = smoothStyle ? createSmoothTextures(renderer) : createProceduralTextures(renderer);
+    const track = smoothStyle ? buildSmoothRaceTrack(textures) : buildRaceTrack(textures);
+    const world = smoothStyle ? buildSmoothWorldEnvironment({ isMobile }) : buildWorldEnvironment({ isMobile });
 
     scene.add(track.group);
     scene.add(world.group);
+
+    const enableSmoothShadows = (root: THREE.Object3D) => {
+      if (!smoothStyle) return;
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && !(obj.material instanceof THREE.MeshBasicMaterial)) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      });
+    };
+    enableSmoothShadows(track.group);
+    enableSmoothShadows(world.group);
 
     const trackMeta = getTrackMetadata();
     const totalLen = trackMeta.totalLengthMeters;
@@ -330,6 +354,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     setMutedFnRef.current = (m: boolean) => audio.setMuted(m);
     const lockOnReticle = createLockOnReticle();
     scene.add(kartRig.group);
+    enableSmoothShadows(kartRig.group);
     scene.add(kartEffects.group);
     scene.add(lockOnReticle);
 
@@ -385,6 +410,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         const shieldDome = createShieldDome();
         rig.group.add(shieldDome);
         scene.add(rig.group);
+        enableSmoothShadows(rig.group);
         return {
           state: st,
           rig,
@@ -828,6 +854,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       playerShieldDome = createShieldDome();
       kartRig.group.add(playerShieldDome);
       scene.add(kartRig.group);
+      enableSmoothShadows(kartRig.group);
       // Avoid duplicating player's chosen animal among AI rivals
       if (aiEntities.some((e) => e.state.driverId === nextId)) {
         buildAiEntities(nextId);
