@@ -23,13 +23,13 @@ function readInitialCamera(): CameraMode {
   return 'drive';
 }
 
-function readInitialMood(fallback: LightingMood = 'twilight'): LightingMood {
-  if (typeof window === 'undefined') return fallback;
+function readInitialMood(): LightingMood {
+  if (typeof window === 'undefined') return 'twilight';
   const param = new URLSearchParams(window.location.search).get('mood');
   if (param === 'twilight' || param === 'daybreak' || param === 'starlight') {
     return param;
   }
-  return fallback;
+  return 'twilight';
 }
 
 function readInitialDriver(): string {
@@ -71,12 +71,10 @@ const INITIAL_TELEMETRY: DriveTelemetry = {
   standings: [],
 };
 
-export default function App({ visualStyle = 'voxel' }: { visualStyle?: 'voxel' | 'smooth' }) {
+export default function App() {
   const trackMeta = useMemo(() => getTrackMetadata(), []);
   const [cameraMode, setCameraMode] = useState<CameraMode>(readInitialCamera);
-  const [lightingMood, setLightingMood] = useState<LightingMood>(() =>
-    readInitialMood(visualStyle === 'smooth' ? 'daybreak' : 'twilight')
-  );
+  const [lightingMood, setLightingMood] = useState<LightingMood>(readInitialMood);
   const [driverId, setDriverId] = useState<string>(readInitialDriver);
   const [isPlaying, setIsPlaying] = useState(true);
   const [autoTour, setAutoTour] = useState(false);
@@ -235,7 +233,6 @@ export default function App({ visualStyle = 'voxel' }: { visualStyle?: 'voxel' |
         powerUpActionRef={powerUpActionRef}
         resetCounter={resetCounter}
         muted={muted}
-        visualStyle={visualStyle}
         onUserOrbit={handleUserOrbit}
         onProgress={handleProgress}
         onDriveTelemetry={setTelemetry}
@@ -250,7 +247,7 @@ export default function App({ visualStyle = 'voxel' }: { visualStyle?: 'voxel' |
         <p className="hud-text-shadow mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-100/95 sm:gap-2 sm:text-xs">
           <span className="font-mono-tabular">{kmLabel} km</span>
           <span aria-hidden="true">·</span>
-          <span>{visualStyle === 'smooth' ? 'Smooth Sky Track' : 'Voxel Sky Track'}</span>
+          <span>Voxel Sky Track</span>
           <span aria-hidden="true">·</span>
           <span className="font-mono-tabular">{elevLabel}m elevation</span>
         </p>
