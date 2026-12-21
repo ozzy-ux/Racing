@@ -141,3 +141,51 @@ test('100% manual steering does not auto-align headingOffset when hands are off 
   }
   assert.ok(s.headingOffset > 0.2, `expected headingOffset to stay manual (no auto-center), got ${s.headingOffset}`);
 });
+
+test('drift initiates smooth hop and ramps slip angle without snapping', () => {
+  let s = createInitialDriveState(0.015);
+  s.speed = 48;
+  // First drift frame starts entry hop and ramps slip gradually (not instant ±0.24)
+  s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 1, drift: true }, 1 / 60, TOTAL_LEN);
+  assert.equal(s.driftDir, 1, 'expected right drift to engage');
+  assert.ok((s.driftHopTimer ?? 0) > 0.15, `expected entry hop timer on drift start, got ${s.driftHopTimer}`);
+  assert.ok(
+    (s.driftSlip ?? 0) > 0 && (s.driftSlip ?? 0) < 0.15,
+    `expected smooth initial slip ramp, got ${s.driftSlip}`
+  );
+
+  // Sustained drift settles slip further out
+  for (let i = 0; i < 20; i++) {
+    s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 0.5, drift: true }, 1 / 60, TOTAL_LEN);
+  }
+  assert.ok((s.driftSlip ?? 0) > 0.2, `expected settled drift slip > 0.2, got ${s.driftSlip}`);
+
+  // Release decays slip smoothly toward 0 instead of snapping
+  const beforeRelease = s.driftSlip ?? 0;
+  s = stepDrivePhysics(s, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  assert.ok(
+    (s.driftSlip ?? 0) > 0 && (s.driftSlip ?? 0) < beforeRelease,
+    `expected smooth slip decay on exit, got ${s.driftSlip} (was ${beforeRelease})`
+  );
+});
+
+test('Tier 2 drift release triggers longer and stronger super-turbo than Tier 1', () => {
+  let tier1 = createInitialDriveState(0.015);
+  tier1.speed = 45;
+  tier1.driftDir = 1;
+  tier1.driftCharge = DRIVE_CONSTANTS.DRIFT_TIER1_CHARGE + 0.05;
+  tier1 = stepDrivePhysics(tier1, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+
+  let tier2 = createInitialDriveState(0.015);
+  tier2.speed = 45;
+  tier2.driftDir = 1;
+  tier2.driftCharge = DRIVE_CONSTANTS.DRIFT_TIER2_CHARGE + 0.05;
+  tier2 = stepDrivePhysics(tier2, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+
+  assert.equal(tier1.lastBoostTier, 1);
+  assert.equal(tier2.lastBoostTier, 2);
+  assert.ok(tier2.boostTimer > tier1.boostTimer + 0.5, 'expected Tier 2 boost to last significantly longer');
+  assert.ok(tier2.speed > tier1.speed, 'expected Tier 2 release to punch to a higher speed floor');
+  assert.equal(tier1.turboReleaseCounter, 1);
+  assert.equal(tier2.turboReleaseCounter, 1);
+});

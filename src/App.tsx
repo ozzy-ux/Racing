@@ -66,8 +66,6 @@ const INITIAL_TELEMETRY: DriveTelemetry = {
   countdownStep: null,
   screenFlash: null,
   flashId: 0,
-  drafting: false,
-  draftCharge: 0,
   shuntLocked: false,
   rivals: [],
   standings: [],

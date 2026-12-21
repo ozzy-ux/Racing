@@ -18,7 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { DriveTelemetry, PowerUpActions } from '../scene/SkyTrackViewport';
-import { DriveInput } from '../scene/drivePhysics';
+import { DRIVE_CONSTANTS, DriveInput, getDriftTier } from '../scene/drivePhysics';
 import { VOXEL_ANIMALS } from '../scene/voxelCharacters';
 import {
   getPlayerPositionOrdinal,
@@ -134,7 +134,9 @@ export function DriveHud({
   }, [touchInputRef]);
 
   const chargePct = Math.round(telemetry.driftCharge * 100);
-  const chargeReady = telemetry.driftCharge >= 0.45;
+  const driftTier = getDriftTier(telemetry.driftCharge);
+  const tier1Pct = Math.round(DRIVE_CONSTANTS.DRIFT_TIER1_CHARGE * 100);
+  const tier2Pct = Math.round(DRIVE_CONSTANTS.DRIFT_TIER2_CHARGE * 100);
   const speedStreakOpacity = telemetry.boosting
     ? 0.55
     : telemetry.speedKmh > 175
@@ -146,17 +148,15 @@ export function DriveHud({
       ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(244, 63, 94, 0.58) 100%)'
       : telemetry.screenFlash === 'shield'
         ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(103, 232, 249, 0.55) 100%)'
-        : telemetry.screenFlash === 'draft'
-          ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(56, 189, 248, 0.52) 100%)'
-          : telemetry.screenFlash === 'overtake'
-            ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(251, 191, 36, 0.45) 100%)'
-            : telemetry.screenFlash === 'boost'
-              ? 'radial-gradient(circle at 50% 50%, transparent 50%, rgba(251, 191, 36, 0.42) 100%)'
-              : null;
+        : telemetry.screenFlash === 'overtake'
+          ? 'radial-gradient(circle at 50% 50%, transparent 48%, rgba(251, 191, 36, 0.45) 100%)'
+          : telemetry.screenFlash === 'boost'
+            ? 'radial-gradient(circle at 50% 50%, transparent 50%, rgba(251, 191, 36, 0.42) 100%)'
+            : null;
 
   return (
     <>
-      {/* Directional Screen-Edge Vignette Flash (hit, shield block, boost, draft, overtake) */}
+      {/* Directional Screen-Edge Vignette Flash (hit, shield block, boost, overtake) */}
       {flashGradient && (
         <div
           key={telemetry.flashId}
@@ -464,42 +464,44 @@ export function DriveHud({
           </div>
 
           {(telemetry.drifting || telemetry.boosting || chargePct > 0) && (
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+            <div className="relative mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
               <div
                 className={`h-full transition-[width] duration-75 ${
                   telemetry.boosting
                     ? 'bg-cyan-300'
-                    : chargeReady
-                      ? 'bg-amber-400'
-                      : 'bg-orange-400'
+                    : driftTier === 2
+                      ? 'bg-sky-100 shadow-[0_0_8px_rgba(224,242,254,0.9)]'
+                      : driftTier === 1
+                        ? 'bg-amber-400'
+                        : 'bg-cyan-400'
                 }`}
                 style={{ width: `${telemetry.boosting ? 100 : chargePct}%` }}
               />
+              {!telemetry.boosting && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#0b1224]/85"
+                    style={{ left: `${tier1Pct}%` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#0b1224]/85"
+                    style={{ left: `${tier2Pct}%` }}
+                  />
+                </>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Blur-Style 3-Slot Power-Up Tray, Slipstream Gauge & Subtle Event Toast */}
+      {/* Blur-Style 3-Slot Power-Up Tray & Subtle Event Toast */}
       <div
         className={`pointer-events-none fixed left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2 ${
           isTouchDevice ? 'top-3' : 'bottom-[106px]'
         }`}
       >
-        {(telemetry.drafting || telemetry.draftCharge > 0.05) && (
-          <div className="flex items-center gap-2 rounded-full border border-sky-300/45 bg-[#0b1224]/90 px-3 py-1 shadow-lg shadow-sky-400/20">
-            <span className="font-display text-[10px] font-bold tracking-widest text-sky-300 uppercase">
-              Slipstream
-            </span>
-            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/15">
-              <div
-                className="h-full bg-gradient-to-r from-cyan-400 to-sky-200 transition-[width] duration-75"
-                style={{ width: `${Math.round(Math.min(1, telemetry.draftCharge) * 100)}%` }}
-              />
-            </div>
-          </div>
-        )}
-
         {telemetry.eventToast && (
           <div className="hud-text-shadow rounded-full border border-white/18 bg-[#0b1224]/88 px-3 py-0.5 font-display text-[11px] font-bold tracking-widest text-white uppercase shadow-lg">
             {telemetry.eventToast}

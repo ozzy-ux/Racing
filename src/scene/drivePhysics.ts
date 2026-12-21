@@ -15,7 +15,7 @@ export interface DriveState {
   speed: number; // forward speed (m/s), negative = reverse
   steerAngle: number; // smoothed visual front wheel steer angle (rad)
   driftDir: -1 | 0 | 1; // active drift direction
-  driftCharge: number; // 0..1 charge meter (release >= 0.45 for mini-turbo)
+  driftCharge: number; // 0..1 charge meter (Tier 1 >= 0.45, Tier 2 >= 0.85)
   boostTimer: number; // seconds of active boost remaining
   wallHitTimer: number; // seconds of wall-scrape feedback remaining
   wheelSpin: number; // accumulated wheel rotation angle (rad)
@@ -25,6 +25,10 @@ export interface DriveState {
   boostPadCooldown?: number; // seconds before another pad trigger can fire
   padHitCounter?: number; // increments each time kart hits a boost pad (for VFX pulse)
   fellOff?: boolean; // true once kart drives past the open road edge
+  driftSlip?: number; // smoothed chassis slip angle (rad), kicks tail out during drift
+  driftHopTimer?: number; // seconds remaining on drift entry hop animation
+  turboReleaseCounter?: number; // increments on drift mini/super-turbo release
+  lastBoostTier?: 0 | 1 | 2; // 1 = mini-turbo, 2 = super-turbo
 }
 
 export const DRIVE_CONSTANTS = {
@@ -34,6 +38,7 @@ export const DRIVE_CONSTANTS = {
   FALL_OFF_LATERAL: TRACK_WIDTH * 0.5 + 0.85, // ~11.85 m past shoulder edge -> fall & respawn
   MAX_SPEED: 62, // ~223 km/h arcade cruise
   BOOST_MAX_SPEED: 82, // ~295 km/h mini-turbo
+  SUPER_BOOST_MAX_SPEED: 88, // ~317 km/h super-turbo (Tier 2 drift release)
   MAX_REVERSE_SPEED: -18,
   ACCEL: 34,
   BRAKE_DECEL: 52,
@@ -42,7 +47,20 @@ export const DRIVE_CONSTANTS = {
   MAX_STEER_ANGLE: 0.46,
   HEADING_LIMIT: 0.92, // keeps kart pointing down track without awkward backwards spins
   WHEEL_RADIUS: 0.3625, // KART_SCALE (0.145) * tire radius (2.5)
+  DRIFT_TIER1_CHARGE: 0.45,
+  DRIFT_TIER2_CHARGE: 0.85,
+  DRIFT_TIER1_BOOST: 0.95,
+  DRIFT_TIER2_BOOST: 1.65,
+  DRIFT_HOP_DURATION: 0.22,
 } as const;
+
+export type DriftTier = 0 | 1 | 2;
+
+export function getDriftTier(driftCharge: number): DriftTier {
+  if (driftCharge >= DRIVE_CONSTANTS.DRIFT_TIER2_CHARGE) return 2;
+  if (driftCharge >= DRIVE_CONSTANTS.DRIFT_TIER1_CHARGE) return 1;
+  return 0;
+}
 
 export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T): DriveState {
   return {
@@ -62,6 +80,10 @@ export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T
     boostPadCooldown: 0,
     padHitCounter: 0,
     fellOff: false,
+    driftSlip: 0,
+    driftHopTimer: 0,
+    turboReleaseCounter: 0,
+    lastBoostTier: 0,
   };
 }
 
@@ -103,19 +125,33 @@ export function stepDrivePhysics(
 
   let boostPadCooldown = state.boostPadCooldown ?? 0;
   let padHitCounter = state.padHitCounter ?? 0;
+  let driftSlip = state.driftSlip ?? 0;
+  let driftHopTimer = state.driftHopTimer ?? 0;
+  let turboReleaseCounter = state.turboReleaseCounter ?? 0;
+  let lastBoostTier: DriftTier = state.lastBoostTier ?? 0;
 
   // Timers
-  if (boostTimer > 0) boostTimer = Math.max(0, boostTimer - dt);
+  if (boostTimer > 0) {
+    boostTimer = Math.max(0, boostTimer - dt);
+    if (boostTimer === 0) lastBoostTier = 0;
+  }
   if (wallHitTimer > 0) wallHitTimer = Math.max(0, wallHitTimer - dt);
   if (boostPadCooldown > 0) boostPadCooldown = Math.max(0, boostPadCooldown - dt);
+  if (driftHopTimer > 0) driftHopTimer = Math.max(0, driftHopTimer - dt);
 
   // Subtle slope resistance / downhill gravity bonus
   const slopeAccel = -frame.tangent.y * 9.5;
-  const targetMaxSpeed = boostTimer > 0 ? DRIVE_CONSTANTS.BOOST_MAX_SPEED : DRIVE_CONSTANTS.MAX_SPEED;
+  const targetMaxSpeed =
+    boostTimer > 0
+      ? lastBoostTier === 2
+        ? DRIVE_CONSTANTS.SUPER_BOOST_MAX_SPEED
+        : DRIVE_CONSTANTS.BOOST_MAX_SPEED
+      : DRIVE_CONSTANTS.MAX_SPEED;
 
   if (boostTimer > 0) {
     // Turbo boost punches toward boost speed
-    speed += (targetMaxSpeed - speed) * Math.min(1, dt * 4.5);
+    const punchRate = lastBoostTier === 2 ? 5.6 : 4.5;
+    speed += (targetMaxSpeed - speed) * Math.min(1, dt * punchRate);
   } else if (brake > 0.01 && !wantDrift) {
     // Braking/reversing takes priority over gas when not actively drifting
     if (speed > 1.5) {
@@ -145,41 +181,85 @@ export function stepDrivePhysics(
     speed = DRIVE_CONSTANTS.MAX_REVERSE_SPEED;
   }
 
-  // Drift engagement & mini-turbo charge
+  // Drift engagement, entry hop, sweeping slip & tiered mini/super-turbo charge
   const canDrift = speed > 20 && Math.abs(steer) > 0.15;
   if (wantDrift && (driftDir !== 0 || canDrift) && speed > 18) {
     if (driftDir === 0) {
       driftDir = steer >= 0 ? 1 : -1;
+      driftHopTimer = DRIVE_CONSTANTS.DRIFT_HOP_DURATION;
     }
-    const chargeRate = 0.52 + (Math.sign(steer) === driftDir ? 0.32 : -0.1);
+    // Steering into the drift charges fastest; neutral sweeps steadily; counter-steering holds line & slowly builds
+    const alignedSteer = steer * driftDir; // -1 (counter) .. +1 (tighten)
+    const chargeRate =
+      alignedSteer > 0.05
+        ? 0.68 + alignedSteer * 0.34
+        : alignedSteer < -0.05
+          ? Math.max(0.22, 0.44 + alignedSteer * 0.22)
+          : 0.48;
     driftCharge = Math.min(1, driftCharge + chargeRate * dt);
-    // Slight cornering drag during deep drift
+
+    // Light cornering drag so drifting keeps high-speed arcade momentum
     if (boostTimer <= 0) {
-      speed = Math.max(18, speed - 3.5 * dt);
+      const floorSpeed = throttle > 0.2 ? 22 : 18;
+      speed = Math.max(floorSpeed, speed - 2.4 * dt);
     }
   } else {
-    if (driftDir !== 0 && driftCharge >= 0.45) {
-      // Release mini-turbo!
-      boostTimer = Math.max(boostTimer, 0.75 + driftCharge * 0.95);
+    if (driftDir !== 0) {
+      const tier = getDriftTier(driftCharge);
+      if (tier === 2) {
+        // Super-Turbo release!
+        boostTimer = Math.max(boostTimer, DRIVE_CONSTANTS.DRIFT_TIER2_BOOST);
+        speed = Math.max(speed, DRIVE_CONSTANTS.MAX_SPEED * 1.08);
+        lastBoostTier = 2;
+        turboReleaseCounter += 1;
+      } else if (tier === 1) {
+        // Mini-Turbo release!
+        boostTimer = Math.max(boostTimer, DRIVE_CONSTANTS.DRIFT_TIER1_BOOST);
+        speed = Math.max(speed, DRIVE_CONSTANTS.MAX_SPEED * 1.01);
+        lastBoostTier = 1;
+        turboReleaseCounter += 1;
+      }
     }
     driftDir = 0;
-    driftCharge = Math.max(0, driftCharge - dt * 2.5);
+    driftCharge = Math.max(0, driftCharge - dt * 2.8);
   }
 
-  // Smooth visual wheel steer angle
+  // Spring-smooth chassis slip angle so tail kicks out smoothly & settles cleanly on exit
+  const alignedForSlip = driftDir !== 0 ? steer * driftDir : 0;
+  const speedSlipScale = Math.min(1, Math.abs(speed) / 36);
+  const targetSlip =
+    driftDir !== 0
+      ? driftDir * Math.max(0.14, 0.25 + alignedForSlip * 0.1) * speedSlipScale
+      : 0;
+  const slipResponse = driftDir !== 0 ? 9.5 : 11.5;
+  driftSlip += (targetSlip - driftSlip) * (1 - Math.exp(-slipResponse * dt));
+  if (Math.abs(driftSlip) < 0.001 && driftDir === 0) driftSlip = 0;
+
+  // Smooth visual wheel steer angle (counter-steered feel on drift look handled by chassis slip)
   const targetSteerAngle = steer * DRIVE_CONSTANTS.MAX_STEER_ANGLE;
   steerAngle += (targetSteerAngle - steerAngle) * Math.min(1, dt * 11);
 
-  // Turning rate (arcade responsive, drifting widens yaw & adds juicy slip angle)
+  // Speed-sensitive steering (planted & composed at 220-317 km/h, sharper in tight bends & drifts)
+  // Stays 100% manual — no auto-alignment when hands are off the wheel.
   const speedSign = speed >= -0.1 ? 1 : -1;
   const speedSteerFactor = Math.min(1, Math.abs(speed) / 14);
-  let turnInput = steer;
+  const highSpeedRatio = Math.max(
+    0,
+    Math.min(1, (Math.abs(speed) - 18) / (DRIVE_CONSTANTS.SUPER_BOOST_MAX_SPEED - 18))
+  );
+  // Subtle exponential curve gives clean micro-corrections on straights while full lock still bites
+  const curvedSteer = Math.sign(steer) * Math.pow(Math.abs(steer), 1.18);
+  let turnInput = curvedSteer;
+  let speedAuthority = 1 - highSpeedRatio * 0.36; // 1.0 low speed -> 0.64 at 317 km/h
   if (driftDir !== 0) {
-    // Biased toward drift direction, while counter-steering strongly pulls away from open edges
-    turnInput = driftDir * 0.42 + steer * 0.98;
+    // Lower fixed bias + responsive steer lets you carve tight or feather wide near open sky edges
+    turnInput = driftDir * 0.34 + curvedSteer * 1.06;
+    // Drifting keeps higher cornering authority at top speed — rewarding skilled slides in fast bends
+    speedAuthority = 1 - highSpeedRatio * 0.14;
   }
 
-  const turnRate = (driftDir !== 0 ? 1.55 : 1.28) * turnInput * speedSteerFactor * speedSign;
+  const turnRate =
+    (driftDir !== 0 ? 1.54 : 1.32) * turnInput * speedSteerFactor * speedAuthority * speedSign;
   headingOffset += turnRate * dt;
 
   // 100% manual steering: no auto-alignment toward the track tangent.
@@ -196,25 +276,30 @@ export function stepDrivePhysics(
   const ds = Math.cos(headingOffset) * speed * dt;
   let dl = Math.sin(headingOffset) * speed * dt;
 
-  // Extra slight outward slide during drift for juicy arcade feel
-  if (driftDir !== 0) {
-    dl -= driftDir * Math.abs(speed) * 0.09 * dt;
+  // Smooth outward slide momentum coupled to chassis slip angle (no binary snap)
+  if (Math.abs(driftSlip) > 0.001) {
+    dl -= driftSlip * Math.abs(speed) * 0.31 * dt;
   }
 
   lateral += dl;
 
-  // Open-edge danger zone: shoulder rumble warning, then fall off the sky track past the cliff edge!
+  // Open-edge danger zone: progressive shoulder grip rumble & scrub before falling off the cliff!
   let fellOff = state.fellOff ?? false;
   if (Math.abs(lateral) > DRIVE_CONSTANTS.FALL_OFF_LATERAL) {
     fellOff = true;
     driftDir = 0;
     driftCharge = 0;
+    driftSlip = 0;
+    driftHopTimer = 0;
     boostTimer = 0;
+    lastBoostTier = 0;
   } else if (Math.abs(lateral) > DRIVE_CONSTANTS.MAX_LATERAL) {
-    // Tactile warning rumble & subtle drag on the shoulder strip right before falling
+    const edgeSpan = Math.max(0.1, DRIVE_CONSTANTS.FALL_OFF_LATERAL - DRIVE_CONSTANTS.MAX_LATERAL);
+    const edgeDepth = Math.min(1, (Math.abs(lateral) - DRIVE_CONSTANTS.MAX_LATERAL) / edgeSpan);
     if (speed > 18) {
-      speed *= 1 - Math.min(0.2, dt * 0.55);
-      wallHitTimer = Math.max(wallHitTimer, 0.12);
+      // Progressive rumble & scrub so riding the limit feels tense and readable
+      speed *= 1 - Math.min(0.22, dt * (0.28 + edgeDepth * edgeDepth * 0.95));
+      wallHitTimer = Math.max(wallHitTimer, 0.08 + edgeDepth * 0.16);
     }
   }
 
@@ -272,5 +357,9 @@ export function stepDrivePhysics(
     boostPadCooldown,
     padHitCounter,
     fellOff,
+    driftSlip,
+    driftHopTimer,
+    turboReleaseCounter,
+    lastBoostTier,
   };
 }

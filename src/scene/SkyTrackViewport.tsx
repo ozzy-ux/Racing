@@ -7,7 +7,7 @@ import { buildRaceTrack } from './trackBuilder';
 import { buildWorldEnvironment } from './worldBuilder';
 import { createSkyAndLighting, LIGHTING_MOODS, LightingMood } from './skyAndLighting';
 import { getTrackMetadata, sampleTrackAt, WORLD_SCALE } from './trackMath';
-import { createInitialDriveState, DriveInput, stepDrivePhysics } from './drivePhysics';
+import { createInitialDriveState, DRIVE_CONSTANTS, DriveInput, stepDrivePhysics } from './drivePhysics';
 import { createVoxelKartRig, VOXEL_ANIMALS, VoxelKartRig } from './voxelCharacters';
 import { createKartEffects } from './kartEffects';
 import { createRaceAudio } from './raceAudio';
@@ -88,10 +88,8 @@ export interface DriveTelemetry {
   selectedSlot: number;
   eventToast: string | null;
   countdownStep: 3 | 2 | 1 | 0 | null;
-  screenFlash: 'damage' | 'shield' | 'boost' | 'draft' | 'overtake' | null;
+  screenFlash: 'damage' | 'shield' | 'boost' | 'overtake' | null;
   flashId: number;
-  drafting: boolean;
-  draftCharge: number;
   shuntLocked: boolean;
   rivals: RivalMinimapPoint[];
   standings: RaceStandingRow[];
@@ -461,9 +459,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     let hitRollKick = 0;
     let camPunchDip = 0;
     let camDriftSway = 0;
-    let draftCharge = 0;
-    let draftCooldown = 0;
-    let drafting = false;
     let prevPlayerPos = 6;
     let screenFlash: DriveTelemetry['screenFlash'] = null;
     let flashTimer = 0;
@@ -492,6 +487,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       flashId += 1;
     };
     let lastPadHitCounter = 0;
+    let lastTurboReleaseCounter = 0;
+    let bumpCooldown = 0;
     let prevBoosting = false;
     let lastLap = driveState.lap;
     let lapTimerActive = false;
@@ -860,9 +857,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       hitRollKick = 0;
       camPunchDip = 0;
       camDriftSway = 0;
-      draftCharge = 0;
-      draftCooldown = 0;
-      drafting = false;
       prevPlayerPos = 6;
       screenFlash = null;
       flashTimer = 0;
@@ -877,6 +871,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       eventToast = null;
       eventToastTimer = 0;
       lastPadHitCounter = 0;
+      lastTurboReleaseCounter = 0;
+      bumpCooldown = 0;
       prevBoosting = false;
       lastLap = driveState.lap;
       lapTimerActive = false;
@@ -953,6 +949,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const _kartPos = new THREE.Vector3();
     const _kartFwd = new THREE.Vector3();
     const _kartRight = new THREE.Vector3();
+    const _visualFwd = new THREE.Vector3();
+    const _visualRight = new THREE.Vector3();
     const _kartLeft = new THREE.Vector3();
     const _kartUp = new THREE.Vector3();
     const _basisMat = new THREE.Matrix4();
@@ -1075,7 +1073,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       if (Math.abs(hitRollKick) > 0.001) hitRollKick *= Math.exp(-5.2 * dt);
       else hitRollKick = 0;
       if (camPunchDip > 0) camPunchDip = Math.max(0, camPunchDip - dt * 2.1);
-      if (draftCooldown > 0) draftCooldown = Math.max(0, draftCooldown - dt);
       if (flashTimer > 0) {
         flashTimer = Math.max(0, flashTimer - dt);
         if (flashTimer === 0) screenFlash = null;
@@ -1122,15 +1119,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             countdownStep = 0;
             audio.playCountdownTick(0);
             triggerHaptic([30, 20, 55]);
-            if (rawThrottle > 0.2) {
-              driveState = {
-                ...driveState,
-                boostTimer: Math.max(driveState.boostTimer, 0.7),
-                speed: Math.max(driveState.speed, 22),
-              };
-              triggerFlash('boost', 0.42);
-              pushToast('BOOST START!', 1.25);
-            }
           }
         } else if (goFlashTimer > 0) {
           goFlashTimer = Math.max(0, goFlashTimer - dt);
@@ -1323,20 +1311,41 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           }
         }
 
-        // Gentle elastic kart-to-kart bumping (player vs AIs, AI vs AI)
+        // Tactile elastic kart-to-kart bumping (player vs AIs, AI vs AI)
+        if (bumpCooldown > 0) bumpCooldown = Math.max(0, bumpCooldown - dt);
         for (let i = 0; i < aiEntities.length; i++) {
           const ai = aiEntities[i].state;
           const ds = wrappedDeltaT(driveState.t, ai.t) * totalLen;
           const dl = ai.lateral - driveState.lateral;
           const dist = Math.hypot(ds, dl);
           if (fallTimer === 0 && dist < 2.9 && dist > 0.01) {
-            const overlap = (2.9 - dist) * 0.5;
+            const overlap = (2.9 - dist) * 0.55;
             const nLat = dl / dist;
+            const speedScrub = Math.abs(driveState.speed) > 15 ? 0.992 : 1;
             driveState = {
               ...driveState,
               lateral: Math.max(-13.5, Math.min(13.5, driveState.lateral - nLat * overlap)),
+              speed: driveState.speed * speedScrub,
+              wallHitTimer: Math.max(driveState.wallHitTimer, 0.09),
             };
-            ai.lateral = Math.max(-9.0, Math.min(9.0, ai.lateral + nLat * overlap));
+            ai.lateral = Math.max(-9.0, Math.min(9.0, ai.lateral + nLat * overlap * 1.15));
+            ai.speed = ai.speed * 0.992;
+
+            if (bumpCooldown <= 0 && Math.abs(driveState.speed) > 12) {
+              bumpCooldown = 0.22;
+              const midT = driveState.t;
+              const midLat = (driveState.lateral + ai.lateral) * 0.5;
+              const bf = sampleTrackAt(midT);
+              _desiredTarget.set(
+                bf.position.x + bf.binormal.x * midLat + bf.normal.x * 0.75,
+                bf.position.y + bf.binormal.y * midLat + bf.normal.y * 0.75,
+                bf.position.z + bf.binormal.z * midLat + bf.normal.z * 0.75
+              );
+              kartEffects.burstAt(_desiredTarget, 0xfbbf24, 9, 6.5);
+              hitShakeTimer = Math.max(hitShakeTimer, 0.13);
+              triggerHaptic(14);
+              audio.playWallScrape();
+            }
           }
 
           for (let j = i + 1; j < aiEntities.length; j++) {
@@ -1640,13 +1649,24 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
       // Place and orient the Voxel Kart strictly on the spline surface (visible in ALL views!)
       const kartFrame = sampleTrackAt(driveState.t);
-      const visualSlip = driveState.driftDir !== 0 ? driveState.driftDir * 0.24 : 0;
+      const visualSlip = driveState.driftSlip ?? 0;
       const pSpinProgress =
         playerSpinTimer > 0 ? 1 - playerSpinTimer / Math.max(0.01, playerSpinDuration) : -1;
       const pHit =
         pSpinProgress >= 0 ? computeHitPose(pSpinProgress, playerRebootSpin, playerSpinDir) : null;
       let pHopY = pHit ? pHit.hopY : 0;
       let pSquash = pHit ? pHit.squash : 0;
+
+      // Crisp arcade hop + landing squash when initiating a drift
+      const driftHopTimer = driveState.driftHopTimer ?? 0;
+      if (!pHit && fallTimer === 0 && respawnDropTimer === 0 && driftHopTimer > 0) {
+        const hopFrac = 1 - driftHopTimer / DRIVE_CONSTANTS.DRIFT_HOP_DURATION;
+        pHopY += Math.sin(hopFrac * Math.PI) * 0.56;
+        pSquash +=
+          hopFrac < 0.72
+            ? Math.sin((hopFrac / 0.72) * Math.PI) * 0.16
+            : -Math.sin(((hopFrac - 0.72) / 0.28) * Math.PI) * 0.24;
+      }
 
       // Sky respawn drop-in with gravity slam & bounce
       if (respawnDropTimer > 0) {
@@ -1669,11 +1689,15 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         }
       }
 
-      const driveYaw = driveState.headingOffset + visualSlip;
-      const cosY = Math.cos(driveYaw);
-      const sinY = Math.sin(driveYaw);
+      // Keep _kartFwd / _kartRight on the true travel heading so the chase camera trails smoothly
+      // while the kart chassis visibly kicks its tail out by visualSlip!
+      const travelYaw = driveState.headingOffset;
+      const cosT = Math.cos(travelYaw);
+      const sinT = Math.sin(travelYaw);
+      const chassisYaw = travelYaw + visualSlip;
+      const cosV = Math.cos(chassisYaw);
+      const sinV = Math.sin(chassisYaw);
 
-      // Keep _kartPos / _kartFwd / _kartRight on the steady travel heading so the chase camera never swings during spin-out
       _kartPos.set(
         kartFrame.position.x + kartFrame.binormal.x * driveState.lateral + kartFrame.normal.x * 0.04,
         kartFrame.position.y + kartFrame.binormal.y * driveState.lateral + kartFrame.normal.y * 0.04,
@@ -1681,22 +1705,36 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       );
       _kartFwd
         .set(
-          kartFrame.tangent.x * cosY + kartFrame.binormal.x * sinY,
-          kartFrame.tangent.y * cosY + kartFrame.binormal.y * sinY,
-          kartFrame.tangent.z * cosY + kartFrame.binormal.z * sinY
+          kartFrame.tangent.x * cosT + kartFrame.binormal.x * sinT,
+          kartFrame.tangent.y * cosT + kartFrame.binormal.y * sinT,
+          kartFrame.tangent.z * cosT + kartFrame.binormal.z * sinT
         )
         .normalize();
       _kartRight
         .set(
-          kartFrame.binormal.x * cosY - kartFrame.tangent.x * sinY,
-          kartFrame.binormal.y * cosY - kartFrame.tangent.y * sinY,
-          kartFrame.binormal.z * cosY - kartFrame.tangent.z * sinY
+          kartFrame.binormal.x * cosT - kartFrame.tangent.x * sinT,
+          kartFrame.binormal.y * cosT - kartFrame.tangent.y * sinT,
+          kartFrame.binormal.z * cosT - kartFrame.tangent.z * sinT
+        )
+        .normalize();
+      _visualFwd
+        .set(
+          kartFrame.tangent.x * cosV + kartFrame.binormal.x * sinV,
+          kartFrame.tangent.y * cosV + kartFrame.binormal.y * sinV,
+          kartFrame.tangent.z * cosV + kartFrame.binormal.z * sinV
+        )
+        .normalize();
+      _visualRight
+        .set(
+          kartFrame.binormal.x * cosV - kartFrame.tangent.x * sinV,
+          kartFrame.binormal.y * cosV - kartFrame.tangent.y * sinV,
+          kartFrame.binormal.z * cosV - kartFrame.tangent.z * sinV
         )
         .normalize();
       _kartUp.set(kartFrame.normal.x, kartFrame.normal.y, kartFrame.normal.z).normalize();
       // Local kart coords: +X = left (-right), +Y = up, +Z = forward
-      _kartLeft.copy(_kartRight).negate();
-      _basisMat.makeBasis(_kartLeft, _kartUp, _kartFwd);
+      _kartLeft.copy(_visualRight).negate();
+      _basisMat.makeBasis(_kartLeft, _kartUp, _visualFwd);
       if (fallTimer > 0) {
         kartRig.group.position.copy(fallPos);
         kartRig.group.quaternion.setFromRotationMatrix(_basisMat);
@@ -1708,6 +1746,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       } else {
         kartRig.group.position.copy(_kartPos).addScaledVector(_kartUp, pHopY);
         kartRig.group.quaternion.setFromRotationMatrix(_basisMat);
+        // Subtle inward banking roll proportional to chassis drift slip
+        if (Math.abs(visualSlip) > 0.002) {
+          kartRig.group.rotateZ(visualSlip * 0.24);
+        }
         if (pHit) {
           kartRig.group.rotateY(pHit.yaw);
           kartRig.group.rotateX(pHit.pitch);
@@ -1729,44 +1771,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       playerShieldDome.visible = playerShieldTimer > 0;
       if (playerShieldDome.visible) {
         (playerShieldDome.material as THREE.ShaderMaterial).uniforms.uTime.value = simTime;
-      }
-
-      // Slipstream Drafting & Slingshot Surge
-      if (racingActive && fallTimer === 0 && driveState.speed > 30 && draftCooldown <= 0) {
-        let inSlipstream = false;
-        for (let i = 0; i < aiEntities.length; i++) {
-          const ai = aiEntities[i].state;
-          const dAhead = wrappedDeltaT(driveState.t, ai.t) * totalLen;
-          if (dAhead >= 5 && dAhead <= 38 && Math.abs(ai.lateral - driveState.lateral) < 3.1) {
-            inSlipstream = true;
-            break;
-          }
-        }
-        drafting = inSlipstream;
-        if (inSlipstream) {
-          draftCharge = Math.min(1, draftCharge + dt * 0.95);
-          if (draftCharge >= 1) {
-            draftCharge = 0;
-            drafting = false;
-            draftCooldown = 2.0;
-            driveState = {
-              ...driveState,
-              boostTimer: Math.max(driveState.boostTimer, 1.15),
-              speed: Math.max(driveState.speed, 66),
-            };
-            triggerFlash('draft', 0.48);
-            audio.playSlingshot();
-            triggerHaptic([20, 20, 40]);
-            pushToast('SLINGSHOT!', 1.35);
-          }
-        } else {
-          draftCharge = Math.max(0, draftCharge - dt * 0.65);
-        }
-      } else {
-        drafting = false;
-        if (draftCooldown > 0 || !racingActive) {
-          draftCharge = Math.max(0, draftCharge - dt * 1.4);
-        }
       }
 
       // Shunt Lock-On Reticle targeting nearest rival ahead within 240 m
@@ -1891,13 +1895,27 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           prevPlayerPos = curRank;
         }
 
+        const turboReleases = driveState.turboReleaseCounter ?? 0;
+        const turboReleased = turboReleases > lastTurboReleaseCounter;
+        lastTurboReleaseCounter = turboReleases;
+        const boostTier = driveState.lastBoostTier ?? 0;
+
         if (padTriggered) {
           audio.playBoostPad();
           triggerFlash('boost', 0.4);
           triggerHaptic(22);
           camPunchDip = 0.72;
+        } else if (turboReleased && boostTier === 2) {
+          audio.playMiniTurbo(2);
+          triggerFlash('boost', 0.46);
+          triggerHaptic([20, 15, 35]);
+          camPunchDip = 0.78;
+        } else if (turboReleased && boostTier === 1) {
+          audio.playMiniTurbo(1);
+          triggerHaptic(18);
+          camPunchDip = 0.46;
         } else if (isBoostingNow && !prevBoosting) {
-          audio.playMiniTurbo();
+          audio.playMiniTurbo(1);
           camPunchDip = 0.45;
         }
         if (driveState.wallHitTimer > 0.2) {
@@ -1912,6 +1930,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         drifting: isDriftingNow && !isFallingNow,
         driftCharge: driveState.driftCharge,
         boosting: isBoostingNow && !isFallingNow,
+        throttle: rawThrottle,
       });
 
       kartRig.update({
@@ -1919,6 +1938,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         steerAngle: driveState.steerAngle,
         speedRatio: isFallingNow ? 0 : driveState.speed / 62,
         drifting: isDriftingNow && !isFallingNow,
+        driftCharge: driveState.driftCharge,
+        driftSlip: visualSlip,
         boosting: isBoostingNow && !isFallingNow,
         braking: !isFallingNow && driveInput.brake > 0.1 && driveState.speed > 1.5,
         wallHit: !isFallingNow && driveState.wallHitTimer > 0,
@@ -1933,14 +1954,15 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
       kartEffects.update({
         pos: _kartPos,
-        fwd: _kartFwd,
-        right: _kartRight,
+        fwd: _visualFwd,
+        right: _visualRight,
         up: _kartUp,
         speed: isFallingNow ? 0 : driveState.speed,
         drifting: isDriftingNow && !isFallingNow,
         driftDir: driveState.driftDir,
         driftCharge: driveState.driftCharge,
         boosting: isBoostingNow && !isFallingNow,
+        boostTier: driveState.lastBoostTier ?? 0,
         wallHit: !isFallingNow && driveState.wallHitTimer > 0,
         padTriggered,
         dt,
@@ -1995,8 +2017,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const shakeX = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
           const shakeY = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
 
-          const targetSway = driveState.driftDir * 0.95;
-          camDriftSway = THREE.MathUtils.lerp(camDriftSway, targetSway, 1 - Math.exp(-6.5 * dt));
+          // Smoothly swing chase cam slightly outside the drift slip so you watch the tail kick out
+          const targetSway = THREE.MathUtils.clamp(visualSlip * 4.2, -1.55, 1.55);
+          camDriftSway = THREE.MathUtils.lerp(camDriftSway, targetSway, 1 - Math.exp(-5.5 * dt));
 
           const chaseBack =
             10.2 +
@@ -2079,8 +2102,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const invSig = `${playerInventory.slots.join(',')}:${playerInventory.selectedIndex}`;
           const rivalSig = aiEntities.map((e) => Math.round(e.state.t * 250)).join(',');
           const shieldActive = playerShieldTimer > 0;
-          const draftStep = Math.round(draftCharge * 20);
-          const sig = `${speedKmh}|${driveState.lap}|${raceFinished ? 1 : 0}|${boosting ? 1 : 0}|${drifting ? 1 : 0}|${chargeStep}|${timeStep}|${tStep}|${position}|${playerHp}|${shieldActive ? 1 : 0}|${invSig}|${toastVersion}|${rivalSig}|${countdownStep ?? 'n'}|${screenFlash ?? 'n'}|${flashId}|${drafting ? 1 : 0}|${draftStep}|${shuntLocked ? 1 : 0}`;
+          const sig = `${speedKmh}|${driveState.lap}|${raceFinished ? 1 : 0}|${boosting ? 1 : 0}|${drifting ? 1 : 0}|${chargeStep}|${timeStep}|${tStep}|${position}|${playerHp}|${shieldActive ? 1 : 0}|${invSig}|${toastVersion}|${rivalSig}|${countdownStep ?? 'n'}|${screenFlash ?? 'n'}|${flashId}|${shuntLocked ? 1 : 0}`;
           if (sig !== lastTelemetrySig) {
             lastTelemetrySig = sig;
             stateRef.current.onDriveTelemetry({
@@ -2109,8 +2131,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               countdownStep,
               screenFlash,
               flashId,
-              drafting,
-              draftCharge,
               shuntLocked,
               rivals: aiEntities.map((e) => ({
                 id: e.state.id,

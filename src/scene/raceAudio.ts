@@ -1,9 +1,11 @@
+import { DRIVE_CONSTANTS } from './drivePhysics';
 import type { PowerUpType } from './raceSystem';
 
 /**
- * Procedural Web Audio "Aether EV" hover-kart sound synthesizer (zero external files).
- * Layers a warm sine sub-core, detuned electric inverter harmonics, crystalline turbine whine,
- * magnetic drift sizzle with charge-ready chimes, and warm pink-noise airflow through a limiter.
+ * Procedural Web Audio arcade racing sound synthesizer (zero external files).
+ * Combines a tanh-saturated 3-oscillator gear-shifting engine with turbo blow-off valve,
+ * high-Q resonant tire skid with drift charge riser & tier chimes, nitro highpass jet hiss,
+ * weighty crash sub-drop, and warm airflow through a master limiter.
  */
 
 export interface RaceAudioFrame {
@@ -12,6 +14,7 @@ export interface RaceAudioFrame {
   drifting: boolean;
   driftCharge: number; // 0..1
   boosting: boolean;
+  throttle?: number; // 0..1 (optional, drives engine filter & throttle-lift blow-off)
 }
 
 export interface RaceAudioEngine {
@@ -20,7 +23,7 @@ export interface RaceAudioEngine {
   isMuted: () => boolean;
   update: (frame: RaceAudioFrame) => void;
   playBoostPad: () => void;
-  playMiniTurbo: () => void;
+  playMiniTurbo: (tier?: 1 | 2) => void;
   playWallScrape: () => void;
   playLapComplete: (isNewBest: boolean) => void;
   playPickup: (kind: PowerUpType) => void;
@@ -65,28 +68,27 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
   let pinkBuffer: AudioBuffer | null = null;
+  let whiteBuffer: AudioBuffer | null = null;
 
-  // Aether EV motor voices
-  let subOsc: OscillatorNode | null = null;
-  let subGain: GainNode | null = null;
-  let invOscA: OscillatorNode | null = null;
-  let invOscB: OscillatorNode | null = null;
-  let invFilter: BiquadFilterNode | null = null;
-  let invGain: GainNode | null = null;
+  // Tanh-saturated 3-oscillator gear-shifting engine (Sports / Formula hybrid)
+  const ENGINE_RATIOS = [1, 0.5, 2.01] as const;
+  const ENGINE_BASE = 58;
+  const ENGINE_RANGE = 210;
+  const ENGINE_CUT = 2800;
+  let engineOscs: OscillatorNode[] = [];
+  let engineFilter: BiquadFilterNode | null = null;
+  let engineGain: GainNode | null = null;
   let turbineOsc: OscillatorNode | null = null;
   let turbineGain: GainNode | null = null;
 
-  // Magnetic drift slide voices (tonal shimmer + subtle LFO pulse + whisper air)
-  let driftOscA: OscillatorNode | null = null;
-  let driftOscB: OscillatorNode | null = null;
-  let driftLfo: OscillatorNode | null = null;
-  let driftLfoGain: GainNode | null = null;
-  let driftFilter: BiquadFilterNode | null = null;
-  let driftGain: GainNode | null = null;
-  let driftAirGain: GainNode | null = null;
-  let driftAirFilter: BiquadFilterNode | null = null;
+  // High-Q resonant tire skid + rising charge hum
+  let skidFilter: BiquadFilterNode | null = null;
+  let skidGain: GainNode | null = null;
+  let driftChargeOsc: OscillatorNode | null = null;
+  let driftChargeGain: GainNode | null = null;
 
-  // Soft high-speed pink airflow
+  // Nitro highpass jet hiss & speed wind
+  let nitroGain: GainNode | null = null;
   let windFilter: BiquadFilterNode | null = null;
   let windGain: GainNode | null = null;
 
@@ -95,6 +97,10 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
   let lastWallPlay = 0;
   let prevDriftCharge = 0;
   let prevDrifting = false;
+  let prevGear = 1;
+  let prevThrottle = 0;
+  let prevRpm = 0.1;
+  let lastBlowoffMs = 0;
 
   const ensureContext = () => {
     if (ctx || typeof window === 'undefined') return;
@@ -122,41 +128,62 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     masterGain.gain.value = muted ? 0 : 0.48;
     masterGain.connect(compressor);
 
-    // --- 1. Warm Sub Hum ---
-    subOsc = ctx.createOscillator();
-    subOsc.type = 'sine';
-    subOsc.frequency.value = 50;
-    subGain = ctx.createGain();
-    subGain.gain.value = 0;
-    subOsc.connect(subGain);
-    subGain.connect(masterGain);
-    subOsc.start();
+    // --- Noise Buffers (warm pink for UI/chords, full-range white for skid/nitro/crash) ---
+    pinkBuffer = createPinkNoiseBuffer(ctx, 2.0);
+    whiteBuffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const wd = whiteBuffer.getChannelData(0);
+    for (let i = 0; i < wd.length; i++) {
+      wd[i] = Math.random() * 2 - 1;
+    }
 
-    // --- 2. Detuned Electric Inverter Harmonics (silky futuristic shimmer) ---
-    invFilter = ctx.createBiquadFilter();
-    invFilter.type = 'lowpass';
-    invFilter.frequency.value = 420;
-    invFilter.Q.value = 1.1;
+    const makeNoiseLoop = (type: BiquadFilterType, freq: number, q: number, dest: AudioNode) => {
+      if (!ctx || !whiteBuffer) return { src: null, filter: null };
+      const src = ctx.createBufferSource();
+      src.buffer = whiteBuffer;
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = freq;
+      filter.Q.value = q;
+      src.connect(filter);
+      filter.connect(dest);
+      src.start();
+      return { src, filter };
+    };
 
-    invGain = ctx.createGain();
-    invGain.gain.value = 0;
+    // --- 1. Tanh-Saturated 3-Oscillator Racing Engine (ratios [1, 0.5, 2.01]) ---
+    engineGain = ctx.createGain();
+    engineGain.gain.value = 0;
+    engineGain.connect(masterGain);
 
-    invOscA = ctx.createOscillator();
-    invOscA.type = 'triangle';
-    invOscA.frequency.value = 100;
+    engineFilter = ctx.createBiquadFilter();
+    engineFilter.type = 'lowpass';
+    engineFilter.frequency.value = 420;
+    engineFilter.Q.value = 2.8;
+    engineFilter.connect(engineGain);
 
-    invOscB = ctx.createOscillator();
-    invOscB.type = 'triangle';
-    invOscB.frequency.value = 152; // soft fifth interval for EV chord body
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = Float32Array.from({ length: 257 }, (_, i) => Math.tanh((i / 128 - 1) * 2.8));
+    shaper.connect(engineFilter);
 
-    invOscA.connect(invFilter);
-    invOscB.connect(invFilter);
-    invFilter.connect(invGain);
-    invGain.connect(masterGain);
-    invOscA.start();
-    invOscB.start();
+    const pre = ctx.createGain();
+    pre.gain.value = 0.45;
+    pre.connect(shaper);
 
-    // --- 3. Crystalline High-Speed Turbine Whine ---
+    const engineTypes: OscillatorType[] = ['sawtooth', 'square', 'sawtooth'];
+    engineOscs = ENGINE_RATIOS.map((ratio, idx) => {
+      const g = ctx!.createGain();
+      g.gain.value = idx === 2 ? 0.24 : 0.56;
+      g.connect(pre);
+      const o = ctx!.createOscillator();
+      o.type = engineTypes[idx];
+      o.frequency.value = ENGINE_BASE * ratio;
+      o.connect(g);
+      o.start();
+      return o;
+    });
+
+    // --- 2. Subtle High-Speed Aether Turbine Shimmer (blends engine into sky-track world) ---
     turbineOsc = ctx.createOscillator();
     turbineOsc.type = 'sine';
     turbineOsc.frequency.value = 420;
@@ -166,70 +193,33 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     turbineGain.connect(masterGain);
     turbineOsc.start();
 
-    // --- 4. Magnetic Drift Hum + Subtle Electric Flutter ---
-    driftFilter = ctx.createBiquadFilter();
-    driftFilter.type = 'bandpass';
-    driftFilter.frequency.value = 620;
-    driftFilter.Q.value = 2.0;
+    // --- 3. Classic High-Q Resonant Tire Skid (1800 Hz bandpass on full white noise) ---
+    skidGain = ctx.createGain();
+    skidGain.gain.value = 0;
+    skidGain.connect(masterGain);
+    skidFilter = makeNoiseLoop('bandpass', 1800, 7.2, skidGain).filter;
 
-    driftGain = ctx.createGain();
-    driftGain.gain.value = 0;
+    // Rising clean charge hum behind the tire screech so Tier 1 / Tier 2 build is crystal clear
+    driftChargeOsc = ctx.createOscillator();
+    driftChargeOsc.type = 'triangle';
+    driftChargeOsc.frequency.value = 260;
+    driftChargeGain = ctx.createGain();
+    driftChargeGain.gain.value = 0;
+    driftChargeOsc.connect(driftChargeGain);
+    driftChargeGain.connect(masterGain);
+    driftChargeOsc.start();
 
-    driftOscA = ctx.createOscillator();
-    driftOscA.type = 'triangle';
-    driftOscA.frequency.value = 210;
+    // --- 4. Nitro Highpass Jet Hiss (2500 Hz) ---
+    nitroGain = ctx.createGain();
+    nitroGain.gain.value = 0;
+    nitroGain.connect(masterGain);
+    makeNoiseLoop('highpass', 2500, 1.0, nitroGain);
 
-    driftOscB = ctx.createOscillator();
-    driftOscB.type = 'sine';
-    driftOscB.frequency.value = 315;
-
-    // Gentle 16Hz modulation gives the electric mag-drift a crisp tactile "sizzle"
-    driftLfo = ctx.createOscillator();
-    driftLfo.type = 'sine';
-    driftLfo.frequency.value = 16;
-    driftLfoGain = ctx.createGain();
-    driftLfoGain.gain.value = 18;
-    driftLfo.connect(driftLfoGain);
-    driftLfoGain.connect(driftFilter.frequency);
-    driftLfo.start();
-
-    driftOscA.connect(driftFilter);
-    driftOscB.connect(driftFilter);
-    driftFilter.connect(driftGain);
-    driftGain.connect(masterGain);
-    driftOscA.start();
-    driftOscB.start();
-
-    // --- 5. Warm Pink Noise for Drift Air & High-Speed Wind ---
-    pinkBuffer = createPinkNoiseBuffer(ctx, 2.0);
-
-    const driftAirSrc = ctx.createBufferSource();
-    driftAirSrc.buffer = pinkBuffer;
-    driftAirSrc.loop = true;
-    driftAirFilter = ctx.createBiquadFilter();
-    driftAirFilter.type = 'bandpass';
-    driftAirFilter.frequency.value = 680;
-    driftAirFilter.Q.value = 1.4;
-    driftAirGain = ctx.createGain();
-    driftAirGain.gain.value = 0;
-    driftAirSrc.connect(driftAirFilter);
-    driftAirFilter.connect(driftAirGain);
-    driftAirGain.connect(masterGain);
-    driftAirSrc.start();
-
-    const windSrc = ctx.createBufferSource();
-    windSrc.buffer = pinkBuffer;
-    windSrc.loop = true;
-    windFilter = ctx.createBiquadFilter();
-    windFilter.type = 'bandpass';
-    windFilter.frequency.value = 460;
-    windFilter.Q.value = 0.7;
+    // --- 5. Smooth High-Speed Wind (600 Hz lowpass) ---
     windGain = ctx.createGain();
     windGain.gain.value = 0;
-    windSrc.connect(windFilter);
-    windFilter.connect(windGain);
     windGain.connect(masterGain);
-    windSrc.start();
+    windFilter = makeNoiseLoop('lowpass', 600, 0.5, windGain).filter;
 
     unlocked = true;
   };
@@ -280,12 +270,14 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     duration: number,
     freqStart: number,
     freqEnd: number,
-    gainPeak: number
+    gainPeak: number,
+    useWhite = false
   ) => {
-    if (!ctx || !masterGain || !pinkBuffer || muted || ctx.state !== 'running') return;
+    const buf = useWhite ? whiteBuffer : pinkBuffer;
+    if (!ctx || !masterGain || !buf || muted || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const src = ctx.createBufferSource();
-    src.buffer = pinkBuffer;
+    src.buffer = buf;
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(freqStart, now);
@@ -302,13 +294,66 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     src.stop(now + duration + 0.03);
   };
 
+  // Crisp turbo blow-off valve ("psssht!") on upshift or lifting throttle at high RPM
+  const playBlowoff = () => {
+    if (!ctx || !masterGain || !whiteBuffer || muted || ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - lastBlowoffMs < 240) return;
+    lastBlowoffMs = nowMs;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = whiteBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(3500, now);
+    filter.Q.value = 1.1;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(masterGain);
+    src.start(now);
+    src.stop(now + 0.34);
+  };
+
+  // Weighty arcade crash burst (900 Hz lowpass white noise + 120->30 Hz sine sub drop)
+  const playCrashBurst = (intensity = 1) => {
+    if (!ctx || !masterGain || !whiteBuffer || muted || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const dur = 0.72;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.65 * intensity, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    g.connect(masterGain);
+
+    const src = ctx.createBufferSource();
+    src.buffer = whiteBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.Q.value = 1.0;
+    src.connect(filter);
+    filter.connect(g);
+    src.start(now);
+    src.stop(now + dur);
+
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(120, now);
+    sub.frequency.exponentialRampToValueAtTime(30, now + 0.45);
+    sub.connect(g);
+    sub.start(now);
+    sub.stop(now + dur);
+  };
+
   const playChargeChime = (tier: 1 | 2) => {
     if (tier === 1) {
-      playTone(784, 784, 0.16, 0.09, 'sine', 0);
-      playTone(1174.6, 1174.6, 0.22, 0.075, 'triangle', 0.03);
+      playTone(784, 784, 0.18, 0.15, 'sine', 0);
+      playTone(1174.6, 1174.6, 0.24, 0.12, 'triangle', 0.03);
     } else {
-      playTone(1046.5, 1046.5, 0.18, 0.1, 'sine', 0);
-      playTone(1567.9, 1567.9, 0.28, 0.08, 'sine', 0.035);
+      playTone(1046.5, 1046.5, 0.2, 0.17, 'sine', 0);
+      playTone(1567.9, 1567.9, 0.3, 0.14, 'triangle', 0.035);
     }
   };
 
@@ -316,48 +361,72 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     if (!unlocked || !ctx || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const s = Math.max(0, Math.min(1.45, Math.abs(frame.speedRatio)));
+    const throttle = frame.throttle ?? (frame.boosting ? 1 : s > 0.05 ? 0.8 : 0);
 
     if (!frame.active) {
-      subGain?.gain.setTargetAtTime(0, now, 0.09);
-      invGain?.gain.setTargetAtTime(0, now, 0.09);
+      engineGain?.gain.setTargetAtTime(0, now, 0.08);
       turbineGain?.gain.setTargetAtTime(0, now, 0.08);
-      driftGain?.gain.setTargetAtTime(0, now, 0.07);
-      driftAirGain?.gain.setTargetAtTime(0, now, 0.07);
+      skidGain?.gain.setTargetAtTime(0, now, 0.04);
+      driftChargeGain?.gain.setTargetAtTime(0, now, 0.04);
+      nitroGain?.gain.setTargetAtTime(0, now, 0.06);
       windGain?.gain.setTargetAtTime(0, now, 0.09);
       prevDrifting = false;
       prevDriftCharge = 0;
+      prevGear = 1;
+      prevThrottle = 0;
+      prevRpm = 0.1;
       return;
     }
 
-    // Smooth Aether EV frequency mapping (no harsh buzz at idle or top speed)
-    const boostShift = frame.boosting ? 22 : 0;
-    const subFreq = 46 + s * 68 + (frame.boosting ? 16 : 0);
-    const invBase = 92 + s * 165 + boostShift * 1.4;
-    const turbineFreq = 360 + s * 620 + (frame.boosting ? 260 : 0);
+    // Derive 6 virtual gears & RPM cleanly from normalized speed (continuous, deterministic)
+    const speedNorm = Math.min(1.0, s / 1.38);
+    const gearFloat = speedNorm * 6;
+    const gear = Math.max(1, Math.min(6, Math.floor(gearFloat) + 1));
+    const gearFrac = gear === 6 ? Math.min(1, (speedNorm - 5 / 6) * 6) : gearFloat - Math.floor(gearFloat);
+    const rpm = Math.max(0.12, Math.min(1.0, 0.2 + gearFrac * 0.78 + (frame.boosting ? 0.1 : 0)));
 
-    subOsc?.frequency.setTargetAtTime(subFreq, now, 0.05);
-    subGain?.gain.setTargetAtTime(0.055 + s * 0.09 + (frame.boosting ? 0.035 : 0), now, 0.06);
+    // Trigger blow-off valve on gear upshift or lifting throttle off high RPM
+    if (gear > prevGear && (throttle > 0.2 || frame.boosting) && s > 0.25) {
+      playBlowoff();
+    } else if (prevThrottle > 0.5 && throttle < 0.1 && prevRpm > 0.55) {
+      playBlowoff();
+    }
+    prevGear = gear;
+    prevThrottle = throttle;
+    prevRpm = rpm;
 
-    invOscA?.frequency.setTargetAtTime(invBase, now, 0.045);
-    invOscB?.frequency.setTargetAtTime(invBase * (frame.boosting ? 1.505 : 1.502), now, 0.045);
-    invFilter?.frequency.setTargetAtTime(360 + s * 980 + (frame.boosting ? 650 : 0), now, 0.06);
-    invGain?.gain.setTargetAtTime(0.03 + s * 0.068 + (frame.boosting ? 0.032 : 0), now, 0.055);
+    // Update 3-oscillator tanh engine
+    const engFreq = ENGINE_BASE + ENGINE_RANGE * rpm + (frame.boosting ? 26 : 0);
+    for (let i = 0; i < engineOscs.length; i++) {
+      engineOscs[i].frequency.setTargetAtTime(engFreq * ENGINE_RATIOS[i], now, 0.03);
+    }
+    const openFilter = throttle > 0.1 || frame.boosting ? 1.0 : 0.52;
+    engineFilter?.frequency.setTargetAtTime(300 + ENGINE_CUT * rpm * openFilter, now, 0.035);
+    const targetEngGain = frame.boosting ? 0.24 : throttle > 0.1 ? 0.2 : 0.11;
+    engineGain?.gain.setTargetAtTime(targetEngGain, now, 0.045);
 
-    // Turbine shimmer blooms smoothly at cruising speed & glows during boost
-    const turbVol = Math.max(0, (s - 0.15) * 0.028) + (frame.boosting ? 0.032 : 0);
-    turbineOsc?.frequency.setTargetAtTime(turbineFreq, now, 0.055);
+    // Subtle crystalline sky-turbine shimmer at cruising & boost speeds
+    const turbVol = Math.max(0, (s - 0.25) * 0.022) + (frame.boosting ? 0.032 : 0);
+    turbineOsc?.frequency.setTargetAtTime(380 + s * 620 + (frame.boosting ? 260 : 0), now, 0.055);
     turbineGain?.gain.setTargetAtTime(turbVol, now, 0.06);
 
-    // Magnetic hover-drift hum + gentle charge-ready crystalline chimes
-    const driftActive = frame.drifting && s > 0.25;
+    // High-Q resonant 1800 Hz arcade tire skid + rising charge hum + tier chimes
+    const driftActive = frame.drifting && s > 0.22;
     if (driftActive) {
       if (!prevDrifting) {
-        // Subtle tactile engage pulse when initiating a drift
-        playTone(190, 290, 0.11, 0.065, 'sine', 0);
+        // Crisp entry hop + rubber-bite chirp when kicking the tail out
+        playTone(210, 390, 0.1, 0.14, 'triangle', 0);
+        playAirBurst(0.12, 1850, 1200, 0.22, true);
       }
-      if (prevDriftCharge < 0.45 && frame.driftCharge >= 0.45) {
+      if (
+        prevDriftCharge < DRIVE_CONSTANTS.DRIFT_TIER1_CHARGE &&
+        frame.driftCharge >= DRIVE_CONSTANTS.DRIFT_TIER1_CHARGE
+      ) {
         playChargeChime(1);
-      } else if (prevDriftCharge < 0.85 && frame.driftCharge >= 0.85) {
+      } else if (
+        prevDriftCharge < DRIVE_CONSTANTS.DRIFT_TIER2_CHARGE &&
+        frame.driftCharge >= DRIVE_CONSTANTS.DRIFT_TIER2_CHARGE
+      ) {
         playChargeChime(2);
       }
     }
@@ -365,22 +434,18 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     prevDriftCharge = driftActive ? frame.driftCharge : 0;
 
     const charge = frame.driftCharge;
-    const dBase = 195 + charge * 255;
-    driftOscA?.frequency.setTargetAtTime(dBase, now, 0.04);
-    driftOscB?.frequency.setTargetAtTime(dBase * 1.5, now, 0.04);
-    driftFilter?.frequency.setTargetAtTime(520 + charge * 820, now, 0.045);
-    driftLfo?.frequency.setTargetAtTime(14 + charge * 18, now, 0.05);
-    driftGain?.gain.setTargetAtTime(driftActive ? 0.042 + charge * 0.045 : 0, now, 0.05);
-    driftAirFilter?.frequency.setTargetAtTime(580 + charge * 620, now, 0.05);
-    driftAirGain?.gain.setTargetAtTime(driftActive ? 0.035 + charge * 0.025 : 0, now, 0.05);
+    skidFilter?.frequency.setTargetAtTime(1680 + charge * 420 + Math.min(180, s * 140), now, 0.03);
+    skidGain?.gain.setTargetAtTime(driftActive ? 0.34 + charge * 0.2 : 0, now, 0.028);
 
-    // Warm cinematic airflow (ramps smoothly at high speed / boost)
-    const windVol =
-      s > 0.52 || frame.boosting
-        ? Math.min(0.11, Math.max(0, s - 0.52) * 0.1 + (frame.boosting ? 0.05 : 0))
-        : 0;
-    windFilter?.frequency.setTargetAtTime(380 + s * 560 + (frame.boosting ? 280 : 0), now, 0.09);
-    windGain?.gain.setTargetAtTime(windVol, now, 0.09);
+    driftChargeOsc?.frequency.setTargetAtTime(250 + charge * 320, now, 0.035);
+    driftChargeGain?.gain.setTargetAtTime(driftActive ? 0.042 + charge * 0.05 : 0, now, 0.035);
+
+    // Nitro highpass jet hiss
+    nitroGain?.gain.setTargetAtTime(frame.boosting ? 0.16 : 0, now, 0.04);
+
+    // Smooth lowpass airflow wind scaling cleanly with speed
+    windFilter?.frequency.setTargetAtTime(480 + s * 320 + (frame.boosting ? 220 : 0), now, 0.09);
+    windGain?.gain.setTargetAtTime(Math.min(0.24, s * 0.16 + (frame.boosting ? 0.06 : 0)), now, 0.09);
   };
 
   const playBoostPad = () => {
@@ -393,11 +458,19 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
     playTone(523.25, 1046.5, 0.38, 0.085, 'sine', 0.07);
   };
 
-  const playMiniTurbo = () => {
+  const playMiniTurbo = (tier: 1 | 2 = 1) => {
     unlock();
-    playAirBurst(0.36, 480, 1650, 0.18);
-    playTone(329.63, 659.25, 0.22, 0.1, 'triangle', 0);
-    playTone(493.88, 987.77, 0.26, 0.085, 'sine', 0.035);
+    if (tier === 2) {
+      playAirBurst(0.46, 460, 1950, 0.24);
+      playTone(135, 68, 0.2, 0.18, 'sine', 0);
+      playTone(392.0, 783.99, 0.28, 0.115, 'triangle', 0);
+      playTone(587.33, 1174.66, 0.34, 0.095, 'sine', 0.035);
+      playTone(783.99, 1567.98, 0.42, 0.08, 'sine', 0.065);
+    } else {
+      playAirBurst(0.36, 480, 1650, 0.18);
+      playTone(329.63, 659.25, 0.22, 0.1, 'triangle', 0);
+      playTone(493.88, 987.77, 0.26, 0.085, 'sine', 0.035);
+    }
   };
 
   const playWallScrape = () => {
@@ -487,8 +560,7 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
       playTone(987.77, 523.25, 0.2, 0.13, 'sine', 0);
       playTone(1480, 740, 0.16, 0.07, 'triangle', 0.02);
     } else {
-      playAirBurst(0.26, 620, 140, 0.26);
-      playTone(140, 48, 0.28, 0.28, 'triangle', 0);
+      playCrashBurst(0.9);
     }
   };
 
@@ -510,9 +582,8 @@ export function createRaceAudio(initialMuted = false): RaceAudioEngine {
 
   const playSpinOut = () => {
     unlock();
-    // Punchy impact thud + dramatic descending hover-turbine spin wobble
-    playAirBurst(0.45, 780, 120, 0.28);
-    playTone(170, 44, 0.34, 0.28, 'triangle', 0);
+    // Weighty crash sub-drop + dramatic descending hover-turbine spin wobble
+    playCrashBurst(1.0);
     playTone(540, 180, 0.55, 0.14, 'sine', 0.04);
     playTone(720, 220, 0.48, 0.08, 'triangle', 0.12);
   };

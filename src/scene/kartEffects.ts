@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getDriftTier, type DriftTier } from './drivePhysics';
 
 export interface KartEffectsUpdateInput {
   pos: THREE.Vector3;
@@ -10,6 +11,7 @@ export interface KartEffectsUpdateInput {
   driftDir: -1 | 0 | 1;
   driftCharge: number;
   boosting: boolean;
+  boostTier?: DriftTier;
   wallHit: boolean;
   padTriggered: boolean;
   dt: number;
@@ -347,23 +349,45 @@ export function createKartEffects(): KartEffectsRig {
   };
 
   const update = (input: KartEffectsUpdateInput) => {
-    const { pos, fwd, right, up, speed, drifting, driftCharge, boosting, wallHit, padTriggered, dt } = input;
+    const {
+      pos,
+      fwd,
+      right,
+      up,
+      speed,
+      drifting,
+      driftCharge,
+      boosting,
+      boostTier = 0,
+      wallHit,
+      padTriggered,
+      dt,
+    } = input;
     const absSpeed = Math.abs(speed);
 
-    // Trigger expanding shockwave on boost pad or fresh mini-turbo
+    // Trigger expanding shockwave on boost pad or fresh mini/super-turbo
     if (padTriggered || (boosting && !prevBoosting)) {
-      triggerRing(pos, up, padTriggered ? _colGold : _colCyan);
+      const ringColor = padTriggered ? _colGold : boostTier === 2 ? _colWhite : _colCyan;
+      triggerRing(pos, up, ringColor);
     }
     prevBoosting = boosting;
 
-    // Emit rear-wheel drift sparks
+    // Emit rear-wheel drift sparks using unified Tier 0/1/2 thresholds
     if (drifting && absSpeed > 16) {
-      sparkAccum += dt * (driftCharge >= 0.45 ? 110 : 72);
-      const sparkColor =
-        driftCharge >= 0.8 ? _colWhite : driftCharge >= 0.45 ? _colGold : _colCyan;
+      const tier = getDriftTier(driftCharge);
+      sparkAccum += dt * (tier === 2 ? 138 : tier === 1 ? 108 : 72);
+      const sparkScale = tier === 2 ? 1.52 : tier === 1 ? 1.28 : 0.95;
       while (sparkAccum >= 1) {
         sparkAccum -= 1;
         const side = rand() > 0.5 ? 1 : -1;
+        const sparkColor =
+          tier === 2
+            ? rand() > 0.35
+              ? _colWhite
+              : _colCyan
+            : tier === 1
+              ? _colGold
+              : _colCyan;
         _pos
           .copy(pos)
           .addScaledVector(fwd, -1.25)
@@ -377,7 +401,7 @@ export function createKartEffects(): KartEffectsRig {
           .addScaledVector(right, spreadR)
           .addScaledVector(up, spreadU)
           .addScaledVector(fwd, spreadB);
-        spawnSpark(_pos, _dir, sparkColor, 0.18 + rand() * 0.16, driftCharge >= 0.45 ? 1.3 : 0.95);
+        spawnSpark(_pos, _dir, sparkColor, 0.18 + rand() * 0.16, sparkScale);
       }
     } else {
       sparkAccum = 0;

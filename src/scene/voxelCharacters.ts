@@ -418,6 +418,8 @@ export interface KartAnimState {
   steerAngle: number; // radians, + right
   speedRatio: number; // 0..1.4
   drifting: boolean;
+  driftCharge?: number; // 0..1 charge meter for diegetic exhaust glow
+  driftSlip?: number; // smoothed slip angle (rad) for driver lean
   boosting: boolean;
   braking: boolean;
   wallHit: boolean;
@@ -811,8 +813,12 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     parts.body.position.y = partBaseY.body + vib;
 
     const kBody = 1 - Math.exp(-12 * s.dt);
+    const driftSlip = s.driftSlip ?? 0;
+    const driftCharge = s.driftCharge ?? 0;
     const targetBodyZ =
-      panic > 0.05 ? Math.sin(s.time * 24) * 0.32 * panic : -s.steerAngle * 0.35;
+      panic > 0.05
+        ? Math.sin(s.time * 24) * 0.32 * panic
+        : -s.steerAngle * 0.35 + driftSlip * 0.55;
     const targetBodyX =
       panic > 0.05
         ? -0.24 * panic + Math.sin(s.time * 19) * 0.18 * panic
@@ -820,7 +826,9 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
           ? 0.14
           : s.braking
             ? -0.09
-            : 0;
+            : s.drifting
+              ? 0.06
+              : 0;
     parts.body.rotation.z = THREE.MathUtils.lerp(parts.body.rotation.z, targetBodyZ, kBody);
     parts.body.rotation.x = THREE.MathUtils.lerp(parts.body.rotation.x, targetBodyX, kBody);
 
@@ -836,9 +844,25 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     parts.armL.rotation.z = THREE.MathUtils.lerp(parts.armL.rotation.z, targetArmLZ, kArm);
     parts.armR.rotation.z = THREE.MathUtils.lerp(parts.armR.rotation.z, targetArmRZ, kArm);
 
-    // Exhaust & taillight glow feedback
-    glowTipMat.emissiveIntensity = s.boosting ? 3.2 : s.drifting ? 1.8 : 0.25 + absSpeed * 0.6;
-    glowTipMat.emissive.setHex(s.boosting ? 0x38e8ff : s.drifting ? 0xffb703 : 0x38e8ff);
+    // Exhaust & taillight glow feedback (matched to Tier 0 cyan / Tier 1 gold / Tier 2 bright white-cyan)
+    if (s.boosting) {
+      glowTipMat.emissiveIntensity = 3.2;
+      glowTipMat.emissive.setHex(0x38e8ff);
+    } else if (s.drifting) {
+      if (driftCharge >= 0.85) {
+        glowTipMat.emissiveIntensity = 3.0;
+        glowTipMat.emissive.setHex(0xe0f7ff);
+      } else if (driftCharge >= 0.45) {
+        glowTipMat.emissiveIntensity = 2.35;
+        glowTipMat.emissive.setHex(0xfbbf24);
+      } else {
+        glowTipMat.emissiveIntensity = 1.65;
+        glowTipMat.emissive.setHex(0x38e8ff);
+      }
+    } else {
+      glowTipMat.emissiveIntensity = 0.25 + absSpeed * 0.6;
+      glowTipMat.emissive.setHex(0x38e8ff);
+    }
     taillightMat.emissiveIntensity = s.braking ? 3.0 : 0.65;
 
     // Dynamic expression reacting to driving state
@@ -878,35 +902,26 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
       }
     }
 
-    // Spawn drift sparks & turbo exhaust cubes
-    if (s.drifting || s.boosting) {
-      sparkSpawnAccum += s.dt * (s.boosting ? 50 : 32);
+    // Spawn turbo exhaust cubes only (world-space drift sparks are handled cleanly by kartEffects.ts)
+    if (s.boosting) {
+      sparkSpawnAccum += s.dt * 50;
       while (sparkSpawnAccum >= 1) {
         sparkSpawnAccum -= 1;
         const p = sparks[sparkCursor];
         sparkCursor = (sparkCursor + 1) % SPARK_COUNT;
         const side = sparkCursor % 2 === 0 ? -1 : 1;
-        if (s.boosting) {
-          p.x = side * 3.8 + (Math.random() - 0.5) * 1.4;
-          p.y = 3.6 + (Math.random() - 0.5) * 1.2;
-          p.z = -12.6;
-          p.vx = (Math.random() - 0.5) * 6;
-          p.vy = 2 + Math.random() * 4;
-          p.vz = -28 - Math.random() * 14;
-          p.maxLife = 0.32;
-          p.color.setHex(sparkCursor % 3 === 0 ? 0xffffff : 0x38e8ff);
-        } else {
-          p.x = side * 9.0 + (Math.random() - 0.5) * 1.5;
-          p.y = 0.6;
-          p.z = -5.5;
-          p.vx = side * (6 + Math.random() * 6);
-          p.vy = 4 + Math.random() * 7;
-          p.vz = -14 - Math.random() * 10;
-          p.maxLife = 0.35;
-          p.color.setHex(sparkCursor % 2 === 0 ? 0xffbe0b : 0xff6b35);
-        }
+        p.x = side * 3.8 + (Math.random() - 0.5) * 1.4;
+        p.y = 3.6 + (Math.random() - 0.5) * 1.2;
+        p.z = -12.6;
+        p.vx = (Math.random() - 0.5) * 6;
+        p.vy = 2 + Math.random() * 4;
+        p.vz = -28 - Math.random() * 14;
+        p.maxLife = 0.32;
+        p.color.setHex(sparkCursor % 3 === 0 ? 0xffffff : 0x38e8ff);
         p.life = p.maxLife;
       }
+    } else {
+      sparkSpawnAccum = 0;
     }
 
     for (let i = 0; i < SPARK_COUNT; i++) {
