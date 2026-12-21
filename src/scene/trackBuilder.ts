@@ -316,6 +316,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const railIdxArr: number[] = [];
   const railColCyan = new THREE.Color(0xfbbf24);
   const railColCoral = new THREE.Color(0xf97316);
+  const railColApex = new THREE.Color(0xff3b5c);
 
   const addColoredQuadStrip = (
     posOut: number[],
@@ -359,8 +360,21 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const railHalf = 0.14;
   const railYBot = -0.22;
   const railYTop = 0.02;
-  const railColorFn = (f: TrackFrame) =>
-    Math.abs(f.curvature) > 0.014 / WORLD_SCALE ? railColCoral : railColCyan;
+  // 3-tier look-ahead edge sightlines (0 extra draw calls):
+  // gold = cruise, orange = upcoming curve / blind crest (~45-100m ahead), crimson = tight hairpin apex
+  const railColorFn = (f: TrackFrame, i: number) => {
+    const absCurv = Math.abs(f.curvature);
+    if (absCurv > 0.0165 / WORLD_SCALE) return railColApex;
+    if (absCurv > 0.012 / WORLD_SCALE) return railColCoral;
+    for (let look = 10; look <= 30; look += 5) {
+      const fAhead = frames[(i + look) % SEGMENTS];
+      const crestDrop = f.tangent.y - fAhead.tangent.y;
+      if (Math.abs(fAhead.curvature) > 0.0145 / WORLD_SCALE || crestDrop > 0.075) {
+        return railColCoral;
+      }
+    }
+    return railColCyan;
+  };
 
   for (const side of [-1, 1]) {
     const cx = side * (halfW + 0.08);
@@ -887,22 +901,40 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   emissiveMaterials.push(chevMat);
 
   const chevGeoms: THREE.BufferGeometry[] = [];
+  const chevPostGeoms: THREE.BufferGeometry[] = [];
   const chevPos = new THREE.Vector3();
   const chevDummy = new THREE.Object3D();
+  const postMat4 = new THREE.Matrix4();
+  const postPos = new THREE.Vector3();
+  const postQuat = new THREE.Quaternion();
+  const postScale = new THREE.Vector3();
+  const postBaseGeom = new THREE.BoxGeometry(0.42, 1.0, 0.42);
+  geometries.push(postBaseGeom);
+
   let chevSeq = 0;
-  for (let i = 0; i < SEGMENTS; i += 8) {
+  for (let i = 0; i < SEGMENTS; i += 6) {
     const f = frames[i];
-    if (Math.abs(f.curvature) < 0.015 / WORLD_SCALE) continue;
+    if (Math.abs(f.curvature) < 0.0105 / WORLD_SCALE) continue;
     const outsideSign = f.curvature > 0 ? -1 : 1;
+
+    // Raise billboards higher on approaching blind crests / climbs so you read the curve before topping out
+    const fAhead = frames[(i + 12) % SEGMENTS];
+    const crestDrop = Math.max(0, f.tangent.y - fAhead.tangent.y);
+    const climbLead = Math.max(0, f.tangent.y);
+    const signHeight = 3.2 + Math.min(1.8, crestDrop * 9.5 + climbLead * 6.0);
+    const latOffset = outsideSign * (underWTop + 2.2);
+
     chevPos.set(
-      f.position.x + f.binormal.x * outsideSign * (underWTop + 2.2) + f.normal.x * 3.1,
-      f.position.y + f.binormal.y * outsideSign * (underWTop + 2.2) + f.normal.y * 3.1,
-      f.position.z + f.binormal.z * outsideSign * (underWTop + 2.2) + f.normal.z * 3.1
+      f.position.x + f.binormal.x * latOffset + f.normal.x * signHeight,
+      f.position.y + f.binormal.y * latOffset + f.normal.y * signHeight,
+      f.position.z + f.binormal.z * latOffset + f.normal.z * signHeight
     );
     chevDummy.position.copy(chevPos);
     chevDummy.scale.set(outsideSign === -1 ? 1 : -1, 1, 1);
     chevDummy.up.set(f.normal.x, f.normal.y, f.normal.z);
-    const lookTarget = chevPos.clone().sub(new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z).multiplyScalar(10));
+    const lookTarget = chevPos
+      .clone()
+      .sub(new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z).multiplyScalar(10));
     chevDummy.lookAt(lookTarget);
     chevDummy.updateMatrix();
 
@@ -923,6 +955,20 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     phases.fill(chevSeq++);
     g.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
     chevGeoms.push(g);
+
+    // Anchor post connecting billboard cleanly down to the track edge deck
+    const postH = Math.max(0.8, signHeight - 0.8);
+    postPos.set(
+      f.position.x + f.binormal.x * latOffset + f.normal.x * (postH * 0.5 - 0.8),
+      f.position.y + f.binormal.y * latOffset + f.normal.y * (postH * 0.5 - 0.8),
+      f.position.z + f.binormal.z * latOffset + f.normal.z * (postH * 0.5 - 0.8)
+    );
+    postQuat.copy(chevDummy.quaternion);
+    postScale.set(1, postH, 1);
+    postMat4.compose(postPos, postQuat, postScale);
+    const pg = postBaseGeom.clone();
+    pg.applyMatrix4(postMat4);
+    chevPostGeoms.push(pg);
   }
   if (chevGeoms.length > 0) {
     const mergedChev = mergeGeometries(chevGeoms, false);
@@ -933,6 +979,19 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       const chevBatch = new THREE.Mesh(mergedChev, chevMat);
       chevBatch.name = 'TrackChevronsBatch';
       group.add(chevBatch);
+    }
+  }
+  if (chevPostGeoms.length > 0) {
+    const mergedPosts = mergeGeometries(chevPostGeoms, false);
+    chevPostGeoms.forEach((g) => g.dispose());
+    if (mergedPosts) {
+      mergedPosts.computeBoundingSphere();
+      geometries.push(mergedPosts);
+      const postMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+      materials.push(postMat);
+      const postBatch = new THREE.Mesh(mergedPosts, postMat);
+      postBatch.name = 'TrackChevronPostsBatch';
+      group.add(postBatch);
     }
   }
 
