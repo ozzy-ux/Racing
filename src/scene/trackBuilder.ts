@@ -15,11 +15,13 @@ import {
 } from './trackMath';
 import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
 import { ProceduralTextureSet } from './textures';
+import { LightingMood } from './skyAndLighting';
 
 export interface TrackBuildResult {
   group: THREE.Group;
   emissiveMaterials: THREE.MeshLambertMaterial[];
   animatedCrystals: THREE.Object3D[];
+  applyMood: (mood: LightingMood) => void;
   update: (time: number) => void;
   dispose: () => void;
 }
@@ -458,19 +460,14 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   railsMesh.name = 'TrackGuardrailEnergy';
   group.add(railsMesh);
 
-  // --- 4. Instanced Underside Structural Ribs & Trackside Crystal Lanterns (open cliff edges — no barrier posts!) ---
-  const ribGeom = new THREE.BoxGeometry(TRACK_WIDTH - 4.4, 1.4, 1.6);
+  // --- 4. Instanced Trackside Crystal Lanterns (clean floating deck underside, open cliff edges!) ---
   const lanternTopGeom = new THREE.BoxGeometry(1.35, 1.1, 1.35);
-  geometries.push(ribGeom, lanternTopGeom);
+  geometries.push(lanternTopGeom);
 
   const darkStoneMat = new THREE.MeshLambertMaterial({
-    color: 0x6b533b, // antique bronze ribs & lantern posts
+    color: 0x6b533b, // antique bronze lantern posts & jump beacon pylons
   });
   materials.push(darkStoneMat);
-
-  const ribStride = 12;
-  const ribCount = Math.ceil(SEGMENTS / ribStride);
-  const ribsMesh = new THREE.InstancedMesh(ribGeom, darkStoneMat, ribCount);
 
   const lampStride = 26;
   const lampCount = Math.ceil(SEGMENTS / lampStride) * 2;
@@ -491,7 +488,6 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const fwdV = new THREE.Vector3();
   const basisM = new THREE.Matrix4();
 
-  let ri = 0;
   let li = 0;
   for (let i = 0; i < SEGMENTS; i++) {
     const f = frames[i];
@@ -503,18 +499,6 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     fwdV.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
     basisM.makeBasis(rightV, upV, fwdV);
     railQuat.setFromRotationMatrix(basisM);
-
-    if (i % ribStride === 0 && ri < ribCount) {
-      railPos.set(
-        f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.35 - rampY * 0.5),
-        f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.35 - rampY * 0.5),
-        f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.35 - rampY * 0.5)
-      );
-      const ribScaleX = Math.max(0.45, (f.width - 4.4) / (TRACK_WIDTH - 4.4));
-      railScale.set(ribScaleX, 1, 1);
-      railMat4.compose(railPos, railQuat, railScale);
-      ribsMesh.setMatrixAt(ri++, railMat4);
-    }
 
     if (i % lampStride === 0 && li + 1 < lampCount) {
       const tint = new THREE.Color(i % (lampStride * 2) === 0 ? 0xfbbf24 : 0xfde68a);
@@ -540,17 +524,14 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       }
     }
   }
-  ribsMesh.count = ri;
   lampPostsMesh.count = li;
   lampHeadsMesh.count = li;
-  ribsMesh.instanceMatrix.needsUpdate = true;
   lampPostsMesh.instanceMatrix.needsUpdate = true;
   lampHeadsMesh.instanceMatrix.needsUpdate = true;
   if (lampHeadsMesh.instanceColor) lampHeadsMesh.instanceColor.needsUpdate = true;
-  ribsMesh.computeBoundingSphere();
   lampPostsMesh.computeBoundingSphere();
   lampHeadsMesh.computeBoundingSphere();
-  group.add(ribsMesh, lampPostsMesh, lampHeadsMesh);
+  group.add(lampPostsMesh, lampHeadsMesh);
 
   // --- 5. Start / Finish Line Road Decal (curved flush onto the spline to eliminate clipping/Z-fighting) ---
   const startFrame = sampleTrackAt(0.04);
@@ -1042,37 +1023,80 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(pGroup);
   }
 
-  // --- 9. Curved Hairpin Chevron Billboards (with sequential chasing pulse shader!) ---
-  const chevGeom = new THREE.BoxGeometry(5.6, 2.9, 0.65);
-  geometries.push(chevGeom);
-  const chevTimeUniform = { value: 0 };
-  const chevMat = new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    map: textures.chevronSign,
-    emissive: 0xffffff,
-    emissiveMap: textures.chevronSign,
-    emissiveIntensity: 0.45,
-  });
-  chevMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = chevTimeUniform;
-    shader.vertexShader =
-      'attribute float aPhase;\nvarying float vChevPhase;\n' +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vChevPhase = aPhase;`
-      );
-    shader.fragmentShader =
-      'uniform float uTime;\nvarying float vChevPhase;\n' +
-      shader.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        float chase = pow(0.5 + 0.5 * sin(uTime * 7.2 - vChevPhase * 0.9), 3.0);
-        totalEmissiveRadiance *= (0.45 + 1.55 * chase);`
-      );
+  // --- 9. Sculpted Floating 3D Double-Chevron Corner Guides (no chunky flat boards!) ---
+  const createChevronBlade = (scaleXY: number, depth: number) => {
+    const shape = new THREE.Shape();
+    shape.moveTo(0.84 * scaleXY, 0);
+    shape.lineTo(-0.22 * scaleXY, 1.06 * scaleXY);
+    shape.lineTo(-0.78 * scaleXY, 1.06 * scaleXY);
+    shape.lineTo(0.14 * scaleXY, 0);
+    shape.lineTo(-0.78 * scaleXY, -1.06 * scaleXY);
+    shape.lineTo(-0.22 * scaleXY, -1.06 * scaleXY);
+    shape.closePath();
+    const geom = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: true,
+      bevelThickness: 0.055,
+      bevelSize: 0.05,
+      bevelSegments: 1,
+      curveSegments: 1,
+    });
+    geom.translate(0, 0, -depth * 0.5);
+    return geom;
   };
+  const chevLeadBase = createChevronBlade(1.0, 0.24);
+  const chevTrailBase = createChevronBlade(0.82, 0.2);
+  geometries.push(chevLeadBase, chevTrailBase);
+
+  const chevTimeUniform = { value: 0 };
+  const chevGlowUniform = { value: 1.0 };
+  const chevBaseColor = { value: new THREE.Color(0x00d9b8) };
+  const chevPulseColor = { value: new THREE.Color(0xd9ff6b) };
+
+  const chevMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: chevTimeUniform,
+      uGlow: chevGlowUniform,
+      uBaseColor: chevBaseColor,
+      uPulseColor: chevPulseColor,
+    },
+    vertexShader: `
+      attribute float aPhase;
+      attribute float aTip;
+      varying float vPhase;
+      varying float vTip;
+      varying vec3 vObjNormal;
+      varying float vHeight;
+      void main() {
+        vPhase = aPhase;
+        vTip = aTip;
+        vObjNormal = normal;
+        vHeight = uv.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uGlow;
+      uniform vec3 uBaseColor;
+      uniform vec3 uPulseColor;
+      varying float vPhase;
+      varying float vTip;
+      varying vec3 vObjNormal;
+      varying float vHeight;
+      void main() {
+        float wave = pow(0.5 + 0.5 * sin(uTime * 6.4 - vPhase * 1.15), 2.8);
+        float tipGrad = smoothstep(0.0, 1.0, vTip);
+        vec3 col = mix(uBaseColor, uPulseColor, clamp(tipGrad * 0.45 + wave * 0.72, 0.0, 1.0));
+        float rim = 0.78 + 0.34 * abs(dot(normalize(vObjNormal), vec3(0.0, 0.55, 0.83)));
+        float energy = (0.85 + 0.95 * wave + 0.25 * tipGrad) * rim * max(0.7, uGlow * 0.95);
+        gl_FragColor = vec4(col * energy, 1.0);
+      }
+    `,
+    side: THREE.DoubleSide,
+  });
+  chevMat.userData = { glowIntensity: chevGlowUniform };
   materials.push(chevMat);
-  emissiveMaterials.push(chevMat);
 
   const chevGeoms: THREE.BufferGeometry[] = [];
   const chevPostGeoms: THREE.BufferGeometry[] = [];
@@ -1082,8 +1106,50 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const postPos = new THREE.Vector3();
   const postQuat = new THREE.Quaternion();
   const postScale = new THREE.Vector3();
-  const postBaseGeom = new THREE.BoxGeometry(0.42, 1.0, 0.42);
-  geometries.push(postBaseGeom);
+  const chevDirVec = new THREE.Vector3();
+  const postBaseGeom = new THREE.BoxGeometry(0.32, 1.0, 0.38);
+  const footBaseGeom = new THREE.BoxGeometry(0.86, 0.38, 0.86);
+  const crossBarGeom = new THREE.BoxGeometry(1.72, 0.2, 0.22);
+  geometries.push(postBaseGeom, footBaseGeom, crossBarGeom);
+
+  const stampChevronBlade = (
+    src: THREE.BufferGeometry,
+    matrix: THREE.Matrix4,
+    phase: number,
+    mirrorX: boolean
+  ) => {
+    const g = src.clone();
+    g.applyMatrix4(matrix);
+    if (mirrorX) {
+      const posAttr = g.getAttribute('position') as THREE.BufferAttribute;
+      const nrmAttr = g.getAttribute('normal') as THREE.BufferAttribute;
+      const uvAttr = g.getAttribute('uv') as THREE.BufferAttribute;
+      for (let k = 0; k + 2 < posAttr.count; k += 3) {
+        for (const attr of [posAttr, nrmAttr]) {
+          const x1 = attr.getX(k + 1), y1 = attr.getY(k + 1), z1 = attr.getZ(k + 1);
+          attr.setXYZ(k + 1, attr.getX(k + 2), attr.getY(k + 2), attr.getZ(k + 2));
+          attr.setXYZ(k + 2, x1, y1, z1);
+        }
+        const u1 = uvAttr.getX(k + 1), v1 = uvAttr.getY(k + 1);
+        uvAttr.setXY(k + 1, uvAttr.getX(k + 2), uvAttr.getY(k + 2));
+        uvAttr.setXY(k + 2, u1, v1);
+      }
+      posAttr.needsUpdate = true;
+      nrmAttr.needsUpdate = true;
+      uvAttr.needsUpdate = true;
+    }
+    const vCount = src.getAttribute('position').count;
+    const phases = new Float32Array(vCount);
+    phases.fill(phase);
+    g.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    const tips = new Float32Array(vCount);
+    const localPos = src.getAttribute('position') as THREE.BufferAttribute;
+    for (let k = 0; k < vCount; k++) {
+      tips[k] = Math.max(0, Math.min(1, (localPos.getX(k) + 0.78) / 1.62));
+    }
+    g.setAttribute('aTip', new THREE.BufferAttribute(tips, 1));
+    chevGeoms.push(g);
+  };
 
   let chevSeq = 0;
   for (let i = 0; i < SEGMENTS; i += 6) {
@@ -1091,13 +1157,13 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     if (Math.abs(f.curvature) < 0.0105 / WORLD_SCALE) continue;
     const outsideSign = f.curvature > 0 ? -1 : 1;
 
-    // Raise billboards higher on approaching blind crests / climbs so you read the curve before topping out
+    // Raise markers higher on approaching blind crests / climbs so you read the curve before topping out
     const fAhead = frames[(i + 12) % SEGMENTS];
     const crestDrop = Math.max(0, f.tangent.y - fAhead.tangent.y);
     const climbLead = Math.max(0, f.tangent.y);
-    const signHeight = 3.2 + Math.min(1.8, crestDrop * 9.5 + climbLead * 6.0);
+    const signHeight = 2.95 + Math.min(1.65, crestDrop * 9.0 + climbLead * 5.5);
     if (isInTrackGap(f.t)) continue;
-    const latOffset = outsideSign * (f.width * 0.5 + 2.2);
+    const latOffset = outsideSign * (f.width * 0.5 + 1.95);
 
     chevPos.set(
       f.position.x + f.binormal.x * latOffset + f.normal.x * signHeight,
@@ -1105,38 +1171,33 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       f.position.z + f.binormal.z * latOffset + f.normal.z * signHeight
     );
     chevDummy.position.copy(chevPos);
-    chevDummy.scale.set(outsideSign === -1 ? 1 : -1, 1, 1);
+    const mirrorX = outsideSign !== -1;
+    chevDummy.scale.set(mirrorX ? -1 : 1, 1, 1);
     chevDummy.up.set(f.normal.x, f.normal.y, f.normal.z);
-    const lookTarget = chevPos
-      .clone()
-      .sub(new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z).multiplyScalar(10));
+    chevDirVec.set(f.tangent.x, f.tangent.y, f.tangent.z);
+    const lookTarget = chevPos.clone().addScaledVector(chevDirVec, -10);
     chevDummy.lookAt(lookTarget);
     chevDummy.updateMatrix();
 
-    const g = chevGeom.clone();
-    g.applyMatrix4(chevDummy.matrix);
-    // Keep winding outward if mirrored on left/right corners
-    if (outsideSign !== -1 && g.index) {
-      const idx = g.index.array as Uint16Array | Uint32Array;
-      for (let k = 0; k < idx.length; k += 3) {
-        const tmp = idx[k + 1];
-        idx[k + 1] = idx[k + 2];
-        idx[k + 2] = tmp;
-      }
-      g.computeVertexNormals();
-    }
-    const vCount = g.getAttribute('position').count;
-    const phases = new Float32Array(vCount);
-    phases.fill(chevSeq++);
-    g.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
-    chevGeoms.push(g);
+    // Trailing smaller blade & leading bold blade offset along local +X (into the curve!)
+    const trailMat = new THREE.Matrix4().multiplyMatrices(
+      chevDummy.matrix,
+      new THREE.Matrix4().makeTranslation(-0.76, 0, 0)
+    );
+    const leadMat = new THREE.Matrix4().multiplyMatrices(
+      chevDummy.matrix,
+      new THREE.Matrix4().makeTranslation(0.62, 0, 0.08)
+    );
+    stampChevronBlade(chevTrailBase, trailMat, chevSeq, mirrorX);
+    stampChevronBlade(chevLeadBase, leadMat, chevSeq + 0.36, mirrorX);
+    chevSeq++;
 
-    // Anchor post connecting billboard cleanly down to the track edge deck
-    const postH = Math.max(0.8, signHeight - 0.8);
+    // Sleek dark obsidian pylon + flared deck foot + rear horizontal bridge bar
+    const postH = Math.max(0.9, signHeight - 0.55);
     postPos.set(
-      f.position.x + f.binormal.x * latOffset + f.normal.x * (postH * 0.5 - 0.8),
-      f.position.y + f.binormal.y * latOffset + f.normal.y * (postH * 0.5 - 0.8),
-      f.position.z + f.binormal.z * latOffset + f.normal.z * (postH * 0.5 - 0.8)
+      f.position.x + f.binormal.x * latOffset + f.normal.x * (postH * 0.5 - 0.72),
+      f.position.y + f.binormal.y * latOffset + f.normal.y * (postH * 0.5 - 0.72),
+      f.position.z + f.binormal.z * latOffset + f.normal.z * (postH * 0.5 - 0.72)
     );
     postQuat.copy(chevDummy.quaternion);
     postScale.set(1, postH, 1);
@@ -1144,6 +1205,27 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const pg = postBaseGeom.clone();
     pg.applyMatrix4(postMat4);
     chevPostGeoms.push(pg);
+
+    // Flared anchor foot seated flush on the curb outer edge
+    postPos.set(
+      f.position.x + f.binormal.x * latOffset + f.normal.x * -0.45,
+      f.position.y + f.binormal.y * latOffset + f.normal.y * -0.45,
+      f.position.z + f.binormal.z * latOffset + f.normal.z * -0.45
+    );
+    postScale.set(1, 1, 1);
+    postMat4.compose(postPos, postQuat, postScale);
+    const fg = footBaseGeom.clone();
+    fg.applyMatrix4(postMat4);
+    chevPostGeoms.push(fg);
+
+    // Rear spine bar tying the two hovering chevron blades together cleanly (positive scale avoids flipped normals)
+    const barLocalOffset = new THREE.Vector3(mirrorX ? 0.12 : -0.12, 0, -0.22).applyQuaternion(postQuat);
+    postPos.copy(chevPos).add(barLocalOffset);
+    postScale.set(1, 1, 1);
+    postMat4.compose(postPos, postQuat, postScale);
+    const bg = crossBarGeom.clone();
+    bg.applyMatrix4(postMat4);
+    chevPostGeoms.push(bg);
   }
   if (chevGeoms.length > 0) {
     const mergedChev = mergeGeometries(chevGeoms, false);
@@ -1162,7 +1244,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     if (mergedPosts) {
       mergedPosts.computeBoundingSphere();
       geometries.push(mergedPosts);
-      const postMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+      const postMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
       materials.push(postMat);
       const postBatch = new THREE.Mesh(mergedPosts, postMat);
       postBatch.name = 'TrackChevronPostsBatch';
@@ -1263,6 +1345,107 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   mergeTrackBatch('TrackPropsGlowBatch', voxGlowMat, false, false);
   mergeTrackBatch('TrackTethersBatch', tetherMat, false, false);
 
+  // --- 11. Rainforest Decor Overlay (low roadside mossy ferns; clean underside with no hanging bars) ---
+  const rainforestGroup = new THREE.Group();
+  rainforestGroup.name = 'RainforestTrackDecor';
+  const fernGeom = new THREE.BoxGeometry(1.85, 0.9, 1.85);
+  geometries.push(fernGeom);
+
+  const fernMat = new THREE.MeshLambertMaterial({ color: 0x3b8f50 });
+  materials.push(fernMat);
+
+  const rfStride = 10;
+  const maxFernCount = Math.ceil(SEGMENTS / rfStride) * 2;
+  const fernsMesh = new THREE.InstancedMesh(fernGeom, fernMat, maxFernCount);
+  const rfMat4 = new THREE.Matrix4();
+  const rfPos = new THREE.Vector3();
+  const rfScale = new THREE.Vector3();
+  const rfQuat = new THREE.Quaternion();
+  const rfUp = new THREE.Vector3(0, 1, 0);
+  const rfLeafTint = new THREE.Color();
+  const rfPalette = [0x2c7840, 0x3b8f50, 0x226334, 0x4ca35d];
+  let fi = 0;
+
+  for (let i = 0; i < SEGMENTS; i += rfStride) {
+    const f = frames[i];
+    if (isInTrackGap(f.t)) continue;
+    const rampY = getTrackRampOffsetAt(f.t);
+    const localHalfW = f.width * 0.5;
+    for (const side of [-1, 1]) {
+      const hHash = Math.abs(Math.sin(i * 12.9898 + side * 78.233) * 43758.5453) % 1;
+      // Low mossy fern tufts tucked tightly outside deck edge (never block road sightlines)
+      const fx = localHalfW + 1.05;
+      rfPos.set(
+        f.position.x + f.binormal.x * (side * fx) + f.normal.x * (rampY - 0.15),
+        f.position.y + f.binormal.y * (side * fx) + f.normal.y * (rampY - 0.15),
+        f.position.z + f.binormal.z * (side * fx) + f.normal.z * (rampY - 0.15)
+      );
+      rfQuat.setFromAxisAngle(rfUp, hHash * Math.PI);
+      rfScale.set(0.8 + hHash * 0.9, 0.65 + hHash * 0.8, 0.8 + hHash * 0.9);
+      rfMat4.compose(rfPos, rfQuat, rfScale);
+      fernsMesh.setMatrixAt(fi, rfMat4);
+      rfLeafTint.setHex(rfPalette[(i * 3 + (side > 0 ? 2 : 0)) % rfPalette.length]);
+      fernsMesh.setColorAt(fi, rfLeafTint);
+      fi++;
+    }
+  }
+  fernsMesh.count = fi;
+  fernsMesh.instanceMatrix.needsUpdate = true;
+  if (fernsMesh.instanceColor) fernsMesh.instanceColor.needsUpdate = true;
+  fernsMesh.computeBoundingSphere();
+  rainforestGroup.add(fernsMesh);
+  rainforestGroup.visible = false;
+  group.add(rainforestGroup);
+
+  const applyMood = (mood: LightingMood) => {
+    const isRain = mood === 'rainforest';
+    rainforestGroup.visible = isRain;
+    if (isRain) {
+      roadMat.map = textures.rainforestRoadAlbedo;
+      roadMat.bumpMap = textures.rainforestRoadBump;
+      roadMat.bumpScale = 0.28;
+      roadMat.emissive.setHex(0x3a6e64);
+      roadMat.emissiveMap = textures.rainforestRoadAlbedo;
+      roadMat.emissiveIntensity = 0.34;
+
+      deckMat.map = textures.rainforestDeckSideAlbedo;
+      deckMat.emissive.setHex(0x1f4034);
+      deckMat.emissiveMap = textures.rainforestDeckSideAlbedo;
+      deckMat.emissiveIntensity = 0.26;
+    } else {
+      roadMat.map = textures.roadAlbedo;
+      roadMat.bumpMap = textures.roadBump;
+      roadMat.bumpScale = 0.18;
+      roadMat.emissive.setHex(0xd9c3a3);
+      roadMat.emissiveMap = textures.roadAlbedo;
+      roadMat.emissiveIntensity = 0.24;
+
+      deckMat.map = textures.deckSideAlbedo;
+      deckMat.emissive.setHex(0x9b8060);
+      deckMat.emissiveMap = textures.deckSideAlbedo;
+      deckMat.emissiveIntensity = 0.25;
+    }
+    if (mood === 'rainforest') {
+      chevBaseColor.value.setHex(0x00d9b8);
+      chevPulseColor.value.setHex(0xd9ff6b);
+      chevGlowUniform.value = 1.08;
+    } else if (mood === 'daybreak') {
+      chevBaseColor.value.setHex(0xff6b35);
+      chevPulseColor.value.setHex(0xfff4c2);
+      chevGlowUniform.value = 0.85;
+    } else if (mood === 'starlight') {
+      chevBaseColor.value.setHex(0x38bdf8);
+      chevPulseColor.value.setHex(0xe0f2fe);
+      chevGlowUniform.value = 1.25;
+    } else {
+      chevBaseColor.value.setHex(0xf59e0b);
+      chevPulseColor.value.setHex(0xfff1a8);
+      chevGlowUniform.value = 1.0;
+    }
+    roadMat.needsUpdate = true;
+    deckMat.needsUpdate = true;
+  };
+
   const update = (time: number) => {
     railTimeUniform.value = time;
     chevTimeUniform.value = time;
@@ -1277,6 +1460,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group,
     emissiveMaterials,
     animatedCrystals,
+    applyMood,
     update,
     dispose: () => {
       geometries.forEach((g) => g.dispose());

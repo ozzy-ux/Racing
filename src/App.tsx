@@ -24,12 +24,12 @@ function readInitialCamera(): CameraMode {
 }
 
 function readInitialMood(): LightingMood {
-  if (typeof window === 'undefined') return 'twilight';
+  if (typeof window === 'undefined') return 'rainforest';
   const param = new URLSearchParams(window.location.search).get('mood');
-  if (param === 'twilight' || param === 'daybreak' || param === 'starlight') {
+  if (param === 'twilight' || param === 'daybreak' || param === 'starlight' || param === 'rainforest') {
     return param;
   }
-  return 'twilight';
+  return 'rainforest';
 }
 
 function readInitialDriver(): string {

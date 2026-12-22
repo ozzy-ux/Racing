@@ -29,7 +29,7 @@ const CAMERA_ITEMS: Array<{ id: CameraMode; label: string }> = [
   { id: 'waterfall', label: 'Waterfall' },
 ];
 
-const MOOD_ITEMS: LightingMood[] = ['twilight', 'daybreak', 'starlight'];
+const MOOD_ITEMS: LightingMood[] = ['rainforest', 'twilight', 'daybreak', 'starlight'];
 
 export const ControlDock = memo(function ControlDock({
   cameraMode,

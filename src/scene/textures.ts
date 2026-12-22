@@ -5,6 +5,9 @@ export interface ProceduralTextureSet {
   roadAlbedo: THREE.CanvasTexture;
   roadBump: THREE.CanvasTexture;
   deckSideAlbedo: THREE.CanvasTexture;
+  rainforestRoadAlbedo: THREE.CanvasTexture;
+  rainforestRoadBump: THREE.CanvasTexture;
+  rainforestDeckSideAlbedo: THREE.CanvasTexture;
   finishBanner: THREE.CanvasTexture;
   chevronSign: THREE.CanvasTexture;
   startGridDecal: THREE.CanvasTexture;
@@ -259,10 +262,179 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   startGridDecal.wrapS = THREE.ClampToEdgeWrapping;
   startGridDecal.wrapT = THREE.ClampToEdgeWrapping;
 
+  // 6. Rainforest Wet Mossy Basalt Road Deck (256x256 albedo + bump)
+  const rfRng = createSeededRandom(8841);
+  const rfAlbedoCanvas = document.createElement('canvas');
+  rfAlbedoCanvas.width = rw;
+  rfAlbedoCanvas.height = rh;
+  const rfaCtx = rfAlbedoCanvas.getContext('2d')!;
+  const rfaImg = rfaCtx.createImageData(rw, rh);
+  const rfaData = rfaImg.data;
+
+  const rfBumpCanvas = document.createElement('canvas');
+  rfBumpCanvas.width = rw;
+  rfBumpCanvas.height = rh;
+  const rfbCtx = rfBumpCanvas.getContext('2d')!;
+  const rfbImg = rfbCtx.createImageData(rw, rh);
+  const rfbData = rfbImg.data;
+
+  for (let y = 0; y < rh; y++) {
+    const ly = y / 4; // logical 0..64
+    const offsetRow = (Math.floor(y / 32) % 2) * 16;
+    for (let x = 0; x < rw; x++) {
+      const lx = x / 4;
+      const idx = (y * rw + x) * 4;
+      const tx = Math.floor(lx / 2);
+      const ty = Math.floor(ly / 2);
+      const microNoise = (rfRng() - 0.5) * 10;
+      const blockTint = ((tx * 17 + ty * 31) % 7) - 3;
+
+      const isCenter = lx >= 31.1 && lx <= 32.9;
+      const isDash = (ly % 16) < 9;
+      const localY = ly % 32;
+      const distLeft = Math.abs(lx - 16);
+      const distRight = Math.abs(lx - 47.5);
+      const chevY = localY >= 12 && localY <= 18;
+      const isChev =
+        chevY &&
+        ((Math.abs(localY - 12 - distLeft) < 0.78 && distLeft <= 5.2) ||
+          (Math.abs(localY - 12 - distRight) < 0.78 && distRight <= 5.2));
+      const isInnerEdge = (lx >= 4 && lx < 5.1) || (lx >= 58.9 && lx < 60);
+      const isCurb = lx < 4 || lx >= 60;
+      const curbStripe = Math.floor(ly / 8) % 2 === 0;
+
+      // Dark wet basalt flagstones for intense kart/power-up contrast
+      const mSeam = y % 32 === 0 || (x + offsetRow) % 32 === 0;
+      const vein = Math.sin(lx * 0.24 + ly * 0.18 + Math.sin(ly * 0.19) * 1.8) * 0.5 + 0.5;
+      // Seamless wet puddle patches & creeping moss near curbs / joints
+      const puddleField =
+        Math.sin((lx / 64) * Math.PI * 4 + 0.6) * Math.cos((ly / 64) * Math.PI * 2 + 1.1) +
+        0.5 * Math.sin((lx / 64) * Math.PI * 2 - (ly / 64) * Math.PI * 4);
+      const isPuddle = !isCurb && lx > 7 && lx < 57 && puddleField > 0.62;
+      const edgeDist = Math.min(lx - 4, 60 - lx);
+      const mossNoise =
+        Math.sin((lx / 64) * Math.PI * 6 + (ly / 64) * Math.PI * 4) * 0.5 +
+        Math.cos((ly / 64) * Math.PI * 8) * 0.5;
+      const isEdgeMoss = !isCurb && edgeDist >= 0 && edgeDist < 4.4 + mossNoise * 2.1;
+      const isSeamMoss = !isCurb && mSeam && mossNoise > 0.15;
+
+      let r = 46 - vein * 8 + blockTint * 2.4 + microNoise * 0.5;
+      let g = 60 - vein * 9 + blockTint * 2.6 + microNoise * 0.55;
+      let b = 62 - vein * 7 + blockTint * 2.2 + microNoise * 0.55;
+      let bump = mSeam ? 76 : 164 + blockTint * 6;
+
+      if (mSeam) {
+        r -= 16;
+        g -= 18;
+        b -= 18;
+      }
+
+      if (isPuddle) {
+        // Cool damp sky-reflecting teal sheen inside rain puddles
+        const depth = Math.min(1, (puddleField - 0.62) / 0.55);
+        r = r * (1 - depth * 0.45) + 52 * (depth * 0.45);
+        g = g * (1 - depth * 0.55) + 132 * (depth * 0.55);
+        b = b * (1 - depth * 0.58) + 138 * (depth * 0.58);
+        bump = 244;
+      }
+
+      if (isEdgeMoss || isSeamMoss) {
+        const shade = 0.85 + 0.15 * (mossNoise + 0.5);
+        r = (48 + microNoise * 0.5) * shade;
+        g = (118 + blockTint * 4 + microNoise * 0.7) * shade;
+        b = (56 + microNoise * 0.45) * shade;
+        bump = 198;
+      }
+
+      // High-contrast sunlit gold/aqua lane markings pop sharply against wet dark basalt!
+      if (isCenter && isDash) {
+        r = 250;
+        g = 204;
+        b = 76;
+        bump = 202;
+      }
+      if (isChev) {
+        r = 88;
+        g = 245;
+        b = 206;
+        bump = 206;
+      }
+      if (isInnerEdge) {
+        r = 72;
+        g = 224;
+        b = 178;
+        bump = 204;
+      }
+      if (isCurb) {
+        if (curbStripe) {
+          r = 58;
+          g = 152;
+          b = 98;
+        } else {
+          r = 214;
+          g = 228;
+          b = 210;
+        }
+        bump = 222;
+      }
+
+      rfaData[idx] = clampByte(r);
+      rfaData[idx + 1] = clampByte(g);
+      rfaData[idx + 2] = clampByte(b);
+      rfaData[idx + 3] = 255;
+
+      const bv = clampByte(bump);
+      rfbData[idx] = bv;
+      rfbData[idx + 1] = bv;
+      rfbData[idx + 2] = bv;
+      rfbData[idx + 3] = 255;
+    }
+  }
+  rfaCtx.putImageData(rfaImg, 0, 0);
+  rfbCtx.putImageData(rfbImg, 0, 0);
+  const rainforestRoadAlbedo = configurePixelTexture(new THREE.CanvasTexture(rfAlbedoCanvas), true, maxAniso, 1, 1);
+  const rainforestRoadBump = configurePixelTexture(new THREE.CanvasTexture(rfBumpCanvas), false, maxAniso, 1, 1);
+
+  // 7. Rainforest Deck Side (dark mossy ancient stone blocks, 128x64)
+  const rfsRng = createSeededRandom(5519);
+  const rfsCanvas = document.createElement('canvas');
+  rfsCanvas.width = 128;
+  rfsCanvas.height = 64;
+  const rfsCtx = rfsCanvas.getContext('2d')!;
+  const rfsImg = rfsCtx.createImageData(128, 64);
+  const rfsData = rfsImg.data;
+  for (let y = 0; y < 64; y++) {
+    const ly = y / 4;
+    for (let x = 0; x < 128; x++) {
+      const lx = x / 4;
+      const mortar = y % 16 === 0 || (Math.floor(lx) + (Math.floor(ly / 4) % 2) * 4) % 8 === 0;
+      const n = (rfsRng() - 0.5) * 14;
+      const base = ly < 4 ? 76 : ly > 12 ? 42 : 58;
+      const mossyTop = ly < 5.2 + Math.sin(lx * 0.7) * 1.4;
+      const idx = (y * 128 + x) * 4;
+      if (mossyTop) {
+        rfsData[idx] = clampByte(46 + n * 0.5);
+        rfsData[idx + 1] = clampByte(112 + n * 0.9);
+        rfsData[idx + 2] = clampByte(58 + n * 0.4);
+      } else {
+        const c = mortar ? base - 16 : base + n;
+        rfsData[idx] = clampByte(c * 0.86);
+        rfsData[idx + 1] = clampByte(c * 1.04);
+        rfsData[idx + 2] = clampByte(c * 0.98);
+      }
+      rfsData[idx + 3] = 255;
+    }
+  }
+  rfsCtx.putImageData(rfsImg, 0, 0);
+  const rainforestDeckSideAlbedo = configurePixelTexture(new THREE.CanvasTexture(rfsCanvas), true, maxAniso, 1, 1);
+
   return {
     roadAlbedo,
     roadBump,
     deckSideAlbedo,
+    rainforestRoadAlbedo,
+    rainforestRoadBump,
+    rainforestDeckSideAlbedo,
     finishBanner,
     chevronSign,
     startGridDecal,
@@ -270,6 +442,9 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
       roadAlbedo.dispose();
       roadBump.dispose();
       deckSideAlbedo.dispose();
+      rainforestRoadAlbedo.dispose();
+      rainforestRoadBump.dispose();
+      rainforestDeckSideAlbedo.dispose();
       finishBanner.dispose();
       chevronSign.dispose();
       startGridDecal.dispose();

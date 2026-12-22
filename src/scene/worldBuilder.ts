@@ -1447,18 +1447,29 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   const applyMood = (mood: LightingMood) => {
     const cfg = LIGHTING_MOODS[mood];
+    const isRain = mood === 'rainforest';
     cloudMat.color.setHex(cfg.cloudTint);
-    seaMat.color.setHex(cfg.cloudTint).multiplyScalar(mood === 'daybreak' ? 0.94 : 0.86);
+    seaMat.color.setHex(cfg.cloudTint).multiplyScalar(mood === 'daybreak' ? 0.94 : isRain ? 0.72 : 0.86);
     crystalGlowUniform.value = cfg.crystalEmissive;
     waterfallShaderMat.uniforms.uGlow.value = cfg.waterfallGlow;
-    glowVeilMat.uniforms.uOpacity.value = mood === 'daybreak' ? 0.14 : mood === 'starlight' ? 0.36 : 0.24;
-    waterGlowUniform.value = cfg.waterfallGlow * 0.68;
-    beamMat.uniforms.uColor.value.setHex(mood === 'daybreak' ? 0xfff0d0 : mood === 'starlight' ? 0x4cc9ff : 0xffccb0);
-    beamMat.uniforms.uOpacity.value = mood === 'daybreak' ? 0.065 : mood === 'starlight' ? 0.075 : 0.095;
+    glowVeilMat.uniforms.uOpacity.value =
+      mood === 'daybreak' ? 0.14 : mood === 'starlight' ? 0.36 : isRain ? 0.3 : 0.24;
+    waterGlowUniform.value = cfg.waterfallGlow * (isRain ? 0.78 : 0.68);
+    beamMat.uniforms.uColor.value.setHex(
+      mood === 'daybreak'
+        ? 0xfff0d0
+        : mood === 'starlight'
+          ? 0x4cc9ff
+          : isRain
+            ? 0x7ef2c2
+            : 0xffccb0
+    );
+    beamMat.uniforms.uOpacity.value =
+      mood === 'daybreak' ? 0.065 : mood === 'starlight' ? 0.075 : isRain ? 0.11 : 0.095;
     lanternMat.visible = true;
-    lanternMat.color.setHex(mood === 'daybreak' ? 0xffe0a8 : 0xffca68);
-    birdMat.color.setHex(mood === 'starlight' ? 0xc2e6ff : 0xffffff);
-    const ptMul = mood === 'daybreak' ? 0.45 : mood === 'starlight' ? 1.35 : 1.0;
+    lanternMat.color.setHex(mood === 'daybreak' ? 0xffe0a8 : isRain ? 0xb4ff9f : 0xffca68);
+    birdMat.color.setHex(mood === 'starlight' ? 0xc2e6ff : isRain ? 0xd8fff0 : 0xffffff);
+    const ptMul = mood === 'daybreak' ? 0.45 : mood === 'starlight' ? 1.35 : isRain ? 1.2 : 1.0;
     for (let i = 0; i < pointLights.length; i++) {
       pointLights[i].intensity = ptDefs[i].intensity * ptMul;
     }

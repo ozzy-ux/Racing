@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { WORLD_SCALE } from './trackMath';
 
-export type LightingMood = 'twilight' | 'daybreak' | 'starlight';
+export type LightingMood = 'twilight' | 'daybreak' | 'starlight' | 'rainforest';
 
 interface MoodConfig {
   label: string;
@@ -100,6 +100,30 @@ export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
     cloudTint: 0x6280ab,
     crystalEmissive: 1.15,
     waterfallGlow: 1.28,
+  },
+  rainforest: {
+    label: 'Rainforest',
+    zenithColor: 0x0c2b27,
+    midSkyColor: 0x1d4f46,
+    horizonColor: 0x6ea891,
+    nadirColor: 0x14332b,
+    sunColor: 0xdffce0,
+    sunDir: [-0.36, 0.42, -0.83],
+    sunSize: 0.06,
+    starIntensity: 0.0,
+    fogColor: 0x38695a,
+    fogDensity: 0.00128 / WORLD_SCALE,
+    keyColor: 0xdff7d6,
+    keyIntensity: 2.35,
+    hemiSky: 0x91dbbe,
+    hemiGround: 0x264d36,
+    hemiIntensity: 2.4,
+    rimColor: 0x5ef2c8,
+    rimIntensity: 1.55,
+    exposure: 1.18,
+    cloudTint: 0x8fb5a6,
+    crystalEmissive: 1.08,
+    waterfallGlow: 1.32,
   },
 };
 
