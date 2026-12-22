@@ -45,8 +45,12 @@ test('track has dramatic elevation range, twists, and smooth bounded banking', (
     `Expected rich twists & turns (>= 900 deg total), got ${meta.cumulativeTurnDegrees.toFixed(1)} deg`
   );
   assert.ok(
-    meta.maxBankDegrees <= 24,
-    `Expected comfortable max bank <= 24 deg, got ${meta.maxBankDegrees.toFixed(1)} deg`
+    meta.maxBankDegrees >= 32 && meta.maxBankDegrees <= 42,
+    `Expected steep arcade max bank between 32 and 42 deg, got ${meta.maxBankDegrees.toFixed(1)} deg`
+  );
+  assert.ok(
+    meta.minTrackWidthMeters <= 15.5 && meta.maxTrackWidthMeters >= 24.5,
+    `Expected hybrid variable track width (~15m to ~25m), got ${meta.minTrackWidthMeters.toFixed(1)}m..${meta.maxTrackWidthMeters.toFixed(1)}m`
   );
 });
 

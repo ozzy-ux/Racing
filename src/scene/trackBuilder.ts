@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   BOOST_PADS,
+  getTrackRampOffsetAt,
+  isInTrackGap,
   sampleTrackArray,
   sampleTrackAt,
   TRACK_DECK_THICKNESS,
+  TRACK_GAP_JUMP,
   TRACK_WIDTH,
   TrackFrame,
   WORLD_SCALE,
@@ -136,11 +139,18 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const SEGMENTS = 1080;
   const CROSS_SEGS = 8;
   const frames = sampleTrackArray(SEGMENTS);
-  const halfW = TRACK_WIDTH * 0.5;
   const uvTileLength = 26; // meters per texture tile
   const totalV = meta.totalLengthMeters / uvTileLength;
 
-  // --- 1. Top Road Surface Ribbon (subdivided across width to eliminate diagonal turn creases & UV shear) ---
+  // Helper: whether the quad span between frame i and i+1 is cut open for the skybridge jump gap
+  const isGapSeg = (i: number): boolean => {
+    const t0 = i / SEGMENTS;
+    const t1 = (i + 1) / SEGMENTS;
+    const tMid = (t0 + t1) * 0.5;
+    return isInTrackGap(tMid);
+  };
+
+  // --- 1. Top Road Surface Ribbon (variable width + skybridge jump ramp + gap cutout) ---
   const roadPos: number[] = [];
   const roadNorm: number[] = [];
   const roadUV: number[] = [];
@@ -150,20 +160,21 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   for (let i = 0; i <= SEGMENTS; i++) {
     const f = frames[i % SEGMENTS];
     const v = (i / SEGMENTS) * totalV;
+    const rampY = getTrackRampOffsetAt(f.t);
 
     for (let c = 0; c <= CROSS_SEGS; c++) {
       const u = c / CROSS_SEGS;
-      const offset = (u - 0.5) * TRACK_WIDTH;
+      const offset = (u - 0.5) * f.width;
       roadPos.push(
-        f.position.x + f.binormal.x * offset,
-        f.position.y + f.binormal.y * offset,
-        f.position.z + f.binormal.z * offset
+        f.position.x + f.binormal.x * offset + f.normal.x * rampY,
+        f.position.y + f.binormal.y * offset + f.normal.y * rampY,
+        f.position.z + f.binormal.z * offset + f.normal.z * rampY
       );
       roadNorm.push(f.normal.x, f.normal.y, f.normal.z);
       roadUV.push(u, v);
     }
 
-    if (i < SEGMENTS) {
+    if (i < SEGMENTS && !isGapSeg(i)) {
       const rowA = i * cols;
       const rowB = (i + 1) * cols;
       for (let c = 0; c < CROSS_SEGS; c++) {
@@ -183,6 +194,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   roadGeom.setAttribute('normal', new THREE.Float32BufferAttribute(roadNorm, 3));
   roadGeom.setAttribute('uv', new THREE.Float32BufferAttribute(roadUV, 2));
   roadGeom.setIndex(roadIdx);
+  roadGeom.computeVertexNormals();
   geometries.push(roadGeom);
 
   const roadMat = new THREE.MeshLambertMaterial({
@@ -200,9 +212,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   roadMesh.name = 'TrackRoadSurface';
   group.add(roadMesh);
 
-  // --- 2. Thick Trapezoidal Voxel Deck Underside & Retaining Sides (flush with flat road edge!) ---
-  const underWTop = halfW;
-  const underWBot = halfW - 3.6;
+  // --- 2. Thick Trapezoidal Voxel Deck Underside & Retaining Sides (variable width + gap cutout) ---
   const dropY = TRACK_DECK_THICKNESS;
   const sidePos: number[] = [];
   const sideUV: number[] = [];
@@ -225,7 +235,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       sidePos.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
       const v = (i / SEGMENTS) * (meta.totalLengthMeters / 16);
       sideUV.push(0, v, uScale, v);
-      if (i < SEGMENTS) {
+      if (i < SEGMENTS && !isGapSeg(i)) {
         const i0 = startVert + i * 2;
         const i1 = i0 + 1;
         const i2 = i0 + 2;
@@ -239,19 +249,61 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     }
   };
 
-  const makePt = (f: TrackFrame, right: number, up: number) =>
-    new THREE.Vector3(
-      f.position.x + f.binormal.x * right + f.normal.x * up,
-      f.position.y + f.binormal.y * right + f.normal.y * up,
-      f.position.z + f.binormal.z * right + f.normal.z * up
+  const makePt = (f: TrackFrame, right: number, up: number) => {
+    const rampY = getTrackRampOffsetAt(f.t);
+    const totalUp = up + rampY;
+    return new THREE.Vector3(
+      f.position.x + f.binormal.x * right + f.normal.x * totalUp,
+      f.position.y + f.binormal.y * right + f.normal.y * totalUp,
+      f.position.z + f.binormal.z * right + f.normal.z * totalUp
     );
+  };
+
+  const botHalf = (f: TrackFrame) => Math.max(3.2, f.width * 0.5 - 3.2);
 
   // Outer left cliff wall (flush with road kerb edge at y = 0, outward normal points -binormal)
-  addQuadStrip((f) => [makePt(f, -underWTop, 0.0), makePt(f, -underWBot, -dropY)], 0.5, true);
+  addQuadStrip((f) => [makePt(f, -f.width * 0.5, 0.0), makePt(f, -botHalf(f), -dropY)], 0.5, true);
   // Flat belly (outward normal points -normal)
-  addQuadStrip((f) => [makePt(f, -underWBot, -dropY), makePt(f, underWBot, -dropY)], 2.0, true);
+  addQuadStrip((f) => [makePt(f, -botHalf(f), -dropY), makePt(f, botHalf(f), -dropY)], 2.0, true);
   // Outer right cliff wall (flush with road kerb edge at y = 0, outward normal points +binormal)
-  addQuadStrip((f) => [makePt(f, underWBot, -dropY), makePt(f, underWTop, 0.0)], 0.5, true);
+  addQuadStrip((f) => [makePt(f, botHalf(f), -dropY), makePt(f, f.width * 0.5, 0.0)], 0.5, true);
+
+  // Seal takeoff & landing cliff faces cleanly so the broken skybridge deck looks solid & monumental
+  const addEndCap = (f: TrackFrame, faceForward: boolean, extraDrop = 0) => {
+    const hwTop = f.width * 0.5;
+    const hwBot = botHalf(f);
+    const rampLift = faceForward ? TRACK_GAP_JUMP.rampHeightMeters : 0;
+    const tl = new THREE.Vector3(
+      f.position.x + f.binormal.x * -hwTop + f.normal.x * rampLift,
+      f.position.y + f.binormal.y * -hwTop + f.normal.y * rampLift,
+      f.position.z + f.binormal.z * -hwTop + f.normal.z * rampLift
+    );
+    const tr = new THREE.Vector3(
+      f.position.x + f.binormal.x * hwTop + f.normal.x * rampLift,
+      f.position.y + f.binormal.y * hwTop + f.normal.y * rampLift,
+      f.position.z + f.binormal.z * hwTop + f.normal.z * rampLift
+    );
+    const bl = new THREE.Vector3(
+      f.position.x + f.binormal.x * -hwBot + f.normal.x * (-dropY - extraDrop),
+      f.position.y + f.binormal.y * -hwBot + f.normal.y * (-dropY - extraDrop),
+      f.position.z + f.binormal.z * -hwBot + f.normal.z * (-dropY - extraDrop)
+    );
+    const br = new THREE.Vector3(
+      f.position.x + f.binormal.x * hwBot + f.normal.x * (-dropY - extraDrop),
+      f.position.y + f.binormal.y * hwBot + f.normal.y * (-dropY - extraDrop),
+      f.position.z + f.binormal.z * hwBot + f.normal.z * (-dropY - extraDrop)
+    );
+    const base = sidePos.length / 3;
+    sidePos.push(tl.x, tl.y, tl.z, tr.x, tr.y, tr.z, bl.x, bl.y, bl.z, br.x, br.y, br.z);
+    sideUV.push(0, 0, 1.5, 0, 0, 0.8, 1.5, 0.8);
+    if (faceForward) {
+      sideIdx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    } else {
+      sideIdx.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    }
+  };
+  addEndCap(sampleTrackAt(TRACK_GAP_JUMP.gapStartT), true, 0.6);
+  addEndCap(sampleTrackAt(TRACK_GAP_JUMP.gapEndT), false, 0.2);
 
   const deckGeom = new THREE.BufferGeometry();
   deckGeom.setAttribute('position', new THREE.Float32BufferAttribute(sidePos, 3));
@@ -343,7 +395,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
         const dist = (i / SEGMENTS) * meta.totalLengthMeters;
         uvOut.push(0, dist, 1, dist);
       }
-      if (i < SEGMENTS && (!predicate || predicate(f))) {
+      if (i < SEGMENTS && !isGapSeg(i) && (!predicate || predicate(f))) {
         const i0 = startVert + i * 2;
         const i1 = i0 + 1;
         const i2 = i0 + 2;
@@ -365,6 +417,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const railColorFn = (f: TrackFrame, i: number) => {
     const absCurv = Math.abs(f.curvature);
     if (absCurv > 0.0165 / WORLD_SCALE) return railColApex;
+    if (f.t >= TRACK_GAP_JUMP.rampStartT && f.t <= TRACK_GAP_JUMP.gapStartT) return railColApex;
     if (absCurv > 0.012 / WORLD_SCALE) return railColCoral;
     for (let look = 10; look <= 30; look += 5) {
       const fAhead = frames[(i + look) % SEGMENTS];
@@ -377,15 +430,21 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   };
 
   for (const side of [-1, 1]) {
-    const cx = side * (halfW + 0.08);
-    const inX = cx - railHalf;
-    const outX = cx + railHalf;
     // Top cap flush with flat road surface (+normal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, outX, railYTop)], railColorFn, false, undefined, railUvArr);
+    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => {
+      const cx = side * (f.width * 0.5 + 0.08);
+      return [makePt(f, cx - railHalf, railYTop), makePt(f, cx + railHalf, railYTop)];
+    }, railColorFn, false, undefined, railUvArr);
     // Left face (-binormal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, inX, railYTop), makePt(f, inX, railYBot)], railColorFn, true, undefined, railUvArr);
+    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => {
+      const cx = side * (f.width * 0.5 + 0.08);
+      return [makePt(f, cx - railHalf, railYTop), makePt(f, cx - railHalf, railYBot)];
+    }, railColorFn, true, undefined, railUvArr);
     // Right face (+binormal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => [makePt(f, outX, railYBot), makePt(f, outX, railYTop)], railColorFn, true, undefined, railUvArr);
+    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => {
+      const cx = side * (f.width * 0.5 + 0.08);
+      return [makePt(f, cx + railHalf, railYBot), makePt(f, cx + railHalf, railYTop)];
+    }, railColorFn, true, undefined, railUvArr);
   }
 
   const railRibbonGeom = new THREE.BufferGeometry();
@@ -436,6 +495,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   let li = 0;
   for (let i = 0; i < SEGMENTS; i++) {
     const f = frames[i];
+    if (isInTrackGap(f.t)) continue;
+    const rampY = getTrackRampOffsetAt(f.t);
+    const localHalfW = f.width * 0.5;
     rightV.set(f.binormal.x, f.binormal.y, f.binormal.z);
     upV.set(f.normal.x, f.normal.y, f.normal.z);
     fwdV.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
@@ -444,11 +506,12 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
     if (i % ribStride === 0 && ri < ribCount) {
       railPos.set(
-        f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.35),
-        f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.35),
-        f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.35)
+        f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.35 - rampY * 0.5),
+        f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.35 - rampY * 0.5),
+        f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.35 - rampY * 0.5)
       );
-      railScale.set(1, 1, 1);
+      const ribScaleX = Math.max(0.45, (f.width - 4.4) / (TRACK_WIDTH - 4.4));
+      railScale.set(ribScaleX, 1, 1);
       railMat4.compose(railPos, railQuat, railScale);
       ribsMesh.setMatrixAt(ri++, railMat4);
     }
@@ -456,19 +519,19 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     if (i % lampStride === 0 && li + 1 < lampCount) {
       const tint = new THREE.Color(i % (lampStride * 2) === 0 ? 0xfbbf24 : 0xfde68a);
       for (const side of [-1, 1]) {
-        const ox = side * (halfW + 0.42);
+        const ox = side * (localHalfW + 0.42);
         railPos.set(
-          f.position.x + f.binormal.x * ox + f.normal.x * 2.4,
-          f.position.y + f.binormal.y * ox + f.normal.y * 2.4,
-          f.position.z + f.binormal.z * ox + f.normal.z * 2.4
+          f.position.x + f.binormal.x * ox + f.normal.x * (2.4 + rampY),
+          f.position.y + f.binormal.y * ox + f.normal.y * (2.4 + rampY),
+          f.position.z + f.binormal.z * ox + f.normal.z * (2.4 + rampY)
         );
         railMat4.compose(railPos, railQuat, new THREE.Vector3(1, 1, 1));
         lampPostsMesh.setMatrixAt(li, railMat4);
 
         railPos.set(
-          f.position.x + f.binormal.x * ox + f.normal.x * 5.3,
-          f.position.y + f.binormal.y * ox + f.normal.y * 5.3,
-          f.position.z + f.binormal.z * ox + f.normal.z * 5.3
+          f.position.x + f.binormal.x * ox + f.normal.x * (5.3 + rampY),
+          f.position.y + f.binormal.y * ox + f.normal.y * (5.3 + rampY),
+          f.position.z + f.binormal.z * ox + f.normal.z * (5.3 + rampY)
         );
         railMat4.compose(railPos, railQuat, new THREE.Vector3(1, 1, 1));
         lampHeadsMesh.setMatrixAt(li, railMat4);
@@ -511,7 +574,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const f = sampleTrackAt(0.04 + (v - 0.875) * decalSpanT);
     for (let c = 0; c <= dSegW; c++) {
       const u = c / dSegW;
-      const ox = (u - 0.5) * TRACK_WIDTH;
+      const ox = (u - 0.5) * f.width;
       decalPos.push(
         f.position.x + f.binormal.x * ox + f.normal.x * 0.08,
         f.position.y + f.binormal.y * ox + f.normal.y * 0.08,
@@ -644,7 +707,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   archGroup.add(gateMesh, gateGlowMesh);
 
   // Checkered voxel banner plane spanning front & back faces of the gate
-  const bannerGeom = new THREE.PlaneGeometry(TRACK_WIDTH + 3.5, 4.6);
+  const bannerGeom = new THREE.PlaneGeometry(startFrame.width + 2.5, 4.6);
   geometries.push(bannerGeom);
   const bannerMat = new THREE.MeshLambertMaterial({
     color: 0xffffff,
@@ -730,7 +793,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     sGroup.applyMatrix4(frameToMatrix(sf));
     sGroup.position.addScaledVector(
       new THREE.Vector3(sf.binormal.x, sf.binormal.y, sf.binormal.z),
-      side * (halfW + 1.8)
+      side * (sf.width * 0.5 + 1.8)
     );
     group.add(sGroup);
   }
@@ -746,15 +809,17 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   materials.push(tetherMat);
   const tetherAnchors: Array<{ t: number; side: number; target: THREE.Vector3 }> = [
     { t: 0.725, side: -1, target: new THREE.Vector3(-48 * WORLD_SCALE, 86 * WORLD_SCALE, -54 * WORLD_SCALE) },
-    { t: 0.745, side: -1, target: new THREE.Vector3(-44 * WORLD_SCALE, 78 * WORLD_SCALE, -48 * WORLD_SCALE) },
-    { t: 0.768, side: -1, target: new THREE.Vector3(-42 * WORLD_SCALE, 70 * WORLD_SCALE, -45 * WORLD_SCALE) },
+    { t: 0.742, side: -1, target: new THREE.Vector3(-44 * WORLD_SCALE, 78 * WORLD_SCALE, -48 * WORLD_SCALE) },
+    { t: 0.764, side: -1, target: new THREE.Vector3(-42 * WORLD_SCALE, 70 * WORLD_SCALE, -45 * WORLD_SCALE) },
   ];
   for (const ta of tetherAnchors) {
     const f = sampleTrackAt(ta.t);
+    const tetherLat = ta.side * (f.width * 0.5 + 1.0);
+    const rampY = getTrackRampOffsetAt(f.t);
     const startPt = new THREE.Vector3(
-      f.position.x + f.binormal.x * ta.side * (halfW + 1.0),
-      f.position.y + f.binormal.y * ta.side * (halfW + 1.0) + 1.2,
-      f.position.z + f.binormal.z * ta.side * (halfW + 1.0)
+      f.position.x + f.binormal.x * tetherLat + f.normal.x * (rampY + 1.2),
+      f.position.y + f.binormal.y * tetherLat + f.normal.y * (rampY + 1.2),
+      f.position.z + f.binormal.z * tetherLat + f.normal.z * (rampY + 1.2)
     );
     const midPt = startPt.clone().lerp(ta.target, 0.5);
     midPt.y -= 7; // gentle catenary sag
@@ -764,6 +829,113 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const cable = new THREE.Mesh(tubeGeom, tetherMat);
     group.add(cable);
   }
+
+  // --- 6e. Skybridge Gap Jump Launch & Landing Glowing Energy Beacons ---
+  const jumpTakeoffF = sampleTrackAt(TRACK_GAP_JUMP.gapStartT);
+  const jumpLandF = sampleTrackAt(TRACK_GAP_JUMP.gapEndT);
+  const launchStripGeom = new THREE.BoxGeometry(jumpTakeoffF.width - 1.2, 0.45, 2.2);
+  const beaconPillarGeom = new THREE.BoxGeometry(1.15, 7.6, 1.15);
+  const beaconCapGeom = new THREE.BoxGeometry(1.7, 1.7, 1.7);
+  geometries.push(launchStripGeom, beaconPillarGeom, beaconCapGeom);
+
+  const launchMat = new THREE.MeshBasicMaterial({ color: 0x38e8ff });
+  const landMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+  materials.push(launchMat, landMat);
+
+  // Glowing takeoff lip bar across the ramp edge
+  const takeoffBar = new THREE.Mesh(launchStripGeom, launchMat);
+  takeoffBar.position.set(
+    jumpTakeoffF.position.x + jumpTakeoffF.normal.x * (TRACK_GAP_JUMP.rampHeightMeters + 0.08),
+    jumpTakeoffF.position.y + jumpTakeoffF.normal.y * (TRACK_GAP_JUMP.rampHeightMeters + 0.08),
+    jumpTakeoffF.position.z + jumpTakeoffF.normal.z * (TRACK_GAP_JUMP.rampHeightMeters + 0.08)
+  );
+  takeoffBar.quaternion.setFromRotationMatrix(frameToMatrix(jumpTakeoffF));
+  group.add(takeoffBar);
+
+  // Twin takeoff & landing beacon pylons flanking the chasm so the jump reads unmistakably
+  const jumpPylonPairs: Array<{ f: TrackFrame; mat: THREE.Material; yLift: number }> = [
+    { f: jumpTakeoffF, mat: launchMat, yLift: TRACK_GAP_JUMP.rampHeightMeters },
+    { f: jumpLandF, mat: landMat, yLift: 0 },
+  ];
+  for (const jp of jumpPylonPairs) {
+    const q = new THREE.Quaternion().setFromRotationMatrix(frameToMatrix(jp.f));
+    for (const side of [-1, 1]) {
+      const lat = side * (jp.f.width * 0.5 + 0.85);
+      const pillar = new THREE.Mesh(beaconPillarGeom, darkStoneMat);
+      pillar.position.set(
+        jp.f.position.x + jp.f.binormal.x * lat + jp.f.normal.x * (jp.yLift + 3.4),
+        jp.f.position.y + jp.f.binormal.y * lat + jp.f.normal.y * (jp.yLift + 3.4),
+        jp.f.position.z + jp.f.binormal.z * lat + jp.f.normal.z * (jp.yLift + 3.4)
+      );
+      pillar.quaternion.copy(q);
+      group.add(pillar);
+
+      const capAnchor = new THREE.Group();
+      capAnchor.position.set(
+        jp.f.position.x + jp.f.binormal.x * lat + jp.f.normal.x * (jp.yLift + 7.9),
+        jp.f.position.y + jp.f.binormal.y * lat + jp.f.normal.y * (jp.yLift + 7.9),
+        jp.f.position.z + jp.f.binormal.z * lat + jp.f.normal.z * (jp.yLift + 7.9)
+      );
+      capAnchor.quaternion.copy(q);
+      const cap = new THREE.Mesh(beaconCapGeom, jp.mat);
+      capAnchor.add(cap);
+      animatedCrystals.push(cap);
+      group.add(capAnchor);
+    }
+  }
+
+  // Rising glowing launch ramp chevrons painted onto [rampStartT .. gapStartT]
+  const rampChevMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uGlow: { value: 1.5 },
+    },
+    vertexShader: BOOST_PAD_VERT,
+    fragmentShader: BOOST_PAD_FRAG,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  materials.push(rampChevMat);
+  const rcPos: number[] = [];
+  const rcUV: number[] = [];
+  const rcIdx: number[] = [];
+  const rcLen = 10;
+  for (let i = 0; i <= rcLen; i++) {
+    const v = i / rcLen;
+    const f = sampleTrackAt(TRACK_GAP_JUMP.rampStartT + v * (TRACK_GAP_JUMP.gapStartT - TRACK_GAP_JUMP.rampStartT));
+    const rampY = getTrackRampOffsetAt(f.t);
+    const hwRamp = f.width * 0.36;
+    for (let c = 0; c <= 2; c++) {
+      const u = c / 2;
+      const ox = (u - 0.5) * hwRamp * 2;
+      rcPos.push(
+        f.position.x + f.binormal.x * ox + f.normal.x * (rampY + 0.14),
+        f.position.y + f.binormal.y * ox + f.normal.y * (rampY + 0.14),
+        f.position.z + f.binormal.z * ox + f.normal.z * (rampY + 0.14)
+      );
+      rcUV.push(u, v);
+    }
+    if (i < rcLen) {
+      const rowA = i * 3;
+      const rowB = (i + 1) * 3;
+      for (let c = 0; c < 2; c++) {
+        rcIdx.push(rowA + c, rowA + c + 1, rowB + c, rowA + c + 1, rowB + c + 1, rowB + c);
+      }
+    }
+  }
+  const rampChevGeom = new THREE.BufferGeometry();
+  rampChevGeom.setAttribute('position', new THREE.Float32BufferAttribute(rcPos, 3));
+  rampChevGeom.setAttribute('uv', new THREE.Float32BufferAttribute(rcUV, 2));
+  rampChevGeom.setIndex(rcIdx);
+  rampChevGeom.computeBoundingSphere();
+  geometries.push(rampChevGeom);
+  const rampChevMesh = new THREE.Mesh(rampChevGeom, rampChevMat);
+  rampChevMesh.name = 'SkyGapLaunchRamp';
+  rampChevMesh.renderOrder = 3;
+  group.add(rampChevMesh);
 
   // --- 7. Cathedral-Scale Crystal Tunnel Arches along High Scenic Ridge (t = 0.56 .. 0.675) ---
   const archStoneGrid = new VoxelGrid();
@@ -824,6 +996,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const cm = new THREE.Mesh(ribCrysGeom, voxGlowMat);
     rGroup.add(sm, cm);
     rGroup.applyMatrix4(frameToMatrix(f));
+    const archFitScale = (f.width * 0.5 + 1.45) / (archSpanX * archVS);
+    rGroup.scale.set(archFitScale, 1, 1);
     group.add(rGroup);
   }
 
@@ -922,7 +1096,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const crestDrop = Math.max(0, f.tangent.y - fAhead.tangent.y);
     const climbLead = Math.max(0, f.tangent.y);
     const signHeight = 3.2 + Math.min(1.8, crestDrop * 9.5 + climbLead * 6.0);
-    const latOffset = outsideSign * (underWTop + 2.2);
+    if (isInTrackGap(f.t)) continue;
+    const latOffset = outsideSign * (f.width * 0.5 + 2.2);
 
     chevPos.set(
       f.position.x + f.binormal.x * latOffset + f.normal.x * signHeight,
@@ -1092,6 +1267,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     railTimeUniform.value = time;
     chevTimeUniform.value = time;
     boostPadMat.uniforms.uTime.value = time;
+    rampChevMat.uniforms.uTime.value = time * 1.4;
     for (let i = 0; i < animatedCrystals.length; i++) {
       animatedCrystals[i].position.y = Math.sin(time * 1.4 + i * 0.9) * 0.45;
     }

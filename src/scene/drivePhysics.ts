@@ -1,4 +1,12 @@
-import { BOOST_PADS, sampleTrackAt, TRACK_WIDTH } from './trackMath';
+import {
+  BOOST_PADS,
+  getLateralBounds,
+  getTrackRampOffsetAt,
+  isInTrackGap,
+  sampleTrackAt,
+  TRACK_GAP_JUMP,
+  TRACK_WIDTH,
+} from './trackMath';
 
 export interface DriveInput {
   throttle: number; // 0..1
@@ -29,13 +37,18 @@ export interface DriveState {
   driftHopTimer?: number; // seconds remaining on drift entry hop animation
   turboReleaseCounter?: number; // increments on drift mini/super-turbo release
   lastBoostTier?: 0 | 1 | 2; // 1 = mini-turbo, 2 = super-turbo
+  airHeight?: number; // vertical height above track surface (m)
+  airVelY?: number; // vertical velocity relative to track normal (m/s)
+  airborne?: boolean; // true while flying off the skybridge jump
+  jumpLaunchCounter?: number; // increments each time kart launches off ramp
+  jumpLandCounter?: number; // increments each time kart touches down from flight
 }
 
 export const DRIVE_CONSTANTS = {
   START_T: 0.015,
   FINISH_T: 0.04, // aligned with Start/Finish Citadel Gate & checkered line decal
-  MAX_LATERAL: TRACK_WIDTH * 0.5 - 1.75, // ~9.25 m edge-warning threshold before drop-off
-  FALL_OFF_LATERAL: TRACK_WIDTH * 0.5 + 0.85, // ~11.85 m past shoulder edge -> fall & respawn
+  MAX_LATERAL: TRACK_WIDTH * 0.5 - 1.75, // nominal reference (~9.25 m); actual limit uses local frame.width
+  FALL_OFF_LATERAL: TRACK_WIDTH * 0.5 + 0.85, // nominal reference (~11.85 m); actual limit uses local frame.width
   MAX_SPEED: 62, // ~223 km/h arcade cruise
   BOOST_MAX_SPEED: 82, // ~295 km/h mini-turbo
   SUPER_BOOST_MAX_SPEED: 88, // ~317 km/h super-turbo (Tier 2 drift release)
@@ -52,6 +65,7 @@ export const DRIVE_CONSTANTS = {
   DRIFT_TIER1_BOOST: 0.95,
   DRIFT_TIER2_BOOST: 1.65,
   DRIFT_HOP_DURATION: 0.22,
+  JUMP_GRAVITY: 52,
 } as const;
 
 export type DriftTier = 0 | 1 | 2;
@@ -84,6 +98,11 @@ export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T
     driftHopTimer: 0,
     turboReleaseCounter: 0,
     lastBoostTier: 0,
+    airHeight: 0,
+    airVelY: 0,
+    airborne: false,
+    jumpLaunchCounter: 0,
+    jumpLandCounter: 0,
   };
 }
 
@@ -129,6 +148,11 @@ export function stepDrivePhysics(
   let driftHopTimer = state.driftHopTimer ?? 0;
   let turboReleaseCounter = state.turboReleaseCounter ?? 0;
   let lastBoostTier: DriftTier = state.lastBoostTier ?? 0;
+  let airHeight = state.airHeight ?? 0;
+  let airVelY = state.airVelY ?? 0;
+  let airborne = state.airborne ?? false;
+  let jumpLaunchCounter = state.jumpLaunchCounter ?? 0;
+  let jumpLandCounter = state.jumpLandCounter ?? 0;
 
   // Timers
   if (boostTimer > 0) {
@@ -258,14 +282,16 @@ export function stepDrivePhysics(
     speedAuthority = 1 - highSpeedRatio * 0.14;
   }
 
+  // Lateral control reduced slightly in mid-air so jumps feel weighty & thrilling
+  const steerAirScale = airborne ? 0.35 : 1.0;
   const turnRate =
-    (driftDir !== 0 ? 1.54 : 1.32) * turnInput * speedSteerFactor * speedAuthority * speedSign;
+    (driftDir !== 0 ? 1.54 : 1.32) * turnInput * speedSteerFactor * speedAuthority * speedSign * steerAirScale;
   headingOffset += turnRate * dt;
 
   // 100% manual steering: no auto-alignment toward the track tangent.
   // Track curvature naturally rotates the road under the kart, so going hands-off
-  // on a curve carries you straight toward the outside edge.
-  headingOffset -= frame.curvature * speed * dt;
+  // on a curve carries you straight toward the outside edge (softened while airborne over the jump).
+  headingOffset -= frame.curvature * speed * dt * (airborne ? 0.28 : 1.0);
 
   headingOffset = Math.max(
     -DRIVE_CONSTANTS.HEADING_LIMIT,
@@ -277,37 +303,92 @@ export function stepDrivePhysics(
   let dl = Math.sin(headingOffset) * speed * dt;
 
   // Smooth outward slide momentum coupled to chassis slip angle (no binary snap)
-  if (Math.abs(driftSlip) > 0.001) {
+  if (!airborne && Math.abs(driftSlip) > 0.001) {
     dl -= driftSlip * Math.abs(speed) * 0.31 * dt;
   }
 
   lateral += dl;
-
-  // Open-edge danger zone: progressive shoulder grip rumble & scrub before falling off the cliff!
-  let fellOff = state.fellOff ?? false;
-  if (Math.abs(lateral) > DRIVE_CONSTANTS.FALL_OFF_LATERAL) {
-    fellOff = true;
-    driftDir = 0;
-    driftCharge = 0;
-    driftSlip = 0;
-    driftHopTimer = 0;
-    boostTimer = 0;
-    lastBoostTier = 0;
-  } else if (Math.abs(lateral) > DRIVE_CONSTANTS.MAX_LATERAL) {
-    const edgeSpan = Math.max(0.1, DRIVE_CONSTANTS.FALL_OFF_LATERAL - DRIVE_CONSTANTS.MAX_LATERAL);
-    const edgeDepth = Math.min(1, (Math.abs(lateral) - DRIVE_CONSTANTS.MAX_LATERAL) / edgeSpan);
-    if (speed > 18) {
-      // Progressive rumble & scrub so riding the limit feels tense and readable
-      speed *= 1 - Math.min(0.22, dt * (0.28 + edgeDepth * edgeDepth * 0.95));
-      wallHitTimer = Math.max(wallHitTimer, 0.08 + edgeDepth * 0.16);
-    }
-  }
 
   // Advance arc-length position around closed circuit
   const dT = ds / Math.max(1, totalLengthMeters);
   const prevT = t;
   t = ((t + dT) % 1 + 1) % 1;
   lapProgress += dT;
+
+  // --- Skybridge Gap Jump Ramp Launch & Ballistic Airtime ---
+  const nextFrame = sampleTrackAt(t);
+  const crossingGapStart =
+    prevT <= TRACK_GAP_JUMP.gapStartT && t > TRACK_GAP_JUMP.gapStartT && dT > 0;
+
+  if (!airborne && crossingGapStart) {
+    airborne = true;
+    airHeight = TRACK_GAP_JUMP.rampHeightMeters;
+    airVelY = Math.max(5.0, Math.min(15.2, speed * 0.16 + 1.6));
+    driftDir = 0;
+    driftCharge = 0;
+    driftHopTimer = 0;
+    jumpLaunchCounter += 1;
+  } else if (!airborne && isInTrackGap(t)) {
+    // Reversing/creeping slowly onto the open chasm drops straight in
+    airborne = true;
+    airHeight = Math.max(0, getTrackRampOffsetAt(prevT));
+    airVelY = Math.max(0, speed * 0.12);
+  }
+
+  let fellOff = state.fellOff ?? false;
+  if (airborne) {
+    airVelY -= DRIVE_CONSTANTS.JUMP_GRAVITY * dt;
+    airHeight += airVelY * dt;
+    const overGap = isInTrackGap(t);
+    if (overGap) {
+      if (airHeight < -0.55) {
+        fellOff = true;
+        airborne = false;
+        driftDir = 0;
+        driftCharge = 0;
+        driftSlip = 0;
+        boostTimer = 0;
+        lastBoostTier = 0;
+      }
+    } else {
+      const groundH = getTrackRampOffsetAt(t);
+      if (airHeight <= groundH) {
+        airHeight = groundH;
+        airVelY = 0;
+        airborne = false;
+        jumpLandCounter += 1;
+      }
+    }
+  } else {
+    airHeight = getTrackRampOffsetAt(t);
+  }
+
+  // Dynamic open-edge danger zone based on local variable track width!
+  const { maxLateral, fallOffLateral } = getLateralBounds(nextFrame.width);
+  if (!fellOff && !airborne) {
+    if (Math.abs(lateral) > fallOffLateral) {
+      fellOff = true;
+      driftDir = 0;
+      driftCharge = 0;
+      driftSlip = 0;
+      driftHopTimer = 0;
+      boostTimer = 0;
+      lastBoostTier = 0;
+    } else if (Math.abs(lateral) > maxLateral) {
+      const edgeSpan = Math.max(0.1, fallOffLateral - maxLateral);
+      const edgeDepth = Math.min(1, (Math.abs(lateral) - maxLateral) / edgeSpan);
+      if (speed > 18) {
+        // Progressive rumble & scrub so riding the limit feels tense and readable
+        speed *= 1 - Math.min(0.22, dt * (0.28 + edgeDepth * edgeDepth * 0.95));
+        wallHitTimer = Math.max(wallHitTimer, 0.08 + edgeDepth * 0.16);
+      }
+    }
+  } else if (!fellOff && airborne && !isInTrackGap(t) && Math.abs(lateral) > fallOffLateral + 1.0) {
+    fellOff = true;
+    airborne = false;
+    boostTimer = 0;
+    lastBoostTier = 0;
+  }
 
   // Count lap crossings when passing the Start/Finish gate forward (skip initial spawn roll-through)
   const finishT = DRIVE_CONSTANTS.FINISH_T;
@@ -361,5 +442,10 @@ export function stepDrivePhysics(
     driftHopTimer,
     turboReleaseCounter,
     lastBoostTier,
+    airHeight,
+    airVelY,
+    airborne,
+    jumpLaunchCounter,
+    jumpLandCounter,
   };
 }

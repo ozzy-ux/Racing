@@ -1,4 +1,11 @@
-import { BOOST_PADS, sampleTrackAt, TRACK_WIDTH } from './trackMath';
+import {
+  BOOST_PADS,
+  getTrackRampOffsetAt,
+  getTrackWidthAt,
+  isInTrackGap,
+  sampleTrackAt,
+  TRACK_GAP_JUMP,
+} from './trackMath';
 import { DRIVE_CONSTANTS } from './drivePhysics';
 
 export type PowerUpType =
@@ -54,7 +61,7 @@ export interface PickupNode {
   respawnTimer: number; // 0 = active & collectible
 }
 
-const LANE_OFFSETS = [-6.2, 0, 6.2] as const;
+const LANE_FRACS = [-1, 0, 1] as const;
 
 const ROW_LAYOUTS: Array<{ t: number; items: [PowerUpType, PowerUpType, PowerUpType] }> = [
   { t: 0.048, items: ['nitro', 'shunt', 'bolt'] },
@@ -76,11 +83,12 @@ const ROW_LAYOUTS: Array<{ t: number; items: [PowerUpType, PowerUpType, PowerUpT
 export function createInitialPickups(): PickupNode[] {
   const nodes: PickupNode[] = [];
   ROW_LAYOUTS.forEach((row, rIdx) => {
+    const laneOffset = Math.min(6.2, Math.max(3.4, getTrackWidthAt(row.t) * 0.5 - 2.6));
     row.items.forEach((type, cIdx) => {
       nodes.push({
         id: `pk_${rIdx}_${cIdx}`,
         t: row.t,
-        lateral: LANE_OFFSETS[cIdx],
+        lateral: LANE_FRACS[cIdx] * laneOffset,
         type,
         respawnTimer: 0,
       });
@@ -143,6 +151,9 @@ export interface AiRacerState {
   fireCooldown: number;
   laneTimer: number;
   padCooldown: number;
+  airHeight?: number;
+  airVelY?: number;
+  airborne?: boolean;
 }
 
 export interface AiRacerDef {
@@ -192,6 +203,9 @@ export function createAiRacers(
       fireCooldown: 1.4 + i * 0.35,
       laneTimer: 1.2 + i * 0.3,
       padCooldown: 0,
+      airHeight: 0,
+      airVelY: 0,
+      airborne: false,
     };
   });
 }
@@ -285,11 +299,13 @@ export function stepAiRacer(
   ai.speed += (desiredMax - ai.speed) * Math.min(1, dt * (accel / 18));
   ai.speed = Math.max(0, Math.min(DRIVE_CONSTANTS.BOOST_MAX_SPEED * 1.02, ai.speed));
 
+  const maxLat = Math.max(2.5, frame.width * 0.5 - 1.9);
+
   // Steering intelligence: dodge mines -> hit boost pads -> grab pickups -> hug corner apexes
   if (ai.laneTimer <= 0) {
     ai.laneTimer = 1.4 + Math.random() * 1.4;
-    const apexBias = Math.abs(frame.curvature) > 0.005 ? Math.sign(frame.curvature) * 5.4 : 0;
-    ai.targetLateral = apexBias + (Math.random() - 0.5) * 5.6;
+    const apexBias = Math.abs(frame.curvature) > 0.005 ? Math.sign(frame.curvature) * (maxLat * 0.58) : 0;
+    ai.targetLateral = apexBias + (Math.random() - 0.5) * (maxLat * 0.62);
   }
 
   // Target upcoming boost pads aggressively
@@ -330,13 +346,18 @@ export function stepAiRacer(
     const dtAhead = wrappedDeltaT(ai.t, m.t);
     if (dtAhead > 0 && dtAhead < 36 / Math.max(1, totalLengthMeters)) {
       if (Math.abs(ai.lateral - m.lateral) < 3.4) {
-        ai.targetLateral = m.lateral >= 0 ? -5.8 : 5.8;
+        ai.targetLateral = m.lateral >= 0 ? -maxLat * 0.65 : maxLat * 0.65;
         break;
       }
     }
   }
 
-  const maxLat = TRACK_WIDTH * 0.5 - 1.9;
+  // Line up near center when approaching the skybridge jump ramp
+  const dtToJump = wrappedDeltaT(ai.t, TRACK_GAP_JUMP.rampStartT);
+  if (dtToJump > 0 && dtToJump < 38 / Math.max(1, totalLengthMeters)) {
+    ai.targetLateral *= 0.4;
+  }
+
   ai.targetLateral = Math.max(-maxLat, Math.min(maxLat, ai.targetLateral));
 
   const latDiff = ai.targetLateral - ai.lateral;
@@ -347,14 +368,19 @@ export function stepAiRacer(
   ai.steerAngle += (targetSteer - ai.steerAngle) * Math.min(1, dt * 8);
   ai.headingOffset = Math.max(-0.32, Math.min(0.32, latVel * 0.032));
   const wasDrifting = ai.driftDir !== 0;
-  ai.driftDir = Math.abs(frame.curvature) > 0.008 && ai.speed > 34 ? (frame.curvature > 0 ? 1 : -1) : 0;
+  ai.driftDir =
+    !ai.airborne && Math.abs(frame.curvature) > 0.008 && ai.speed > 34
+      ? frame.curvature > 0
+        ? 1
+        : -1
+      : 0;
   // Exit drift mini-turbo boost so rivals accelerate out of corners just like players
   if (wasDrifting && ai.driftDir === 0 && ai.boostTimer <= 0 && ai.stunTimer <= 0) {
     ai.boostTimer = 0.65;
   }
 
   // Check boost pad overlap for AI too
-  if (ai.padCooldown <= 0 && ai.speed > 6) {
+  if (!ai.airborne && ai.padCooldown <= 0 && ai.speed > 6) {
     for (let i = 0; i < BOOST_PADS.length; i++) {
       const pad = BOOST_PADS[i];
       if (Math.abs(wrappedDeltaT(ai.t, pad.t)) <= (pad.lengthMeters * 0.5 + 1.5) / totalLengthMeters) {
@@ -372,6 +398,28 @@ export function stepAiRacer(
   const prevT = ai.t;
   ai.t = ((ai.t + dT) % 1 + 1) % 1;
   ai.lapProgress += dT;
+
+  // AI skybridge ramp jump arc so rivals fly cleanly across the chasm
+  if (!ai.airborne && prevT <= TRACK_GAP_JUMP.gapStartT && ai.t > TRACK_GAP_JUMP.gapStartT && dT > 0) {
+    ai.airborne = true;
+    ai.airHeight = TRACK_GAP_JUMP.rampHeightMeters;
+    ai.airVelY = Math.max(11.0, Math.min(15.2, ai.speed * 0.16 + 2.2));
+  }
+  if (ai.airborne) {
+    ai.airVelY = (ai.airVelY ?? 0) - DRIVE_CONSTANTS.JUMP_GRAVITY * dt;
+    ai.airHeight = (ai.airHeight ?? 0) + ai.airVelY * dt;
+    if (!isInTrackGap(ai.t)) {
+      const groundH = getTrackRampOffsetAt(ai.t);
+      if (ai.airHeight <= groundH) {
+        ai.airHeight = groundH;
+        ai.airVelY = 0;
+        ai.airborne = false;
+      }
+    }
+  } else {
+    ai.airHeight = getTrackRampOffsetAt(ai.t);
+  }
+
   const finishT = DRIVE_CONSTANTS.FINISH_T;
   if (prevT < finishT && ai.t >= finishT && dT > 0 && ai.lapProgress >= 0.5) {
     ai.lap += 1;

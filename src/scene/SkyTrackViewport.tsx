@@ -6,7 +6,7 @@ import { createProceduralTextures } from './textures';
 import { buildRaceTrack } from './trackBuilder';
 import { buildWorldEnvironment } from './worldBuilder';
 import { createSkyAndLighting, LIGHTING_MOODS, LightingMood } from './skyAndLighting';
-import { getTrackMetadata, sampleTrackAt, WORLD_SCALE } from './trackMath';
+import { getLateralBounds, getTrackMetadata, isInTrackGap, sampleTrackAt, WORLD_SCALE } from './trackMath';
 import { createInitialDriveState, DRIVE_CONSTANTS, DriveInput, stepDrivePhysics } from './drivePhysics';
 import { createVoxelKartRig, VOXEL_ANIMALS, VoxelKartRig } from './voxelCharacters';
 import { createKartEffects } from './kartEffects';
@@ -488,6 +488,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     };
     let lastPadHitCounter = 0;
     let lastTurboReleaseCounter = 0;
+    let lastJumpLaunchCounter = 0;
+    let lastJumpLandCounter = 0;
     let bumpCooldown = 0;
     let prevBoosting = false;
     let lastLap = driveState.lap;
@@ -628,7 +630,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       ai.speed *= 0.58;
       ai.wallHitTimer = 0.36;
       const kick = pushLat !== 0 ? pushLat : (Math.random() > 0.5 ? 1 : -1) * 2.4;
-      ai.lateral = Math.max(-9.0, Math.min(9.0, ai.lateral + kick));
+      const aiMaxLat = Math.max(2.5, af.width * 0.5 - 1.9);
+      ai.lateral = Math.max(-aiMaxLat, Math.min(aiMaxLat, ai.lateral + kick));
       ent.spinDir = kick >= 0 ? 1 : -1;
       if (ai.hp <= 0) {
         ai.hp = MAX_RACER_HP;
@@ -872,6 +875,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       eventToastTimer = 0;
       lastPadHitCounter = 0;
       lastTurboReleaseCounter = 0;
+      lastJumpLaunchCounter = 0;
+      lastJumpLandCounter = 0;
       bumpCooldown = 0;
       prevBoosting = false;
       lastLap = driveState.lap;
@@ -1172,6 +1177,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               boostTimer: 0,
               wallHitTimer: 0,
               fellOff: false,
+              airHeight: 0,
+              airVelY: 0,
+              airborne: false,
             };
             respawnDropTimer = RESPAWN_DROP_DURATION;
             respawnTouchdownDone = false;
@@ -1200,21 +1208,23 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               speed: driveState.speed + (28 - driveState.speed) * Math.min(1, dt * 6),
             };
           }
-          if (driveState.fellOff || Math.abs(driveState.lateral) > 11.85) {
+          const curBounds = getLateralBounds(sampleTrackAt(driveState.t).width);
+          if (driveState.fellOff || (!driveState.airborne && !isInTrackGap(driveState.t) && Math.abs(driveState.lateral) > curBounds.fallOffLateral)) {
             const ff = sampleTrackAt(driveState.t);
+            const dropAirY = Math.max(0, driveState.airHeight ?? 0);
             fallTimer = 0.001;
             fallTrailAccum = 0;
             fallRollSign = driveState.lateral >= 0 ? 1 : -1;
             fallPos.set(
-              ff.position.x + ff.binormal.x * driveState.lateral + ff.normal.x * 0.04,
-              ff.position.y + ff.binormal.y * driveState.lateral + ff.normal.y * 0.04,
-              ff.position.z + ff.binormal.z * driveState.lateral + ff.normal.z * 0.04
+              ff.position.x + ff.binormal.x * driveState.lateral + ff.normal.x * (0.04 + dropAirY),
+              ff.position.y + ff.binormal.y * driveState.lateral + ff.normal.y * (0.04 + dropAirY),
+              ff.position.z + ff.binormal.z * driveState.lateral + ff.normal.z * (0.04 + dropAirY)
             );
             const fwdSpeed = Math.max(15, Math.abs(driveState.speed) * 0.65);
-            const outSpeed = 13.5 * fallRollSign;
+            const outSpeed = isInTrackGap(driveState.t) ? 0 : 13.5 * fallRollSign;
             fallVel.set(
               ff.tangent.x * fwdSpeed + ff.binormal.x * outSpeed + ff.normal.x * 5.8,
-              ff.tangent.y * fwdSpeed + ff.binormal.y * outSpeed + ff.normal.y * 5.8 + 4.5,
+              ff.tangent.y * fwdSpeed + ff.binormal.y * outSpeed + ff.normal.y * 5.8 + (isInTrackGap(driveState.t) ? -2.0 : 4.5),
               ff.tangent.z * fwdSpeed + ff.binormal.z * outSpeed + ff.normal.z * 5.8
             );
             fallCamPos.copy(camera.position);
@@ -1229,11 +1239,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               driftCharge: 0,
               boostTimer: 0,
               fellOff: true,
+              airborne: false,
+              airHeight: 0,
+              airVelY: 0,
             };
             audio.playFall();
             triggerFlash('damage', 0.5);
             triggerHaptic([35, 40, 80]);
-            pushToast('OFF TRACK!', 1.45);
+            pushToast(isInTrackGap(driveState.t) ? 'FELL SHORT!' : 'OFF TRACK!', 1.45);
           }
         }
       }
@@ -1328,7 +1341,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               speed: driveState.speed * speedScrub,
               wallHitTimer: Math.max(driveState.wallHitTimer, 0.09),
             };
-            ai.lateral = Math.max(-9.0, Math.min(9.0, ai.lateral + nLat * overlap * 1.15));
+            const bumpAiMax = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
+            ai.lateral = Math.max(-bumpAiMax, Math.min(bumpAiMax, ai.lateral + nLat * overlap * 1.15));
             ai.speed = ai.speed * 0.992;
 
             if (bumpCooldown <= 0 && Math.abs(driveState.speed) > 12) {
@@ -1356,8 +1370,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             if (d2 < 2.8 && d2 > 0.01) {
               const ov2 = (2.8 - d2) * 0.45;
               const nLat2 = dl2 / d2;
-              ai.lateral = Math.max(-9.0, Math.min(9.0, ai.lateral - nLat2 * ov2));
-              b.lateral = Math.max(-9.0, Math.min(9.0, b.lateral + nLat2 * ov2));
+              const aMax = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
+              const bMax = Math.max(2.5, sampleTrackAt(b.t).width * 0.5 - 1.9);
+              ai.lateral = Math.max(-aMax, Math.min(aMax, ai.lateral - nLat2 * ov2));
+              b.lateral = Math.max(-bMax, Math.min(bMax, b.lateral + nLat2 * ov2));
             }
           }
         }
@@ -1388,7 +1404,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           }
 
           p.t = ((p.t + (p.speed * dt) / totalLen) % 1 + 1) % 1;
-          p.lateral = Math.max(-9.2, Math.min(9.2, p.lateral + p.latSpeed * dt));
+          const projMaxLat = Math.max(2.5, sampleTrackAt(p.t).width * 0.5 - 1.6);
+          p.lateral = Math.max(-projMaxLat, Math.min(projMaxLat, p.lateral + p.latSpeed * dt));
 
           // Check armed collisions (mines arm after 0.65s so owner never self-hits)
           let hit = false;
@@ -1595,7 +1612,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         const aiYaw = ai.headingOffset + aiSlip;
         const cA = Math.cos(aiYaw);
         const sA = Math.sin(aiYaw);
-        const aiHopY = aiHit ? aiHit.hopY : 0;
+        const aiAirY = ai.airHeight ?? 0;
+        const aiHopY = aiAirY + (aiHit ? aiHit.hopY : 0);
 
         ent.rig.group.position.set(
           af.position.x + af.binormal.x * ai.lateral + af.normal.x * (0.04 + aiHopY),
@@ -1654,12 +1672,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         playerSpinTimer > 0 ? 1 - playerSpinTimer / Math.max(0.01, playerSpinDuration) : -1;
       const pHit =
         pSpinProgress >= 0 ? computeHitPose(pSpinProgress, playerRebootSpin, playerSpinDir) : null;
-      let pHopY = pHit ? pHit.hopY : 0;
+      const pAirY = driveState.airHeight ?? 0;
+      let pHopY = pAirY + (pHit ? pHit.hopY : 0);
       let pSquash = pHit ? pHit.squash : 0;
 
       // Crisp arcade hop + landing squash when initiating a drift
       const driftHopTimer = driveState.driftHopTimer ?? 0;
-      if (!pHit && fallTimer === 0 && respawnDropTimer === 0 && driftHopTimer > 0) {
+      if (!pHit && fallTimer === 0 && respawnDropTimer === 0 && !driveState.airborne && driftHopTimer > 0) {
         const hopFrac = 1 - driftHopTimer / DRIVE_CONSTANTS.DRIFT_HOP_DURATION;
         pHopY += Math.sin(hopFrac * Math.PI) * 0.56;
         pSquash +=
@@ -1749,6 +1768,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         // Subtle inward banking roll proportional to chassis drift slip
         if (Math.abs(visualSlip) > 0.002) {
           kartRig.group.rotateZ(visualSlip * 0.24);
+        }
+        // Dynamic pitch tilt while flying off the skybridge jump ramp
+        if (driveState.airborne) {
+          const airPitch = THREE.MathUtils.clamp(-(driveState.airVelY ?? 0) * 0.032, -0.34, 0.24);
+          kartRig.group.rotateX(airPitch);
         }
         if (pHit) {
           kartRig.group.rotateY(pHit.yaw);
@@ -1918,6 +1942,25 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           audio.playMiniTurbo(1);
           camPunchDip = 0.45;
         }
+        const jumpLaunches = driveState.jumpLaunchCounter ?? 0;
+        if (jumpLaunches > lastJumpLaunchCounter) {
+          lastJumpLaunchCounter = jumpLaunches;
+          audio.playMiniTurbo(2);
+          triggerFlash('boost', 0.42);
+          triggerHaptic([24, 18, 28]);
+          hitFovKick = Math.max(hitFovKick, 8.5);
+          kartEffects.burstAt(kartRig.group.position, 0x38e8ff, 26, 13);
+          pushToast('BIG AIR!', 1.35);
+        }
+        const jumpLands = driveState.jumpLandCounter ?? 0;
+        if (jumpLands > lastJumpLandCounter) {
+          lastJumpLandCounter = jumpLands;
+          camPunchDip = 0.85;
+          hitShakeTimer = Math.max(hitShakeTimer, 0.22);
+          triggerHaptic(22);
+          kartEffects.burstAt(kartRig.group.position, 0xfbbf24, 20, 9);
+          kartEffects.burstAt(kartRig.group.position, 0xe2e8f0, 12, 6);
+        }
         if (driveState.wallHitTimer > 0.2) {
           audio.playWallScrape();
         }
@@ -2051,12 +2094,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             controls.target.lerp(_desiredTarget, tgtK);
           }
 
-          // Smooth horizon roll following track banking (~38%) + dramatic hit Dutch-tilt kick
+          // Smooth horizon roll following steeper track banking (~50%) + dramatic hit Dutch-tilt kick
           _upVec
             .set(
-              THREE.MathUtils.lerp(0, _kartUp.x, 0.38) + _kartRight.x * hitRollKick,
-              THREE.MathUtils.lerp(1, _kartUp.y, 0.38) + _kartRight.y * hitRollKick,
-              THREE.MathUtils.lerp(0, _kartUp.z, 0.38) + _kartRight.z * hitRollKick
+              THREE.MathUtils.lerp(0, _kartUp.x, 0.5) + _kartRight.x * hitRollKick,
+              THREE.MathUtils.lerp(1, _kartUp.y, 0.5) + _kartRight.y * hitRollKick,
+              THREE.MathUtils.lerp(0, _kartUp.z, 0.5) + _kartRight.z * hitRollKick
             )
             .normalize();
           camera.up.lerp(_upVec, 1 - Math.exp(-6.5 * dt)).normalize();
@@ -2065,7 +2108,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const baseFov = 54;
           const speedBonus = Math.min(8, Math.max(0, driveState.speed / 62) * 8);
           const boostBonus = driveState.boostTimer > 0 ? 6.5 : 0;
-          const targetFov = baseFov + speedBonus + boostBonus + camPunchDip * 3.5 + hitFovKick;
+          const airFovBonus = driveState.airborne ? 5.5 : 0;
+          const targetFov = baseFov + speedBonus + boostBonus + airFovBonus + camPunchDip * 3.5 + hitFovKick;
           if (Math.abs(camera.fov - targetFov) > 0.05) {
             camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-6.5 * dt));
             camera.updateProjectionMatrix();

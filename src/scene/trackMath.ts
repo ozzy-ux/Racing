@@ -18,6 +18,7 @@ export interface TrackFrame {
   binormal: Vec3; // right unit vector (pointing outward to right edge)
   bankAngle: number; // radians, positive tilts right side down
   curvature: number; // signed horizontal curvature (rad/m)
+  width: number; // local road width (meters), varies smoothly around circuit
 }
 
 export interface TrackLandmark {
@@ -29,6 +30,8 @@ export interface TrackLandmark {
 export interface TrackMetadata {
   totalLengthMeters: number;
   trackWidthMeters: number;
+  minTrackWidthMeters: number;
+  maxTrackWidthMeters: number;
   minY: number;
   maxY: number;
   elevationSpanMeters: number;
@@ -38,8 +41,91 @@ export interface TrackMetadata {
   landmarks: TrackLandmark[];
 }
 
-export const TRACK_WIDTH = 22; // Wide Blur-style arcade racing deck (meters)
+export const TRACK_WIDTH = 22; // Nominal reference road width (meters)
 export const TRACK_DECK_THICKNESS = 4.6;
+
+/**
+ * Skybridge Gap Jump definition (shared by geometry builder, drive physics, and AI).
+ * Leading boost pad launches racers off a rising lip straight over the lower underpass chasm.
+ */
+export const TRACK_GAP_JUMP = {
+  rampStartT: 0.739,
+  gapStartT: 0.7445,
+  gapEndT: 0.755,
+  landEndT: 0.7605,
+  rampHeightMeters: 2.6,
+} as const;
+
+/**
+ * Variable hybrid width waypoints around the closed loop (cosine-blended).
+ * Wide straights for 6-kart starts & overtaking; narrow tunnel/overpass for adrenaline & speed sensation.
+ */
+const WIDTH_PROFILE: readonly { t: number; width: number }[] = [
+  { t: 0.0, width: 25.0 },   // Grand Start/Finish Citadel Straight
+  { t: 0.085, width: 24.5 }, // Start straight exit
+  { t: 0.145, width: 21.5 }, // Turn 1 / Waterfall Sweep entry
+  { t: 0.24, width: 21.5 },  // Sweeping drift zone
+  { t: 0.305, width: 17.5 }, // Fast S-curves tightening
+  { t: 0.345, width: 17.0 }, // Lower Underpass pinch
+  { t: 0.405, width: 20.5 }, // Canyon hairpin opening for drifts
+  { t: 0.505, width: 21.0 }, // West Spiral Climb
+  { t: 0.555, width: 15.8 }, // Entering Crystal Tunnel
+  { t: 0.62, width: 15.0 },  // Narrow Crystal Arch Tunnel!
+  { t: 0.68, width: 15.4 },  // Crystal Tunnel exit
+  { t: 0.725, width: 15.0 }, // Skybridge Overpass approach
+  { t: 0.765, width: 17.8 }, // Skybridge Gap Jump landing deck (generous touchdown zone!)
+  { t: 0.815, width: 20.5 }, // Downhill return arc opens up
+  { t: 0.89, width: 22.0 },  // Final sunset hairpin drift slingshot
+  { t: 0.945, width: 24.8 }, // Back onto Start/Finish straight
+];
+
+export function getTrackWidthAt(tInput: number): number {
+  const t = wrapMod(tInput, 1);
+  const n = WIDTH_PROFILE.length;
+  for (let i = 0; i < n; i++) {
+    const a = WIDTH_PROFILE[i];
+    const b = WIDTH_PROFILE[(i + 1) % n];
+    const bT = i + 1 === n ? b.t + 1 : b.t;
+    const tAdj = i + 1 === n && t < a.t ? t + 1 : t;
+    if (tAdj >= a.t && tAdj <= bT) {
+      const span = Math.max(1e-6, bT - a.t);
+      const u = (tAdj - a.t) / span;
+      // Cosine ease for silky C1 width transitions
+      const s = 0.5 - 0.5 * Math.cos(u * Math.PI);
+      return a.width + (b.width - a.width) * s;
+    }
+  }
+  return TRACK_WIDTH;
+}
+
+/**
+ * Returns whether normalized parameter `t` lies inside the open gap of the skybridge jump.
+ */
+export function isInTrackGap(tInput: number): boolean {
+  const t = wrapMod(tInput, 1);
+  return t > TRACK_GAP_JUMP.gapStartT && t < TRACK_GAP_JUMP.gapEndT;
+}
+
+/**
+ * Returns the vertical ramp offset (in meters along track normal) for the skybridge jump launch lip.
+ */
+export function getTrackRampOffsetAt(tInput: number): number {
+  const t = wrapMod(tInput, 1);
+  const { rampStartT, gapStartT, rampHeightMeters } = TRACK_GAP_JUMP;
+  if (t < rampStartT || t > gapStartT) return 0;
+  const u = (t - rampStartT) / (gapStartT - rampStartT);
+  // Crisp upward launch curve (smooth entry, punchy lip)
+  return rampHeightMeters * (u * u * (1.35 - 0.35 * u));
+}
+
+export function getLateralBounds(width: number): { halfWidth: number; maxLateral: number; fallOffLateral: number } {
+  const halfWidth = width * 0.5;
+  return {
+    halfWidth,
+    maxLateral: halfWidth - 1.75,
+    fallOffLateral: halfWidth + 0.85,
+  };
+}
 
 export interface BoostPadDef {
   id: string;
@@ -53,10 +139,10 @@ export interface BoostPadDef {
  * Strategic arcade boost pads shared by physics collision and 3D ribbon rendering.
  */
 export const BOOST_PADS: readonly BoostPadDef[] = [
-  { id: 'pad_underpass', t: 0.34, lengthMeters: 24, lateralCenter: 0, widthMeters: 7.8 },
-  { id: 'pad_spiral_exit', t: 0.515, lengthMeters: 22, lateralCenter: 3.2, widthMeters: 6.8 },
-  { id: 'pad_tunnel_out', t: 0.655, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
-  { id: 'pad_overpass', t: 0.748, lengthMeters: 24, lateralCenter: 0, widthMeters: 8.0 },
+  { id: 'pad_underpass', t: 0.34, lengthMeters: 24, lateralCenter: 0, widthMeters: 7.4 },
+  { id: 'pad_spiral_exit', t: 0.515, lengthMeters: 22, lateralCenter: 3.0, widthMeters: 6.8 },
+  { id: 'pad_tunnel_out', t: 0.655, lengthMeters: 22, lateralCenter: 0, widthMeters: 6.6 },
+  { id: 'pad_overpass', t: 0.734, lengthMeters: 24, lateralCenter: 0, widthMeters: 7.6 },
   { id: 'pad_final', t: 0.962, lengthMeters: 24, lateralCenter: 0, widthMeters: 7.8 },
 ];
 
@@ -308,8 +394,8 @@ function buildTrackCache(): TrackCache {
     cumulativeTurnRad += Math.abs(da);
   }
 
-  // Wide dual-pass curvature smoothing -> silky banking transitions (< 2 deg per 5m!)
-  const MAX_BANK_RAD = (21 * Math.PI) / 180;
+  // Wide dual-pass curvature smoothing -> silky steep arcade banking (up to 38 deg!)
+  const MAX_BANK_RAD = (38 * Math.PI) / 180;
   const smoothBank = new Array<number>(N).fill(0);
   const windowA = 20;
   for (let i = 0; i < N; i++) {
@@ -318,11 +404,11 @@ function buildTrackCache(): TrackCache {
       sum += rawCurvature[wrapMod(i + k, N)];
     }
     const avgK = sum / (windowA * 2 + 1);
-    smoothBank[i] = Math.max(-MAX_BANK_RAD, Math.min(MAX_BANK_RAD, avgK * 24 * WORLD_SCALE));
+    smoothBank[i] = Math.max(-MAX_BANK_RAD, Math.min(MAX_BANK_RAD, avgK * 40 * WORLD_SCALE));
   }
 
   const bankAngles = new Array<number>(N).fill(0);
-  const windowB = 16;
+  const windowB = 18;
   for (let i = 0; i < N; i++) {
     let sum = 0;
     for (let k = -windowB; k <= windowB; k++) {
@@ -365,9 +451,19 @@ function buildTrackCache(): TrackCache {
     return bestI / N;
   };
 
+  let minW = Infinity;
+  let maxW = -Infinity;
+  for (let i = 0; i < N; i++) {
+    const w = getTrackWidthAt(i / N);
+    if (w < minW) minW = w;
+    if (w > maxW) maxW = w;
+  }
+
   const metadata: TrackMetadata = {
     totalLengthMeters: totalLength,
     trackWidthMeters: TRACK_WIDTH,
+    minTrackWidthMeters: minW,
+    maxTrackWidthMeters: maxW,
     minY,
     maxY,
     elevationSpanMeters: maxY - minY,
@@ -460,6 +556,8 @@ export function sampleTrackAt(tInput: number): TrackFrame {
   const binormal = vNorm(vAdd(vScale(flatRight, cosB), vScale(flatUp, -sinB)));
   const normal = vNorm(vAdd(vScale(flatUp, cosB), vScale(flatRight, sinB)));
 
+  const width = getTrackWidthAt(t);
+
   return {
     t,
     distance,
@@ -469,6 +567,7 @@ export function sampleTrackAt(tInput: number): TrackFrame {
     binormal,
     bankAngle,
     curvature,
+    width,
   };
 }
 

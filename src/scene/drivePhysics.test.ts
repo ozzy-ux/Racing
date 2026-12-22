@@ -189,3 +189,48 @@ test('Tier 2 drift release triggers longer and stronger super-turbo than Tier 1'
   assert.equal(tier1.turboReleaseCounter, 1);
   assert.equal(tier2.turboReleaseCounter, 1);
 });
+
+test('skybridge gap jump launches fast kart across chasm and drops slow kart short', () => {
+  // Fast boosted run clears the gap cleanly and triggers launch + landing counters
+  let fast = createInitialDriveState(0.742);
+  fast.speed = DRIVE_CONSTANTS.BOOST_MAX_SPEED;
+  fast.boostTimer = 1.0;
+  let maxAir = 0;
+  let everAirborne = false;
+  for (let i = 0; i < 60; i++) {
+    fast = stepDrivePhysics(fast, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+    if (fast.airborne) everAirborne = true;
+    maxAir = Math.max(maxAir, fast.airHeight ?? 0);
+  }
+  assert.equal(everAirborne, true, 'expected kart to launch into airtime off the skybridge ramp');
+  assert.equal(fast.fellOff, false, 'expected boosted kart to clear the skybridge gap cleanly');
+  assert.ok(maxAir > 3.5, `expected dramatic airtime height > 3.5m, got ${maxAir.toFixed(2)}m`);
+  assert.ok((fast.jumpLaunchCounter ?? 0) >= 1, 'expected jumpLaunchCounter to increment');
+  assert.ok((fast.jumpLandCounter ?? 0) >= 1, 'expected jumpLandCounter to increment on touchdown');
+
+  // Slow crawl drops into the open chasm
+  let slow = createInitialDriveState(0.744);
+  slow.speed = 24;
+  for (let i = 0; i < 90; i++) {
+    slow = stepDrivePhysics(slow, { throttle: 0, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+    if (slow.fellOff) break;
+  }
+  assert.equal(slow.fellOff, true, 'expected slow kart to fall short in the skybridge gap');
+});
+
+test('narrow tunnel section triggers fall-off closer to centerline than wide start straight', () => {
+  // In the 15m narrow Crystal Tunnel (t = 0.62), lateral = 8.6m is past the 8.35m fall-off edge
+  let tunnel = createInitialDriveState(0.62);
+  tunnel.lateral = 8.6;
+  tunnel.speed = 30;
+  tunnel = stepDrivePhysics(tunnel, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  assert.equal(tunnel.fellOff, true, 'expected lateral 8.6m to fall off the narrow 15m crystal tunnel');
+
+  // On the 25m wide Start Straight (t = 0.04), lateral = 8.6m is safely inside the road!
+  let start = createInitialDriveState(0.04);
+  start.lateral = 8.6;
+  start.speed = 30;
+  start = stepDrivePhysics(start, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN);
+  assert.equal(start.fellOff, false, 'expected lateral 8.6m to stay safely on the wide 25m start straight');
+});
+
