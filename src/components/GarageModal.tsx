@@ -249,7 +249,7 @@ export function GarageModal({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -349,16 +349,26 @@ export function GarageModal({
       },
     };
 
+    let disposed = false;
+    let resizeRaf = 0;
+    let lastW = width;
+    let lastH = height;
     const ro = new ResizeObserver(() => {
-      const w = Math.max(container.clientWidth, 1);
-      const h = Math.max(container.clientHeight, 1);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (disposed) return;
+        const w = Math.max(container.clientWidth, 1);
+        const h = Math.max(container.clientHeight, 1);
+        if (w === lastW && h === lastH) return;
+        lastW = w;
+        lastH = h;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      });
     });
     ro.observe(container);
-
-    let disposed = false;
     let frameId = 0;
     let lastPerf = performance.now();
     let simTime = 0;
@@ -442,6 +452,7 @@ export function GarageModal({
       disposed = true;
       previewApiRef.current = null;
       cancelAnimationFrame(frameId);
+      cancelAnimationFrame(resizeRaf);
       clearTimeout(frameId);
       ro.disconnect();
       controls.removeEventListener('start', onControlStart);

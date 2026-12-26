@@ -159,10 +159,11 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const roadMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.roadAlbedo,
-    bumpMap: textures.roadBump,
-    bumpScale: 0.12,
-    roughness: 0.78,
-    metalness: 0.04,
+    normalMap: textures.roadNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: textures.roadRoughness,
+    roughness: 1.0,
+    metalness: 0.03,
   });
   materials.push(roadMat);
 
@@ -273,8 +274,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const deckMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.deckSideAlbedo,
-    roughness: 0.86,
-    metalness: 0.05,
+    roughness: 0.88,
+    metalness: 0.02,
     flatShading: true,
   });
   materials.push(deckMat);
@@ -648,7 +649,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(sGroup);
   }
 
-  // Flat kerbs are baked level into the road surface texture across the entire loop (no raised curb lip).
+  // No racing kerbs: the wooden skybridge road uses longitudinal walnut edge runner beams baked flush into the road texture.
 
   // --- 6e. Skybridge Gap Jump Launch & Landing Glowing Energy Beacons ---
   const jumpTakeoffF = sampleTrackAt(TRACK_GAP_JUMP.gapStartT);
