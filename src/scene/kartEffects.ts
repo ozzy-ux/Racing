@@ -14,6 +14,7 @@ export interface KartEffectsUpdateInput {
   boostTier?: DriftTier;
   wallHit: boolean;
   padTriggered: boolean;
+  grounded?: boolean;
   dt: number;
 }
 
@@ -36,13 +37,59 @@ interface ParticleSlot {
   color: THREE.Color;
 }
 
+function createSkidRibbonTexture(): THREE.CanvasTexture {
+  const w = 64;
+  const h = 32;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+
+  for (let y = 0; y < h; y++) {
+    const v = y / h;
+    // Soft organic longitudinal scrub variation along the tire path
+    const longNoise =
+      0.86 +
+      0.1 * Math.sin(v * Math.PI * 2 * 2) +
+      0.04 * Math.sin(v * Math.PI * 2 * 5 + 1.3);
+    for (let x = 0; x < w; x++) {
+      const u = x / (w - 1); // 0..1 across tire width
+      const edgeFade = Math.sin(Math.min(1, u / 0.18) * Math.PI * 0.5) *
+        Math.sin(Math.min(1, (1 - u) / 0.18) * Math.PI * 0.5);
+      // Realistic rubber contact profile: dual denser outer shoulders + softer inner tread
+      const shoulderL = Math.exp(-Math.pow((u - 0.28) / 0.16, 2));
+      const shoulderR = Math.exp(-Math.pow((u - 0.72) / 0.16, 2));
+      const centerTread = Math.exp(-Math.pow((u - 0.5) / 0.28, 2)) * 0.42;
+      const treadGroove = 0.88 + 0.12 * Math.sin(u * Math.PI * 10);
+      const alpha = Math.max(0, Math.min(1, edgeFade * (0.35 + (shoulderL + shoulderR) * 0.55 + centerTread) * treadGroove * longNoise));
+
+      const idx = (y * w + x) * 4;
+      d[idx] = 255;
+      d[idx + 1] = 255;
+      d[idx + 2] = 255;
+      d[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Zero-GC voxel VFX rig mounted to the scene:
  * - Rear-wheel drift sparks (cyan -> amber -> gold when mini-turbo ready)
  * - Guardrail scrape spark burst
  * - Twin exhaust boost streaks
  * - Boost-pad / turbo shockwave ring flush with the road deck
- * - Fading tire skid & cyan boost trail marks
+ * - Continuous painted tire skid & boost trail ribbons
  */
 export function createKartEffects(): KartEffectsRig {
   const group = new THREE.Group();
@@ -50,7 +97,11 @@ export function createKartEffects(): KartEffectsRig {
 
   const SPARK_COUNT = 96;
   const STREAK_COUNT = 72;
-  const MARK_COUNT = 160;
+  const MAX_RIBBON_QUADS = 960; // shared ring buffer for both rear wheels (~480 segs each)
+  const RIBBON_HOLD_SEC = 8.5;
+  const RIBBON_FADE_SEC = 4.5;
+  const RIBBON_MAX_SEC = RIBBON_HOLD_SEC + RIBBON_FADE_SEC;
+  const RIBBON_SEG_LEN = 0.72; // meters per committed quad (smooth arcs on tight drifts)
 
   // --- 1. Drift & Wall-Scrape Sparks ---
   const sparkGeom = new THREE.BoxGeometry(0.16, 0.16, 0.52);
@@ -100,27 +151,94 @@ export function createKartEffects(): KartEffectsRig {
   }));
   let streakCursor = 0;
 
-  // --- 3. Road-Flush Tire Skid & Boost Marks ---
-  const markGeom = new THREE.PlaneGeometry(0.46, 1.5);
-  markGeom.rotateX(-Math.PI * 0.5);
-  const markMat = new THREE.MeshBasicMaterial({
+  // --- 3. Continuous Painted Tire Skid & Boost Trail Ribbon ---
+  const skidTex = createSkidRibbonTexture();
+  const vertCount = MAX_RIBBON_QUADS * 4;
+  const idxCount = MAX_RIBBON_QUADS * 6;
+  const ribbonPositions = new Float32Array(vertCount * 3);
+  const ribbonColors = new Float32Array(vertCount * 4); // RGBA per vertex
+  const ribbonUVs = new Float32Array(vertCount * 2);
+  const ribbonIndices = new Uint16Array(idxCount);
+  for (let q = 0; q < MAX_RIBBON_QUADS; q++) {
+    const vBase = q * 4;
+    const iBase = q * 6;
+    ribbonIndices[iBase] = vBase;
+    ribbonIndices[iBase + 1] = vBase + 1;
+    ribbonIndices[iBase + 2] = vBase + 2;
+    ribbonIndices[iBase + 3] = vBase + 1;
+    ribbonIndices[iBase + 4] = vBase + 3;
+    ribbonIndices[iBase + 5] = vBase + 2;
+  }
+
+  const ribbonGeom = new THREE.BufferGeometry();
+  const ribbonPosAttr = new THREE.BufferAttribute(ribbonPositions, 3);
+  const ribbonColAttr = new THREE.BufferAttribute(ribbonColors, 4);
+  const ribbonUvAttr = new THREE.BufferAttribute(ribbonUVs, 2);
+  ribbonPosAttr.setUsage(THREE.DynamicDrawUsage);
+  ribbonColAttr.setUsage(THREE.DynamicDrawUsage);
+  ribbonUvAttr.setUsage(THREE.DynamicDrawUsage);
+  ribbonGeom.setAttribute('position', ribbonPosAttr);
+  ribbonGeom.setAttribute('color', ribbonColAttr);
+  ribbonGeom.setAttribute('uv', ribbonUvAttr);
+  ribbonGeom.setIndex(new THREE.BufferAttribute(ribbonIndices, 1));
+
+  const ribbonMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
+    map: skidTex,
+    vertexColors: true,
     transparent: true,
-    opacity: 0.55,
+    opacity: 1.0,
     depthWrite: false,
+    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
   });
-  const markMesh = new THREE.InstancedMesh(markGeom, markMat, MARK_COUNT);
-  markMesh.frustumCulled = false;
-  markMesh.renderOrder = 2;
+  const ribbonMesh = new THREE.Mesh(ribbonGeom, ribbonMat);
+  ribbonMesh.frustumCulled = false;
+  ribbonMesh.renderOrder = 2;
 
-  const markAges = new Float32Array(MARK_COUNT);
-  const markActive = new Uint8Array(MARK_COUNT);
-  const markMatrices = Array.from({ length: MARK_COUNT }, () => new THREE.Matrix4());
-  let markCursor = 0;
-  let markAccum = 0;
+  const quadAges = new Float32Array(MAX_RIBBON_QUADS);
+  const quadActive = new Uint8Array(MAX_RIBBON_QUADS);
+  const quadBaseAlphaA = new Float32Array(MAX_RIBBON_QUADS);
+  const quadBaseAlphaB = new Float32Array(MAX_RIBBON_QUADS);
+  let ribbonCursor = 0;
+
+  interface WheelTrailState {
+    hasPrev: boolean;
+    liveQuad: number;
+    prevPos: THREE.Vector3;
+    prevLeft: THREE.Vector3;
+    prevRight: THREE.Vector3;
+    prevColor: THREE.Color;
+    prevAlpha: number;
+    prevV: number;
+    paintRamp: number;
+  }
+  const wheelTrails: [WheelTrailState, WheelTrailState] = [
+    {
+      hasPrev: false,
+      liveQuad: -1,
+      prevPos: new THREE.Vector3(),
+      prevLeft: new THREE.Vector3(),
+      prevRight: new THREE.Vector3(),
+      prevColor: new THREE.Color(0x1e150e),
+      prevAlpha: 0,
+      prevV: 0,
+      paintRamp: 0,
+    },
+    {
+      hasPrev: false,
+      liveQuad: -1,
+      prevPos: new THREE.Vector3(),
+      prevLeft: new THREE.Vector3(),
+      prevRight: new THREE.Vector3(),
+      prevColor: new THREE.Color(0x1e150e),
+      prevAlpha: 0,
+      prevV: 0,
+      paintRamp: 0,
+    },
+  ];
 
   // --- 4. Expanding Shockwave Ring (boost pad / mini-turbo burst) ---
   const ringGeom = new THREE.RingGeometry(1.4, 2.2, 24);
@@ -166,7 +284,7 @@ export function createKartEffects(): KartEffectsRig {
   const debrisGravity = new Float32Array(DEBRIS_COUNT);
   let debrisCursor = 0;
 
-  group.add(sparkMesh, streakMesh, markMesh, shockRing, debrisMesh);
+  group.add(sparkMesh, streakMesh, ribbonMesh, shockRing, debrisMesh);
 
   // Pre-allocated scratch helpers (zero GC per frame)
   const _mat4 = new THREE.Matrix4();
@@ -176,14 +294,18 @@ export function createKartEffects(): KartEffectsRig {
   const _pos = new THREE.Vector3();
   const _dir = new THREE.Vector3();
   const _zAxis = new THREE.Vector3(0, 0, 1);
-  const _basis = new THREE.Matrix4();
-  const _leftVec = new THREE.Vector3();
+  const _wheelPos = new THREE.Vector3();
+  const _moveDir = new THREE.Vector3();
+  const _sideAxis = new THREE.Vector3();
+  const _currLeft = new THREE.Vector3();
+  const _currRight = new THREE.Vector3();
   const _colCyan = new THREE.Color(0x38e8ff);
   const _colGold = new THREE.Color(0xfbbf24);
   const _colWhite = new THREE.Color(0xf8fafc);
   const _colCoral = new THREE.Color(0xff6b4a);
-  const _colSkid = new THREE.Color(0x0b1222);
+  const _colSkid = new THREE.Color(0x1f140d);
   const _tmpColor = new THREE.Color();
+  const _markCol = new THREE.Color();
 
   // Initialize hidden matrices so nothing flashes at world origin
   for (let i = 0; i < SPARK_COUNT; i++) {
@@ -194,21 +316,15 @@ export function createKartEffects(): KartEffectsRig {
     streakMesh.setMatrixAt(i, _zeroMat4);
     streakMesh.setColorAt(i, _colCyan);
   }
-  for (let i = 0; i < MARK_COUNT; i++) {
-    markMesh.setMatrixAt(i, _zeroMat4);
-    markMesh.setColorAt(i, _colSkid);
-  }
   for (let i = 0; i < DEBRIS_COUNT; i++) {
     debrisMesh.setMatrixAt(i, _zeroMat4);
     debrisMesh.setColorAt(i, _colGold);
   }
   sparkMesh.instanceMatrix.needsUpdate = true;
   streakMesh.instanceMatrix.needsUpdate = true;
-  markMesh.instanceMatrix.needsUpdate = true;
   debrisMesh.instanceMatrix.needsUpdate = true;
   if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
   if (streakMesh.instanceColor) streakMesh.instanceColor.needsUpdate = true;
-  if (markMesh.instanceColor) markMesh.instanceColor.needsUpdate = true;
   if (debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
 
   let prevBoosting = false;
@@ -322,6 +438,67 @@ export function createKartEffects(): KartEffectsRig {
     }
   };
 
+  const writeQuad = (
+    q: number,
+    aL: THREE.Vector3,
+    aR: THREE.Vector3,
+    bL: THREE.Vector3,
+    bR: THREE.Vector3,
+    r0: number,
+    g0: number,
+    b0: number,
+    a0: number,
+    r1: number,
+    g1: number,
+    b1: number,
+    a1: number,
+    v0: number,
+    v1: number
+  ) => {
+    const vBase = q * 4;
+    const pOff = vBase * 3;
+    ribbonPositions[pOff] = aL.x;
+    ribbonPositions[pOff + 1] = aL.y;
+    ribbonPositions[pOff + 2] = aL.z;
+    ribbonPositions[pOff + 3] = aR.x;
+    ribbonPositions[pOff + 4] = aR.y;
+    ribbonPositions[pOff + 5] = aR.z;
+    ribbonPositions[pOff + 6] = bL.x;
+    ribbonPositions[pOff + 7] = bL.y;
+    ribbonPositions[pOff + 8] = bL.z;
+    ribbonPositions[pOff + 9] = bR.x;
+    ribbonPositions[pOff + 10] = bR.y;
+    ribbonPositions[pOff + 11] = bR.z;
+
+    const cOff = vBase * 4;
+    ribbonColors[cOff] = r0;
+    ribbonColors[cOff + 1] = g0;
+    ribbonColors[cOff + 2] = b0;
+    ribbonColors[cOff + 3] = a0;
+    ribbonColors[cOff + 4] = r0;
+    ribbonColors[cOff + 5] = g0;
+    ribbonColors[cOff + 6] = b0;
+    ribbonColors[cOff + 7] = a0;
+    ribbonColors[cOff + 8] = r1;
+    ribbonColors[cOff + 9] = g1;
+    ribbonColors[cOff + 10] = b1;
+    ribbonColors[cOff + 11] = a1;
+    ribbonColors[cOff + 12] = r1;
+    ribbonColors[cOff + 13] = g1;
+    ribbonColors[cOff + 14] = b1;
+    ribbonColors[cOff + 15] = a1;
+
+    const uOff = vBase * 2;
+    ribbonUVs[uOff] = 0;
+    ribbonUVs[uOff + 1] = v0;
+    ribbonUVs[uOff + 2] = 1;
+    ribbonUVs[uOff + 3] = v0;
+    ribbonUVs[uOff + 4] = 0;
+    ribbonUVs[uOff + 5] = v1;
+    ribbonUVs[uOff + 6] = 1;
+    ribbonUVs[uOff + 7] = v1;
+  };
+
   const reset = () => {
     ringLife = 0;
     shockRing.visible = false;
@@ -334,9 +511,23 @@ export function createKartEffects(): KartEffectsRig {
       streaks[i].active = false;
       streakMesh.setMatrixAt(i, _zeroMat4);
     }
-    for (let i = 0; i < MARK_COUNT; i++) {
-      markActive[i] = 0;
-      markMesh.setMatrixAt(i, _zeroMat4);
+    for (let q = 0; q < MAX_RIBBON_QUADS; q++) {
+      quadActive[q] = 0;
+      quadAges[q] = 0;
+      quadBaseAlphaA[q] = 0;
+      quadBaseAlphaB[q] = 0;
+      const cOff = q * 16;
+      ribbonColors[cOff + 3] = 0;
+      ribbonColors[cOff + 7] = 0;
+      ribbonColors[cOff + 11] = 0;
+      ribbonColors[cOff + 15] = 0;
+    }
+    for (const wt of wheelTrails) {
+      wt.hasPrev = false;
+      wt.liveQuad = -1;
+      wt.prevAlpha = 0;
+      wt.paintRamp = 0;
+      wt.prevV = 0;
     }
     for (let i = 0; i < DEBRIS_COUNT; i++) {
       debris[i].active = false;
@@ -344,7 +535,7 @@ export function createKartEffects(): KartEffectsRig {
     }
     sparkMesh.instanceMatrix.needsUpdate = true;
     streakMesh.instanceMatrix.needsUpdate = true;
-    markMesh.instanceMatrix.needsUpdate = true;
+    ribbonColAttr.needsUpdate = true;
     debrisMesh.instanceMatrix.needsUpdate = true;
   };
 
@@ -361,6 +552,7 @@ export function createKartEffects(): KartEffectsRig {
       boostTier = 0,
       wallHit,
       padTriggered,
+      grounded = true,
       dt,
     } = input;
     const absSpeed = Math.abs(speed);
@@ -448,34 +640,126 @@ export function createKartEffects(): KartEffectsRig {
       streakAccum = 0;
     }
 
-    // Drop fading tire marks flush on road during drift or boost
-    if ((drifting || boosting) && absSpeed > 15) {
-      markAccum += dt * absSpeed;
-      if (markAccum >= 1.25) {
-        markAccum = 0;
-        _leftVec.copy(right).negate();
-        _basis.makeBasis(_leftVec, up, fwd);
-        _quat.setFromRotationMatrix(_basis);
-        const markCol = boosting ? _colCyan : _colSkid;
-        for (const side of [-1, 1]) {
-          const idx = markCursor;
-          markCursor = (markCursor + 1) % MARK_COUNT;
-          _pos
-            .copy(pos)
-            .addScaledVector(fwd, -1.25)
-            .addScaledVector(right, side * 1.05)
-            .addScaledVector(up, 0.09);
-          _scale.set(boosting ? 1.15 : 0.95, 1, 1);
-          markMatrices[idx].compose(_pos, _quat, _scale);
-          markAges[idx] = 0;
-          markActive[idx] = 1;
-          markMesh.setMatrixAt(idx, markMatrices[idx]);
-          markMesh.setColorAt(idx, markCol);
-        }
-        if (markMesh.instanceColor) markMesh.instanceColor.needsUpdate = true;
-      }
+    // Continuous painted tire skid & boost trail ribbons glued to both rear wheels
+    const shouldPaint = grounded && (drifting || boosting) && absSpeed > 14;
+    let ribbonPosDirty = false;
+    let ribbonColDirty = false;
+    let ribbonUvDirty = false;
+
+    const chargeRatio = Math.min(1, driftCharge / 1.8);
+    // Warm dark charcoal-brown rubber on oak planks during drift; aqua glow ribbon when boosting
+    if (boosting && !drifting) {
+      _markCol.copy(_colCyan);
+    } else if (boosting && drifting) {
+      _markCol.copy(_colSkid).lerp(_colCyan, 0.52);
     } else {
-      markAccum = 0;
+      _markCol.copy(_colSkid);
+    }
+    const targetAlpha = boosting && !drifting ? 0.48 : 0.64 + chargeRatio * 0.2;
+    const halfWidth = boosting && !drifting ? 0.26 : 0.27 + chargeRatio * 0.08;
+
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? -1 : 1;
+      const wt = wheelTrails[s];
+      _wheelPos
+        .copy(pos)
+        .addScaledVector(fwd, -1.25)
+        .addScaledVector(right, side * 1.04)
+        .addScaledVector(up, 0.055);
+
+      if (!shouldPaint) {
+        if (wt.hasPrev) {
+          // Softly taper off the final live quad's tail edge to alpha 0 before ending the strip
+          if (wt.liveQuad >= 0) {
+            const q = wt.liveQuad;
+            quadBaseAlphaB[q] = 0;
+            const cOff = q * 16;
+            ribbonColors[cOff + 11] = 0;
+            ribbonColors[cOff + 15] = 0;
+            ribbonColDirty = true;
+          }
+          wt.hasPrev = false;
+          wt.liveQuad = -1;
+          wt.prevAlpha = 0;
+          wt.paintRamp = 0;
+        }
+        continue;
+      }
+
+      if (!wt.hasPrev || _wheelPos.distanceToSquared(wt.prevPos) > 56) {
+        // Begin a new continuous strip cleanly anchored at the rear wheel (with soft feathered start)
+        wt.hasPrev = true;
+        wt.liveQuad = -1;
+        wt.paintRamp = 0;
+        wt.prevPos.copy(_wheelPos);
+        wt.prevLeft.copy(_wheelPos).addScaledVector(right, -halfWidth);
+        wt.prevRight.copy(_wheelPos).addScaledVector(right, halfWidth);
+        wt.prevColor.copy(_markCol);
+        wt.prevAlpha = 0;
+        wt.prevV = 0;
+        continue;
+      }
+
+      _moveDir.subVectors(_wheelPos, wt.prevPos);
+      const dist = _moveDir.length();
+      if (dist < 0.08) continue;
+
+      _moveDir.multiplyScalar(1 / dist);
+      _sideAxis.crossVectors(_moveDir, up);
+      if (_sideAxis.lengthSq() < 0.001) {
+        _sideAxis.copy(right);
+      } else {
+        _sideAxis.normalize();
+      }
+      // Subtle blend with tire body right-axis so hard drifts smear slightly wider
+      _currLeft.copy(_wheelPos).addScaledVector(_sideAxis, -halfWidth);
+      _currRight.copy(_wheelPos).addScaledVector(_sideAxis, halfWidth);
+
+      wt.paintRamp = Math.min(1, wt.paintRamp + dist * 0.95);
+      const currAlpha = targetAlpha * wt.paintRamp;
+      const currV = wt.prevV + dist * 0.35;
+
+      // Allocate a fresh live quad connected directly to the previous committed edge
+      if (wt.liveQuad < 0) {
+        wt.liveQuad = ribbonCursor;
+        ribbonCursor = (ribbonCursor + 1) % MAX_RIBBON_QUADS;
+      }
+      const q = wt.liveQuad;
+      writeQuad(
+        q,
+        wt.prevLeft,
+        wt.prevRight,
+        _currLeft,
+        _currRight,
+        wt.prevColor.r,
+        wt.prevColor.g,
+        wt.prevColor.b,
+        wt.prevAlpha,
+        _markCol.r,
+        _markCol.g,
+        _markCol.b,
+        currAlpha,
+        wt.prevV,
+        currV
+      );
+      quadActive[q] = 1;
+      quadAges[q] = 0;
+      quadBaseAlphaA[q] = wt.prevAlpha;
+      quadBaseAlphaB[q] = currAlpha;
+      ribbonPosDirty = true;
+      ribbonColDirty = true;
+      ribbonUvDirty = true;
+
+      // Commit the quad once it reaches target segment length so arcs follow tight hairpins smoothly
+      if (dist >= RIBBON_SEG_LEN) {
+        wt.prevPos.copy(_wheelPos);
+        wt.prevLeft.copy(_currLeft);
+        wt.prevRight.copy(_currRight);
+        wt.prevColor.copy(_markCol);
+        wt.prevAlpha = currAlpha;
+        wt.prevV = currV;
+        wt.liveQuad = -1;
+      }
     }
 
     // Advance sparks
@@ -535,18 +819,36 @@ export function createKartEffects(): KartEffectsRig {
     if (streakDirty) streakMesh.instanceMatrix.needsUpdate = true;
     if (streakColorDirty && streakMesh.instanceColor) streakMesh.instanceColor.needsUpdate = true;
 
-    // Fade old tire marks gradually
-    let markDirty = false;
-    for (let i = 0; i < MARK_COUNT; i++) {
-      if (!markActive[i]) continue;
-      markAges[i] += dt;
-      if (markAges[i] > 3.6) {
-        markActive[i] = 0;
-        markMesh.setMatrixAt(i, _zeroMat4);
-        markDirty = true;
+    // Gradually fade aging tire-mark ribbon quads smoothly to zero
+    for (let q = 0; q < MAX_RIBBON_QUADS; q++) {
+      if (!quadActive[q]) continue;
+      // Keep the currently stretching live quads fresh until committed
+      if (q === wheelTrails[0].liveQuad || q === wheelTrails[1].liveQuad) continue;
+      quadAges[q] += dt;
+      const age = quadAges[q];
+      if (age >= RIBBON_MAX_SEC) {
+        quadActive[q] = 0;
+        const cOff = q * 16;
+        ribbonColors[cOff + 3] = 0;
+        ribbonColors[cOff + 7] = 0;
+        ribbonColors[cOff + 11] = 0;
+        ribbonColors[cOff + 15] = 0;
+        ribbonColDirty = true;
+      } else if (age > RIBBON_HOLD_SEC) {
+        const fade = 1 - (age - RIBBON_HOLD_SEC) / RIBBON_FADE_SEC;
+        const a0 = quadBaseAlphaA[q] * fade;
+        const a1 = quadBaseAlphaB[q] * fade;
+        const cOff = q * 16;
+        ribbonColors[cOff + 3] = a0;
+        ribbonColors[cOff + 7] = a0;
+        ribbonColors[cOff + 11] = a1;
+        ribbonColors[cOff + 15] = a1;
+        ribbonColDirty = true;
       }
     }
-    if (markDirty) markMesh.instanceMatrix.needsUpdate = true;
+    if (ribbonPosDirty) ribbonPosAttr.needsUpdate = true;
+    if (ribbonColDirty) ribbonColAttr.needsUpdate = true;
+    if (ribbonUvDirty) ribbonUvAttr.needsUpdate = true;
 
     // Animate shockwave ring
     if (ringLife > 0) {
@@ -604,8 +906,9 @@ export function createKartEffects(): KartEffectsRig {
       sparkMat.dispose();
       streakGeom.dispose();
       streakMat.dispose();
-      markGeom.dispose();
-      markMat.dispose();
+      skidTex.dispose();
+      ribbonGeom.dispose();
+      ribbonMat.dispose();
       ringGeom.dispose();
       ringMat.dispose();
       debrisGeom.dispose();

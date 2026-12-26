@@ -2009,6 +2009,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         boostTier: driveState.lastBoostTier ?? 0,
         wallHit: !isFallingNow && driveState.wallHitTimer > 0,
         padTriggered,
+        grounded: !isFallingNow && pHopY < 0.14,
         dt,
       });
 
