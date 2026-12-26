@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createSeededRandom, fbm2D, range } from './seededRandom';
+import { createSeededRandom, fbm2D, hash2D, range } from './seededRandom';
 import {
   sampleTrackArray,
   sampleTrackAt,
@@ -46,10 +46,12 @@ interface IslandSpec {
 const GRASS = new THREE.Color(0xa8c56a);
 const GRASS_DARK = new THREE.Color(0x86a84e);
 const GRASS_RIM = new THREE.Color(0x93b45a);
-const ROCK_LIT = new THREE.Color(0xe0b06a);
-const ROCK = new THREE.Color(0xc99252);
-const ROCK_MID = new THREE.Color(0xb07a42);
-const ROCK_DARK = new THREE.Color(0x8a5a32);
+const ROCK_LIT = new THREE.Color(0xf3d2a0);
+const ROCK = new THREE.Color(0xd7a45c);
+const ROCK_MID = new THREE.Color(0xb57c40);
+const ROCK_DARK = new THREE.Color(0x8d5a30);
+const ROCK_DEEP = new THREE.Color(0x6e4526);
+const SUN_DIR = new THREE.Vector3(0.48, 0.52, -0.7).normalize();
 const TRUNK = 0x8a6240;
 const BARE = 0x9a7350;
 const CANOPY = [0xf0c14a, 0xe3923a, 0xd4653c, 0xe8b24a, 0xc9843a];
@@ -59,8 +61,6 @@ const CLOUD = 0xf7fbff;
 const WATER_DEEP = 0x2f7eaa;
 const WATER_BRIGHT = 0x7ec4de;
 const FOAM = 0xf4fbff;
-
-const WATERFALL_LIP = 0.9;
 
 const WATERFALL_VERT = `
   varying vec2 vUv;
@@ -145,55 +145,180 @@ function pushBand(
   }
 }
 
-function ringPoint(angle: number, radius: number, y: number): THREE.Vector3 {
-  return new THREE.Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
+function pushFacetBand(
+  positions: number[],
+  upper: THREE.Vector3[],
+  lower: THREE.Vector3[],
+  radius: number,
+  depth: number,
+  seed: number,
+  bandIndex: number
+): void {
+  const segments = upper.length;
+  const center = new THREE.Vector3();
+  for (let i = 0; i < segments; i++) {
+    const j = (i + 1) % segments;
+    const a = upper[i];
+    const b = upper[j];
+    const c = lower[i];
+    const d = lower[j];
+    center.copy(a).add(b).add(c).add(d).multiplyScalar(0.25);
+    const radial = Math.hypot(center.x, center.z) || 1;
+    const push = (hash2D(i, bandIndex, seed + 61) - 0.4) * radius * 0.07;
+    const lift = (hash2D(i + 3, bandIndex, seed + 73) - 0.5) * depth * 0.035;
+    center.x += (center.x / radial) * push;
+    center.z += (center.z / radial) * push;
+    center.y += lift;
+    // Same outward winding as the old quad split, now broken into four tilted faces.
+    pushTri(positions, a, b, center);
+    pushTri(positions, b, d, center);
+    pushTri(positions, d, c, center);
+    pushTri(positions, c, a, center);
+  }
+}
+
+function angleDistance(a: number, b: number): number {
+  let d = Math.abs(a - b) % (Math.PI * 2);
+  if (d > Math.PI) d = Math.PI * 2 - d;
+  return d;
+}
+
+function buttressMask(angle: number, seed: number): number {
+  let mask = 0;
+  for (let k = 0; k < 3; k++) {
+    const center = hash2D(k, 5, seed + 80) * Math.PI * 2;
+    const width = 0.42 + hash2D(k, 8, seed + 91) * 0.26;
+    const lobe = Math.max(0, 1 - angleDistance(angle, center) / width);
+    mask = Math.max(mask, lobe * lobe);
+  }
+  return mask;
+}
+
+function outlineNoise(angle: number, seed: number, frequency: number, salt: number): number {
+  return fbm2D(Math.cos(angle) * frequency, Math.sin(angle) * frequency, 3, seed + salt);
+}
+
+/** Grass-rim radius at an angle, used to hang the waterfall on the lip. */
+function islandLipRadius(radius: number, seed: number, angle: number): number {
+  const lobe = outlineNoise(angle, seed, 1.55, 20);
+  const rimScale = 0.96 + (lobe - 0.5) * 0.24;
+  return radius * rimScale * 1.02;
+}
+
+function cliffRadiusScale(depthT: number): number {
+  const keys = [
+    [0, 0.98],
+    [0.14, 0.99],
+    [0.3, 0.93],
+    [0.48, 0.76],
+    [0.64, 0.54],
+    [0.8, 0.34],
+    [0.92, 0.16],
+    [1, 0.04],
+  ];
+  const t = THREE.MathUtils.clamp(depthT, 0, 1);
+  for (let i = 1; i < keys.length; i++) {
+    if (t <= keys[i][0]) {
+      const span = keys[i][0] - keys[i - 1][0];
+      const u = span <= 0 ? 0 : (t - keys[i - 1][0]) / span;
+      return THREE.MathUtils.lerp(keys[i - 1][1], keys[i][1], u);
+    }
+  }
+  return 0.04;
+}
+
+function buildCliffRing(
+  segments: number,
+  radius: number,
+  seed: number,
+  ringIndex: number,
+  yBase: number,
+  radiusScale: number,
+  radialJitter: number,
+  heightJitter: number,
+  buttress: number
+): THREE.Vector3[] {
+  const points: THREE.Vector3[] = [];
+  const step = (Math.PI * 2) / segments;
+  for (let i = 0; i < segments; i++) {
+    const twist = (hash2D(i, ringIndex, seed + 17) - 0.5) * step * 0.42;
+    const angle = (i / segments) * Math.PI * 2 + twist;
+    const lobe = outlineNoise(angle, seed, 1.55 + ringIndex * 0.16, 20 + ringIndex * 13);
+    const chip = hash2D(i, ringIndex + 4, seed + 29);
+    const facet = i % 2 === 0 ? 1.04 : 0.955;
+    const scale = Math.max(
+      0.05,
+      radiusScale + (lobe - 0.5) * radialJitter + (chip - 0.5) * radialJitter * 0.5 + buttressMask(angle, seed) * buttress
+    );
+    const r = radius * scale * facet;
+    const y =
+      yBase +
+      (outlineNoise(angle, seed, 2.05, 40 + ringIndex * 7) - 0.5) * heightJitter +
+      (hash2D(i, ringIndex + 11, seed + 5) - 0.5) * heightJitter * 0.4;
+    points.push(new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r));
+  }
+  return points;
 }
 
 function buildIslandGeometry(radius: number, depth: number, segments: number, seed: number): THREE.BufferGeometry {
+  const lipDrop = radius * 0.048;
   const grassRim: THREE.Vector3[] = [];
   const lip: THREE.Vector3[] = [];
-  const shoulder: THREE.Vector3[] = [];
-  const waist: THREE.Vector3[] = [];
-  const belly: THREE.Vector3[] = [];
-  const topCenter = new THREE.Vector3(0, radius * 0.04, 0);
-  const tip = new THREE.Vector3(
-    (fbm2D(0.4, 1.1, 2, seed + 7) - 0.5) * radius * 0.28,
-    -depth,
-    (fbm2D(1.3, 0.2, 2, seed + 11) - 0.5) * radius * 0.28
+  const inner: THREE.Vector3[] = [];
+  const topCenter = new THREE.Vector3(
+    (hash2D(2, 1, seed) - 0.5) * radius * 0.06,
+    radius * 0.03,
+    (hash2D(4, 3, seed) - 0.5) * radius * 0.06
   );
-  const lipDrop = radius * 0.055;
 
   for (let i = 0; i < segments; i++) {
-    const a = (i / segments) * Math.PI * 2;
-    const rimNoise = 0.72 + fbm2D(Math.cos(a) * 1.9, Math.sin(a) * 1.9, 3, seed) * 0.42;
-    const r = radius * rimNoise;
-    const topY = (fbm2D(Math.cos(a) * 2.2, Math.sin(a) * 2.2, 2, seed + 19) - 0.4) * radius * 0.09;
-    grassRim.push(ringPoint(a, r * 1.04, topY));
-    lip.push(ringPoint(a, r * 0.96, topY - lipDrop));
-
-    const shoulderNoise = 0.7 + fbm2D(Math.cos(a) * 2.4, Math.sin(a) * 2.4, 2, seed + 31) * 0.2;
-    shoulder.push(ringPoint(a, radius * shoulderNoise, -depth * 0.22));
-
-    const waistNoise = 0.46 + fbm2D(Math.cos(a) * 2.6, Math.sin(a) * 2.6, 2, seed + 39) * 0.22;
-    waist.push(ringPoint(a, radius * waistNoise, -depth * 0.46));
-
-    const bellyNoise = 0.24 + fbm2D(Math.cos(a) * 2.8, Math.sin(a) * 2.8, 2, seed + 47) * 0.18;
-    belly.push(ringPoint(a, radius * bellyNoise, -depth * 0.68));
+    const angle = (i / segments) * Math.PI * 2;
+    const lobe = outlineNoise(angle, seed, 1.55, 20);
+    const chip = hash2D(i, 1, seed + 9);
+    const rimScale = 0.96 + (lobe - 0.5) * 0.24 + (chip - 0.5) * 0.06;
+    const topY = topCenter.y + (outlineNoise(angle, seed, 2.2, 19) - 0.5) * radius * 0.035;
+    const rimR = radius * rimScale;
+    grassRim.push(new THREE.Vector3(Math.cos(angle) * rimR, topY, Math.sin(angle) * rimR));
+    lip.push(new THREE.Vector3(Math.cos(angle) * rimR * 0.985, topY - lipDrop, Math.sin(angle) * rimR * 0.985));
+    const innerR = rimR * 0.5;
+    inner.push(
+      new THREE.Vector3(
+        Math.cos(angle) * innerR,
+        topCenter.y + (hash2D(i, 6, seed) - 0.5) * radius * 0.012,
+        Math.sin(angle) * innerR
+      )
+    );
   }
+
+  const brow = buildCliffRing(segments, radius, seed, 2, -depth * 0.14, 0.99, 0.16, depth * 0.04, 0.06);
+  const shelf = buildCliffRing(segments, radius, seed, 3, -depth * 0.3, 0.93, 0.15, depth * 0.045, 0.05);
+  const waist = buildCliffRing(segments, radius, seed, 4, -depth * 0.48, 0.76, 0.14, depth * 0.04, 0.035);
+  const haunch = buildCliffRing(segments, radius, seed, 5, -depth * 0.64, 0.54, 0.12, depth * 0.035, 0.02);
+  const belly = buildCliffRing(segments, radius, seed, 6, -depth * 0.8, 0.34, 0.1, depth * 0.03, 0.015);
+  const toe = buildCliffRing(segments, radius, seed, 7, -depth * 0.92, 0.16, 0.07, depth * 0.025, 0);
+  const tip = new THREE.Vector3(
+    (fbm2D(0.4, 1.1, 2, seed + 7) - 0.5) * radius * 0.22,
+    -depth,
+    (fbm2D(1.3, 0.2, 2, seed + 11) - 0.5) * radius * 0.22
+  );
 
   const positions: number[] = [];
   for (let i = 0; i < segments; i++) {
     const j = (i + 1) % segments;
     // Angle increases toward +Z, which is clockwise from above, so reverse the grass cap winding.
-    pushTri(positions, topCenter, grassRim[j], grassRim[i]);
+    pushTri(positions, topCenter, inner[j], inner[i]);
   }
+  pushBand(positions, inner, grassRim);
   pushBand(positions, grassRim, lip);
-  pushBand(positions, lip, shoulder);
-  pushBand(positions, shoulder, waist);
-  pushBand(positions, waist, belly);
+  pushFacetBand(positions, lip, brow, radius, depth, seed, 1);
+  pushFacetBand(positions, brow, shelf, radius, depth, seed, 2);
+  pushFacetBand(positions, shelf, waist, radius, depth, seed, 3);
+  pushFacetBand(positions, waist, haunch, radius, depth, seed, 4);
+  pushFacetBand(positions, haunch, belly, radius, depth, seed, 5);
+  pushFacetBand(positions, belly, toe, radius, depth, seed, 6);
   for (let i = 0; i < segments; i++) {
     const j = (i + 1) % segments;
-    pushTri(positions, belly[i], belly[j], tip);
+    pushTri(positions, toe[i], toe[j], tip);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -201,19 +326,21 @@ function buildIslandGeometry(radius: number, depth: number, segments: number, se
   const flat = toFlat(geo);
   const scratch = new THREE.Color();
   paintFaces(flat, (x, y, z, nx, ny, nz) => {
-    const jitter = fbm2D(x * 0.05, z * 0.05 + y * 0.03, 2, seed + 3);
-    if (ny > 0.42 && y > -radius * 0.02) {
+    const jitter = fbm2D(x * 0.07, z * 0.07 + y * 0.04, 2, seed + 3);
+    if (ny > 0.62 && y > radius * 0.004) {
       scratch.copy(jitter > 0.55 ? GRASS : GRASS_DARK);
       return scratch;
     }
-    if (y > -lipDrop * 1.35) {
+    if (y > -lipDrop * 0.45 && ny > 0.35) {
       scratch.copy(jitter > 0.5 ? GRASS_RIM : GRASS);
       return scratch;
     }
-    const light = nx * 0.42 + ny * 0.28 + nz * -0.62;
-    const shade = THREE.MathUtils.clamp(0.58 + light * 0.28 + (jitter - 0.5) * 0.22, 0.32, 1);
-    scratch.copy(ROCK_MID).lerp(ROCK_LIT, shade);
-    if (ny < -0.35) scratch.lerp(ROCK_DARK, 0.28);
+    const light = nx * SUN_DIR.x + ny * SUN_DIR.y + nz * SUN_DIR.z;
+    const shade = THREE.MathUtils.clamp((light + 0.28) / 1.05 + (jitter - 0.5) * 0.14, 0, 1);
+    if (shade > 0.62) scratch.copy(ROCK).lerp(ROCK_LIT, (shade - 0.62) / 0.38);
+    else if (shade > 0.34) scratch.copy(ROCK_MID).lerp(ROCK, (shade - 0.34) / 0.28);
+    else scratch.copy(ROCK_DEEP).lerp(ROCK_DARK, shade / 0.34);
+    if (ny < -0.28) scratch.lerp(ROCK_DARK, 0.12);
     return scratch;
   });
   flat.computeBoundingSphere();
@@ -276,6 +403,20 @@ function createBoulder(size: number, rng: () => number, boulderMat: THREE.Materi
   return new THREE.Mesh(geo, boulderMat);
 }
 
+function createCliffChunk(size: number, rng: () => number, chunkMat: THREE.Material): THREE.Mesh {
+  const geo = toFlat(new THREE.IcosahedronGeometry(size, 0));
+  geo.scale(1.2, 0.7 + rng() * 0.35, 0.82 + rng() * 0.28);
+  const scratch = new THREE.Color();
+  paintFaces(geo, (_x, _y, _z, nx, ny, nz) => {
+    const light = nx * SUN_DIR.x + ny * SUN_DIR.y + nz * SUN_DIR.z;
+    const shade = THREE.MathUtils.clamp((light + 0.2) / 1.0, 0, 1);
+    if (shade > 0.55) scratch.copy(ROCK).lerp(ROCK_LIT, (shade - 0.55) / 0.45);
+    else scratch.copy(ROCK_DEEP).lerp(ROCK_MID, shade / 0.55);
+    return scratch;
+  });
+  return new THREE.Mesh(geo, chunkMat);
+}
+
 function createCloud(width: number, rng: () => number, cloudMat: THREE.Material): THREE.Group {
   const g = new THREE.Group();
   const puffs = 6 + Math.floor(rng() * 3);
@@ -320,18 +461,18 @@ function buildFloatingIsland(
   const islandGroup = new THREE.Group();
   islandGroup.position.set(spec.x, spec.y, spec.z);
 
-  const segments = spec.tier === 'horizon' ? 7 : spec.tier === 'hero' ? 8 : 7;
+  const segments = spec.tier === 'horizon' ? 11 : spec.tier === 'hero' ? 16 : 13;
   const geom = buildIslandGeometry(spec.radius, spec.depth, segments, spec.seed);
   disposables.geoms.push(geom);
   islandGroup.add(new THREE.Mesh(geom, islandMat));
 
-  const cliffRocks = spec.tier === 'horizon' ? 2 : spec.tier === 'hero' ? 5 : 3;
+  const cliffRocks = spec.tier === 'horizon' ? 3 : spec.tier === 'hero' ? 7 : 4;
   for (let i = 0; i < cliffRocks; i++) {
     const a = rng() * Math.PI * 2;
-    const drop = range(rng, 0.18, 0.5);
+    const drop = range(rng, 0.16, 0.62);
     const y = -spec.depth * drop;
-    const surface = spec.radius * (0.74 - drop * 0.34);
-    const rock = createBoulder(range(rng, spec.radius * 0.04, spec.radius * 0.07), rng, boulderMat);
+    const surface = spec.radius * cliffRadiusScale(drop) * range(rng, 0.99, 1.04);
+    const rock = createCliffChunk(range(rng, spec.radius * 0.045, spec.radius * 0.085), rng, islandMat);
     rock.position.set(Math.cos(a) * surface, y, Math.sin(a) * surface);
     rock.rotation.set(rng(), rng() * Math.PI, rng());
     islandGroup.add(rock);
@@ -371,10 +512,11 @@ function buildFloatingIsland(
     const angle = spec.waterfallAngle ?? 0;
     const dirX = Math.cos(angle);
     const dirZ = Math.sin(angle);
-    const lx = dirX * spec.radius * WATERFALL_LIP;
-    const lz = dirZ * spec.radius * WATERFALL_LIP;
+    const lipR = islandLipRadius(spec.radius, spec.seed, angle);
+    const lx = dirX * lipR;
+    const lz = dirZ * lipR;
     const yaw = Math.atan2(dirX, dirZ);
-    const topY = -spec.radius * 0.05;
+    const topY = -spec.radius * 0.02;
     const wfGeom = new THREE.PlaneGeometry(width, drop, 1, 1);
     disposables.geoms.push(wfGeom);
 
@@ -391,7 +533,7 @@ function buildFloatingIsland(
     islandGroup.add(wfA, wfB);
 
     const lipRock = createBoulder(width * 0.42, rng, boulderMat);
-    lipRock.position.set(lx - dirX * width * 0.35, -spec.radius * 0.02, lz - dirZ * width * 0.35);
+    lipRock.position.set(lx - dirX * width * 0.85, spec.radius * 0.02, lz - dirZ * width * 0.85);
     islandGroup.add(lipRock);
 
     const splashCount = spec.tier === 'horizon' ? 2 : 4;
@@ -722,8 +864,9 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const wfAngle = wfIsland.waterfallAngle ?? 0;
   const wfDirX = Math.cos(wfAngle);
   const wfDirZ = Math.sin(wfAngle);
-  const wfLipX = wfIsland.x + wfDirX * wfIsland.radius * WATERFALL_LIP;
-  const wfLipZ = wfIsland.z + wfDirZ * wfIsland.radius * WATERFALL_LIP;
+  const wfLipR = islandLipRadius(wfIsland.radius, wfIsland.seed, wfAngle);
+  const wfLipX = wfIsland.x + wfDirX * wfLipR;
+  const wfLipZ = wfIsland.z + wfDirZ * wfLipR;
   const anchors: ScenicAnchors = {
     sanctumPos: new THREE.Vector3(-55 * S, 78 * S, -62 * S),
     waterfallCamPos: new THREE.Vector3(
