@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ChevronDown, ChevronUp, Compass, Pause, Play } from 'lucide-react';
+import { ChevronDown, ChevronUp, Compass, Pause, Play, Warehouse } from 'lucide-react';
 import { CameraMode } from '../scene/SkyTrackViewport';
 import { LIGHTING_MOODS, LightingMood } from '../scene/skyAndLighting';
 
@@ -16,6 +16,7 @@ interface ControlDockProps {
   onLightingMoodChange: (mood: LightingMood) => void;
   onTogglePlay: () => void;
   onToggleAutoTour: () => void;
+  onOpenGarage: () => void;
   onScrub: (t: number) => void;
   onToggleCollapsed: () => void;
 }
@@ -44,6 +45,7 @@ export const ControlDock = memo(function ControlDock({
   onLightingMoodChange,
   onTogglePlay,
   onToggleAutoTour,
+  onOpenGarage,
   onScrub,
   onToggleCollapsed,
 }: ControlDockProps) {
@@ -154,6 +156,16 @@ export const ControlDock = memo(function ControlDock({
             >
               <Compass className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Tour</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenGarage}
+              title="Open Vehicle Garage (G)"
+              className="flex items-center gap-1.5 rounded-md border border-cyan-400/35 bg-cyan-400/12 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-400/22 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
+            >
+              <Warehouse className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Garage</span>
             </button>
           </div>
         </div>

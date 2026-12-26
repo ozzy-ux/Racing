@@ -1,0 +1,537 @@
+import * as THREE from 'three';
+import {
+  BuiltDriftVehicle,
+  get3DDefaultPaint,
+  get3DModelBuilder,
+} from './driftModelsCore.js';
+import {
+  createVoxelKartRig,
+  KartAnimState,
+  VOXEL_ANIMALS,
+  VoxelKartRig,
+} from './voxelCharacters';
+
+export type VehicleClass = 'compact' | 'medium' | 'heavy';
+
+export interface DriftVehicleMeta {
+  id: string;
+  name: string;
+  nameFa: string;
+  vehicleClass: VehicleClass;
+  classLabel: string;
+  defaultPaintHex: string;
+  onTrackDefault: boolean;
+  stats: {
+    speed: number;
+    drift: number;
+    weight: number;
+  };
+}
+
+export interface PaintSwatch {
+  hex: string;
+  label: string;
+}
+
+export interface RacerMeta {
+  id: string;
+  name: string;
+  primaryColor: number;
+  isDriftVehicle: boolean;
+  vehicleClass?: VehicleClass;
+}
+
+export interface ExtendedKartRig extends VoxelKartRig {
+  isDriftVehicle: boolean;
+  setPaintColor?: (hex: string) => void;
+}
+
+export const DRIFT_VEHICLES: DriftVehicleMeta[] = [
+  // Default 6 on-track racers (sporty, iconic drift silhouette mix)
+  {
+    id: 'compact-hatch',
+    name: 'Compact Hatch',
+    nameFa: 'هاچ‌بک شهری',
+    vehicleClass: 'compact',
+    classLabel: 'Compact',
+    defaultPaintHex: '#3ba4e6',
+    onTrackDefault: true,
+    stats: { speed: 80, drift: 92, weight: 50 },
+  },
+  {
+    id: 'rally-coupe',
+    name: 'Rally Coupe',
+    nameFa: 'کوپه‌ی رالی',
+    vehicleClass: 'compact',
+    classLabel: 'Compact',
+    defaultPaintHex: '#eaecef',
+    onTrackDefault: true,
+    stats: { speed: 94, drift: 90, weight: 58 },
+  },
+  {
+    id: 'street-kart',
+    name: 'Street Kart',
+    nameFa: 'کارت خیابانی',
+    vehicleClass: 'compact',
+    classLabel: 'Compact',
+    defaultPaintHex: '#f28c38',
+    onTrackDefault: true,
+    stats: { speed: 86, drift: 98, weight: 36 },
+  },
+  {
+    id: 'beach-buggy',
+    name: 'Beach Buggy',
+    nameFa: 'باگی ساحلی',
+    vehicleClass: 'compact',
+    classLabel: 'Compact',
+    defaultPaintHex: '#35c4b8',
+    onTrackDefault: true,
+    stats: { speed: 84, drift: 88, weight: 42 },
+  },
+  {
+    id: 'police-sedan',
+    name: 'Police Sedan',
+    nameFa: 'پلیس رهگیر',
+    vehicleClass: 'medium',
+    classLabel: 'Medium',
+    defaultPaintHex: '#383d46',
+    onTrackDefault: true,
+    stats: { speed: 92, drift: 82, weight: 74 },
+  },
+  {
+    id: 'taxi-sedan',
+    name: 'Taxi Sedan',
+    nameFa: 'تاکسی دریفت',
+    vehicleClass: 'medium',
+    classLabel: 'Medium',
+    defaultPaintHex: '#eea544',
+    onTrackDefault: true,
+    stats: { speed: 82, drift: 84, weight: 68 },
+  },
+
+  // Stored in Garage (10 additional drift vehicles ready to equip & race)
+  {
+    id: 'micro-kei',
+    name: 'Micro Kei',
+    nameFa: 'کوچولوی ژاپنی',
+    vehicleClass: 'compact',
+    classLabel: 'Compact',
+    defaultPaintHex: '#8cc248',
+    onTrackDefault: false,
+    stats: { speed: 74, drift: 95, weight: 38 },
+  },
+  {
+    id: 'pink-lowrider',
+    name: 'Pink Lowrider',
+    nameFa: 'لورایدر صورتی',
+    vehicleClass: 'medium',
+    classLabel: 'Medium',
+    defaultPaintHex: '#e85f9d',
+    onTrackDefault: false,
+    stats: { speed: 84, drift: 86, weight: 70 },
+  },
+  {
+    id: 'pizza-pickup',
+    name: 'Pizza Pickup',
+    nameFa: 'وانت پیک پیتزا',
+    vehicleClass: 'medium',
+    classLabel: 'Medium',
+    defaultPaintHex: '#df4d36',
+    onTrackDefault: false,
+    stats: { speed: 78, drift: 76, weight: 76 },
+  },
+  {
+    id: 'surfer-van',
+    name: 'Surfer Van',
+    nameFa: 'ون موج‌سوار',
+    vehicleClass: 'medium',
+    classLabel: 'Medium',
+    defaultPaintHex: '#3b849b',
+    onTrackDefault: false,
+    stats: { speed: 72, drift: 70, weight: 82 },
+  },
+  {
+    id: 'taco-van',
+    name: 'Taco Truck',
+    nameFa: 'فودتراک تاکو',
+    vehicleClass: 'medium',
+    classLabel: 'Medium',
+    defaultPaintHex: '#eba144',
+    onTrackDefault: false,
+    stats: { speed: 68, drift: 66, weight: 86 },
+  },
+  {
+    id: 'short-school-bus',
+    name: 'School Bus',
+    nameFa: 'مینی‌اتوبوس مدرسه',
+    vehicleClass: 'heavy',
+    classLabel: 'Heavy',
+    defaultPaintHex: '#f2c138',
+    onTrackDefault: false,
+    stats: { speed: 66, drift: 60, weight: 98 },
+  },
+  {
+    id: 'mini-firetruck',
+    name: 'Mini Firetruck',
+    nameFa: 'آتش‌نشانی کوچولو',
+    vehicleClass: 'heavy',
+    classLabel: 'Heavy',
+    defaultPaintHex: '#cf2438',
+    onTrackDefault: false,
+    stats: { speed: 76, drift: 64, weight: 96 },
+  },
+  {
+    id: 'ice-cream-truck',
+    name: 'Ice Cream Truck',
+    nameFa: 'ون بستنی‌فروشی',
+    vehicleClass: 'heavy',
+    classLabel: 'Heavy',
+    defaultPaintHex: '#8fe0c6',
+    onTrackDefault: false,
+    stats: { speed: 68, drift: 68, weight: 90 },
+  },
+  {
+    id: 'mini-ambulance',
+    name: 'Mini Ambulance',
+    nameFa: 'آمبولانس شهری',
+    vehicleClass: 'heavy',
+    classLabel: 'Heavy',
+    defaultPaintHex: '#edf0f4',
+    onTrackDefault: false,
+    stats: { speed: 80, drift: 66, weight: 92 },
+  },
+  {
+    id: 'mini-tractor',
+    name: 'Mini Tractor',
+    nameFa: 'تراکتور دریفت',
+    vehicleClass: 'heavy',
+    classLabel: 'Heavy',
+    defaultPaintHex: '#f0bd32',
+    onTrackDefault: false,
+    stats: { speed: 62, drift: 78, weight: 100 },
+  },
+];
+
+export const DEFAULT_PLAYER_VEHICLE_ID = 'rally-coupe';
+
+export const DEFAULT_RACE_VEHICLE_IDS = DRIFT_VEHICLES.filter((v) => v.onTrackDefault).map((v) => v.id);
+
+export const BASE_PAINT_SWATCHES: PaintSwatch[] = [
+  { hex: '#3ba4e6', label: 'Azure' },
+  { hex: '#8cc248', label: 'Lime' },
+  { hex: '#35c4b8', label: 'Teal' },
+  { hex: '#f28c38', label: 'Orange' },
+  { hex: '#e63946', label: 'Rally Red' },
+  { hex: '#f2b705', label: 'Drift Gold' },
+  { hex: '#e85f9d', label: 'Pink' },
+  { hex: '#eaecef', label: 'White' },
+  { hex: '#383d46', label: 'Graphite' },
+];
+
+export function getSwatchesForVehicle(defaultHex: string): PaintSwatch[] {
+  const lower = defaultHex.toLowerCase();
+  const primary = BASE_PAINT_SWATCHES.find((s) => s.hex.toLowerCase() === lower);
+  const rest = BASE_PAINT_SWATCHES.filter((s) => s.hex.toLowerCase() !== lower);
+  return [
+    { hex: defaultHex, label: primary ? `${primary.label} (Default)` : 'Default' },
+    ...rest,
+  ];
+}
+
+export function hexStringToNumber(hex: string): number {
+  const cleaned = hex.replace('#', '').trim();
+  const num = Number.parseInt(cleaned, 16);
+  return Number.isFinite(num) ? num : 0x3ba4e6;
+}
+
+export function isDriftVehicleId(id: string): boolean {
+  return DRIFT_VEHICLES.some((v) => v.id === id);
+}
+
+export function isValidRacerId(id: string): boolean {
+  return isDriftVehicleId(id) || VOXEL_ANIMALS.some((a) => a.id === id);
+}
+
+export function getDriftVehicleMeta(id: string): DriftVehicleMeta | undefined {
+  return DRIFT_VEHICLES.find((v) => v.id === id);
+}
+
+export function getRacerMeta(id: string, paintHex?: string): RacerMeta {
+  const drift = getDriftVehicleMeta(id);
+  if (drift) {
+    const activeHex = paintHex || drift.defaultPaintHex;
+    return {
+      id: drift.id,
+      name: drift.name,
+      primaryColor: hexStringToNumber(activeHex),
+      isDriftVehicle: true,
+      vehicleClass: drift.vehicleClass,
+    };
+  }
+  const animal = VOXEL_ANIMALS.find((a) => a.id === id) ?? VOXEL_ANIMALS[0];
+  return {
+    id: animal.id,
+    name: animal.name,
+    primaryColor: animal.primaryColor,
+    isDriftVehicle: false,
+  };
+}
+
+function createSoftShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.08, size / 2, size / 2, size * 0.48);
+    g.addColorStop(0, 'rgba(6, 10, 22, 0.56)');
+    g.addColorStop(0.55, 'rgba(6, 10, 22, 0.24)');
+    g.addColorStop(1, 'rgba(6, 10, 22, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createDriftKartRig(
+  vehicleId: string,
+  options?: { paintHex?: string; maxAnisotropy?: number }
+): ExtendedKartRig {
+  const meta = getDriftVehicleMeta(vehicleId) ?? DRIFT_VEHICLES[0];
+  const resolvedId = meta.id;
+  const builder = get3DModelBuilder(resolvedId);
+  if (!builder) {
+    const fallback = createVoxelKartRig('fox');
+    return { ...fallback, isDriftVehicle: false };
+  }
+
+  const paintHex = options?.paintHex || get3DDefaultPaint(resolvedId);
+  const built: BuiltDriftVehicle = builder({
+    paintHex,
+    maxAnisotropy: options?.maxAnisotropy ?? 4,
+  });
+
+  const group = new THREE.Group();
+  group.name = `DriftVehicle_${resolvedId}`;
+
+  // Normalize footprint to harmonize cleanly with the 22 m Aether Circuit track & shield dome
+  const baseScale =
+    meta.vehicleClass === 'heavy' ? 1.24 : meta.vehicleClass === 'medium' ? 1.38 : 1.46;
+
+  const squashPivot = new THREE.Group();
+  squashPivot.scale.setScalar(baseScale);
+  group.add(squashPivot);
+
+  // Measure bounds so tires sit flush at y = 0 and rear FX align to bumper
+  built.root.updateMatrixWorld(true);
+  const bbox = new THREE.Box3().setFromObject(built.root);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  bbox.getSize(size);
+  bbox.getCenter(center);
+
+  built.root.position.y = -bbox.min.y;
+  squashPivot.add(built.root);
+
+  // Soft radial contact shadow flush with the road deck
+  const shadowTex = createSoftShadowTexture();
+  const shadowW = Math.max(2.1, size.x * 1.28);
+  const shadowL = Math.max(2.8, size.z * 1.24);
+  const shadowGeom = new THREE.PlaneGeometry(shadowW, shadowL);
+  shadowGeom.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.92,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const blobShadow = new THREE.Mesh(shadowGeom, shadowMat);
+  blobShadow.position.set(0, 0.03, center.z * 0.15);
+  blobShadow.renderOrder = 1;
+  squashPivot.add(blobShadow);
+
+  // Lightweight arcade boost flames + brake glow bars (since optimizeVehicle bakes atlas emissives)
+  const rearZ = bbox.min.z - 0.02;
+  const tailY = Math.max(0.42, size.y * 0.36);
+  const flameGeom = new THREE.ConeGeometry(0.11, 0.56, 7);
+  flameGeom.rotateX(-Math.PI / 2);
+  const flameMat = new THREE.MeshBasicMaterial({
+    color: 0x38e8ff,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flameOffsetX = Math.max(0.28, size.x * 0.22);
+  const flameL = new THREE.Mesh(flameGeom, flameMat);
+  const flameR = new THREE.Mesh(flameGeom, flameMat);
+  flameL.position.set(flameOffsetX, 0.28, rearZ - 0.26);
+  flameR.position.set(-flameOffsetX, 0.28, rearZ - 0.26);
+  flameL.visible = false;
+  flameR.visible = false;
+  built.bodyTiltGroup.add(flameL, flameR);
+
+  const brakeGeom = new THREE.BoxGeometry(Math.max(0.24, size.x * 0.18), 0.1, 0.06);
+  const brakeMat = new THREE.MeshBasicMaterial({
+    color: 0xff2b45,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const brakeOffsetX = Math.max(0.42, size.x * 0.33);
+  const brakeL = new THREE.Mesh(brakeGeom, brakeMat);
+  const brakeR = new THREE.Mesh(brakeGeom, brakeMat);
+  brakeL.position.set(brakeOffsetX, tailY, rearZ - 0.01);
+  brakeR.position.set(-brakeOffsetX, tailY, rearZ - 0.01);
+  brakeL.visible = false;
+  brakeR.visible = false;
+  built.bodyTiltGroup.add(brakeL, brakeR);
+
+  const baseBodyY = built.bodyTiltGroup.position.y;
+  const baseBodyRotX = built.bodyTiltGroup.rotation.x;
+  const baseBodyRotZ = built.bodyTiltGroup.rotation.z;
+
+  const update = (s: KartAnimState) => {
+    const absSpeed = Math.min(1.5, Math.abs(s.speedRatio));
+    const isFalling = Boolean(s.falling);
+    const hitAmt = s.hitIntensity ?? 0;
+    const panic = isFalling ? 1 : hitAmt;
+    const squash = s.squash ?? 0;
+    const airH = s.airHeight ?? 0;
+
+    // Squash & stretch matching voxelCharacters.ts
+    const sx = baseScale * (1 + squash * 0.24);
+    const sy = baseScale * Math.max(0.68, 1 - squash * 0.26);
+    const sz = baseScale * (1 + squash * 0.16);
+    squashPivot.scale.set(sx, sy, sz);
+
+    // Wheel spin & steering (local +Z = forward, +X = left, right turn = +steerAngle -> negative Y)
+    for (let i = 0; i < built.allWheelSpinGroups.length; i++) {
+      built.allWheelSpinGroups[i].rotation.x = s.wheelSpin;
+    }
+    const wheelSteer = panic > 0.1 ? Math.sin(s.time * 24) * 0.4 * panic : -s.steerAngle * 0.85;
+    for (let i = 0; i < built.frontWheels.length; i++) {
+      built.frontWheels[i].rotation.y = wheelSteer;
+    }
+
+    // Dynamic chassis body roll, squat/dive, and engine rumble
+    const kBody = 1 - Math.exp(-12 * Math.max(0.001, s.dt));
+    const driftSlip = s.driftSlip ?? 0;
+    const driftCharge = s.driftCharge ?? 0;
+    const vib =
+      panic > 0.05
+        ? Math.sin(s.time * 34) * 0.05 * panic
+        : absSpeed > 0.04
+          ? Math.sin(s.wheelSpin * 0.65) * 0.012 * absSpeed
+          : Math.sin(s.time * 2.4) * 0.008;
+
+    built.bodyTiltGroup.position.y = baseBodyY + vib;
+    const targetRollZ =
+      panic > 0.05
+        ? Math.sin(s.time * 22) * 0.18 * panic
+        : -s.steerAngle * 0.14 + driftSlip * 0.22;
+    const targetPitchX =
+      panic > 0.05
+        ? -0.14 * panic
+        : s.boosting
+          ? -0.055
+          : s.braking
+            ? 0.048
+            : s.drifting
+              ? -0.025
+              : 0;
+
+    built.bodyTiltGroup.rotation.z = THREE.MathUtils.lerp(
+      built.bodyTiltGroup.rotation.z,
+      baseBodyRotZ + targetRollZ,
+      kBody
+    );
+    built.bodyTiltGroup.rotation.x = THREE.MathUtils.lerp(
+      built.bodyTiltGroup.rotation.x,
+      baseBodyRotX + targetPitchX,
+      kBody
+    );
+
+    // Contact shadow tracks altitude
+    if (isFalling) {
+      blobShadow.visible = false;
+    } else {
+      blobShadow.visible = true;
+      const shScale = 1 / (1 + airH * 0.14);
+      blobShadow.scale.set(shScale, shScale, 1);
+      blobShadow.position.y = 0.03 - (airH / baseScale) * 0.94;
+      shadowMat.opacity = Math.max(0.14, 0.92 - airH * 0.13);
+    }
+
+    // Turbo flames & drift charge glow feedback
+    const showFlames = s.boosting || (s.drifting && driftCharge > 0.12);
+    flameL.visible = showFlames;
+    flameR.visible = showFlames;
+    if (showFlames) {
+      const flicker = 0.85 + Math.sin(s.time * 48) * 0.25;
+      if (s.boosting) {
+        flameMat.color.setHex(0x38e8ff);
+        flameMat.opacity = 0.88;
+        flameL.scale.set(1.15, 1.15, (1.55 + absSpeed * 0.4) * flicker);
+        flameR.scale.set(1.15, 1.15, (1.55 + absSpeed * 0.4) * flicker);
+      } else {
+        flameMat.color.setHex(driftCharge >= 0.85 ? 0xe0f7ff : driftCharge >= 0.45 ? 0xfbbf24 : 0x38e8ff);
+        flameMat.opacity = 0.65;
+        const sc = 0.65 + driftCharge * 0.55;
+        flameL.scale.set(sc, sc, sc * 1.1 * flicker);
+        flameR.scale.set(sc, sc, sc * 1.1 * flicker);
+      }
+    }
+
+    // Brake light glow bars
+    const showBrake = Boolean(s.braking && !isFalling);
+    brakeL.visible = showBrake;
+    brakeR.visible = showBrake;
+    if (showBrake) {
+      brakeMat.opacity = 0.88;
+    }
+  };
+
+  const dispose = () => {
+    built.dispose();
+    shadowTex.dispose();
+    shadowGeom.dispose();
+    shadowMat.dispose();
+    flameGeom.dispose();
+    flameMat.dispose();
+    brakeGeom.dispose();
+    brakeMat.dispose();
+  };
+
+  return {
+    group,
+    animalId: resolvedId,
+    isDriftVehicle: true,
+    update,
+    setExpression: () => {
+      // Drift vehicles do not use animal facial expressions
+    },
+    setPaintColor: (hex: string) => {
+      built.setPaintColor(hex);
+    },
+    dispose,
+  };
+}
+
+export function createAnyKartRig(
+  id: string,
+  options?: { paintHex?: string; maxAnisotropy?: number }
+): ExtendedKartRig {
+  if (isDriftVehicleId(id)) {
+    return createDriftKartRig(id, options);
+  }
+  const rig = createVoxelKartRig(id);
+  return { ...rig, isDriftVehicle: false };
+}

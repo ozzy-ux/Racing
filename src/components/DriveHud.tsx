@@ -10,16 +10,16 @@ import {
   RotateCcw,
   Shield,
   Trophy,
-  Users,
   Volume2,
   VolumeX,
+  Warehouse,
   Waves,
   Wrench,
   Zap,
 } from 'lucide-react';
 import { DriveTelemetry, PowerUpActions } from '../scene/SkyTrackViewport';
 import { DRIVE_CONSTANTS, DriveInput, getDriftTier } from '../scene/drivePhysics';
-import { VOXEL_ANIMALS } from '../scene/voxelCharacters';
+import { getRacerMeta } from '../scene/driftVehicles';
 import {
   getPlayerPositionOrdinal,
   MAX_INVENTORY_SLOTS,
@@ -31,10 +31,11 @@ import { TrackMinimap } from './TrackMinimap';
 interface DriveHudProps {
   telemetry: DriveTelemetry;
   driverId: string;
+  paintColor?: string;
   muted: boolean;
   touchInputRef: MutableRefObject<DriveInput>;
   powerUpActionRef: MutableRefObject<PowerUpActions | null>;
-  onSelectDriver: (id: string) => void;
+  onOpenGarage: () => void;
   onToggleMute: () => void;
   onReset: () => void;
 }
@@ -73,14 +74,14 @@ const hexColor = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
 export function DriveHud({
   telemetry,
   driverId,
+  paintColor,
   muted,
   touchInputRef,
   powerUpActionRef,
-  onSelectDriver,
+  onOpenGarage,
   onToggleMute,
   onReset,
 }: DriveHudProps) {
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [held, setHeld] = useState({ left: false, right: false, gas: false, brakeDrift: false });
 
@@ -92,7 +93,7 @@ export function DriveHud({
     return () => mq?.removeEventListener?.('change', check);
   }, []);
 
-  const currentDriver = VOXEL_ANIMALS.find((a) => a.id === driverId) ?? VOXEL_ANIMALS[0];
+  const currentDriver = getRacerMeta(driverId, paintColor);
 
   const syncTouch = (next: typeof held) => {
     setHeld(next);
@@ -315,61 +316,23 @@ export function DriveHud({
         rivals={telemetry.rivals}
       />
 
-      {/* Top-Right Compact Driver Switcher + Mute + Reset */}
+      {/* Top-Right Garage Button + Mute + Reset */}
       <div className="pointer-events-auto fixed right-4 top-4 z-20 flex items-center gap-2 sm:right-6 sm:top-5">
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setPickerOpen((p) => !p)}
-            aria-expanded={pickerOpen}
-            aria-label="Choose driver character"
-            className="flex items-center gap-2 rounded-lg border border-white/14 bg-[#0b1224]/90 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#13203d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
-          >
-            <span
-              className="h-3 w-3 rounded-sm border border-white/25"
-              style={{ backgroundColor: hexColor(currentDriver.primaryColor) }}
-              aria-hidden="true"
-            />
-            <span>{currentDriver.name}</span>
-            <Users className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-          </button>
-
-          {pickerOpen && (
-            <div
-              role="listbox"
-              aria-label="Voxel Zoo drivers"
-              className="absolute right-0 top-full mt-2 grid w-[240px] grid-cols-2 gap-1 rounded-xl border border-white/14 bg-[#0b1224]/95 p-2 shadow-2xl shadow-black/60"
-            >
-              {VOXEL_ANIMALS.map((animal) => {
-                const active = animal.id === driverId;
-                return (
-                  <button
-                    key={animal.id}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onClick={() => {
-                      onSelectDriver(animal.id);
-                      setPickerOpen(false);
-                    }}
-                    className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-cyan-400 text-[#071022]'
-                        : 'text-slate-200 hover:bg-white/10'
-                    }`}
-                  >
-                    <span
-                      className="h-3 w-3 shrink-0 rounded-sm border border-black/25"
-                      style={{ backgroundColor: hexColor(animal.primaryColor) }}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{animal.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={onOpenGarage}
+          title="Open Vehicle Garage (G)"
+          aria-label="Open vehicle garage"
+          className="flex items-center gap-2 rounded-lg border border-white/14 bg-[#0b1224]/90 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#13203d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
+        >
+          <span
+            className="h-3 w-3 rounded-sm border border-white/25"
+            style={{ backgroundColor: hexColor(currentDriver.primaryColor) }}
+            aria-hidden="true"
+          />
+          <span>{currentDriver.name}</span>
+          <Warehouse className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+        </button>
 
         <button
           type="button"

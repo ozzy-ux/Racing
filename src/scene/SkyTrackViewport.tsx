@@ -8,7 +8,13 @@ import { buildWorldEnvironment } from './worldBuilder';
 import { createSkyAndLighting, LIGHTING_MOODS, LightingMood } from './skyAndLighting';
 import { getLateralBounds, getTrackMetadata, isInTrackGap, sampleTrackAt, WORLD_SCALE } from './trackMath';
 import { createInitialDriveState, DRIVE_CONSTANTS, DriveInput, stepDrivePhysics } from './drivePhysics';
-import { createVoxelKartRig, VOXEL_ANIMALS, VoxelKartRig } from './voxelCharacters';
+import {
+  createAnyKartRig,
+  DRIFT_VEHICLES,
+  ExtendedKartRig,
+  getRacerMeta,
+  hexStringToNumber,
+} from './driftVehicles';
 import { createKartEffects } from './kartEffects';
 import { createRaceAudio } from './raceAudio';
 import {
@@ -99,6 +105,8 @@ export interface SkyTrackViewportProps {
   cameraMode: CameraMode;
   lightingMood: LightingMood;
   driverId: string;
+  paintColor?: string;
+  garageOpen?: boolean;
   isPlaying: boolean;
   scrubTarget: number | null;
   touchInputRef: MutableRefObject<DriveInput>;
@@ -147,6 +155,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   cameraMode,
   lightingMood,
   driverId,
+  paintColor,
+  garageOpen = false,
   isPlaying,
   scrubTarget,
   touchInputRef,
@@ -166,6 +176,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     cameraMode,
     lightingMood,
     driverId,
+    paintColor,
+    garageOpen,
     isPlaying,
     scrubTarget,
     resetCounter,
@@ -179,6 +191,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   stateRef.current.cameraMode = cameraMode;
   stateRef.current.lightingMood = lightingMood;
   stateRef.current.driverId = driverId;
+  stateRef.current.paintColor = paintColor;
+  stateRef.current.garageOpen = garageOpen;
   stateRef.current.isPlaying = isPlaying;
   stateRef.current.scrubTarget = scrubTarget;
   stateRef.current.resetCounter = resetCounter;
@@ -193,11 +207,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     cameraMode,
     lightingMood,
     driverId,
+    paintColor,
     resetCounter,
     needsPresetMove: true,
     transitionActive: false,
     applyMoodFn: null as null | ((m: LightingMood) => void),
-    swapDriverFn: null as null | ((id: string) => void),
+    swapDriverFn: null as null | ((id: string, paintHex?: string) => void),
+    setPaintFn: null as null | ((hex: string) => void),
     resetDriveFn: null as null | (() => void),
   });
 
@@ -217,9 +233,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   useEffect(() => {
     if (appliedRef.current.driverId !== driverId) {
       appliedRef.current.driverId = driverId;
-      appliedRef.current.swapDriverFn?.(driverId);
+      appliedRef.current.paintColor = paintColor;
+      appliedRef.current.swapDriverFn?.(driverId, paintColor);
+    } else if (appliedRef.current.paintColor !== paintColor && paintColor) {
+      appliedRef.current.paintColor = paintColor;
+      appliedRef.current.setPaintFn?.(paintColor);
     }
-  }, [driverId]);
+  }, [driverId, paintColor]);
 
   useEffect(() => {
     if (appliedRef.current.resetCounter !== resetCounter) {
@@ -321,8 +341,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       });
     };
 
-    // Mount active Voxel Zoo kart driver, shield dome, VFX rig, and procedural audio engine
-    let kartRig: VoxelKartRig = createVoxelKartRig(stateRef.current.driverId);
+    // Mount active Drift Vehicle (or Classic Voxel Kart), shield dome, VFX rig, and procedural audio engine
+    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 4);
+    let kartRig: ExtendedKartRig = createAnyKartRig(stateRef.current.driverId, {
+      paintHex: stateRef.current.paintColor,
+      maxAnisotropy,
+    });
     let playerShieldDome = createShieldDome();
     kartRig.group.add(playerShieldDome);
     const kartEffects = createKartEffects();
@@ -351,15 +375,15 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const pickupVisuals = createPickupVisualSet(pickupSpawns);
     scene.add(pickupVisuals.group);
 
-    // Mount 5 AI rival karts (never duplicating player driver)
-    const aiRoster = VOXEL_ANIMALS.map((a) => ({
-      driverId: a.id,
-      name: a.name,
-      primaryColor: a.primaryColor,
+    // Mount 5 AI rival drift vehicles (ordered with the 6 default track racers first, never duplicating player)
+    const aiRoster = DRIFT_VEHICLES.map((v) => ({
+      driverId: v.id,
+      name: v.name,
+      primaryColor: hexStringToNumber(v.defaultPaintHex),
     }));
     interface AiEntity {
       state: AiRacerState;
-      rig: VoxelKartRig;
+      rig: ExtendedKartRig;
       shieldDome: THREE.Mesh;
       spinTimer: number;
       spinDuration: number;
@@ -381,7 +405,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       clearAiEntities();
       const states = createAiRacers(aiRoster, playerDriverId);
       aiEntities = states.map((st) => {
-        const rig = createVoxelKartRig(st.driverId);
+        const rig = createAnyKartRig(st.driverId, { maxAnisotropy });
         const shieldDome = createShieldDome();
         rig.group.add(shieldDome);
         scene.add(rig.group);
@@ -518,7 +542,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     };
 
     const getSnapshots = (): RaceRacerSnapshot[] => {
-      const playerMeta = VOXEL_ANIMALS.find((a) => a.id === stateRef.current.driverId) ?? VOXEL_ANIMALS[0];
+      const playerMeta = getRacerMeta(stateRef.current.driverId, stateRef.current.paintColor);
       const snaps: RaceRacerSnapshot[] = [
         {
           id: 'player',
@@ -823,20 +847,23 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       };
     }
 
-    const swapDriver = (nextId: string) => {
+    const swapDriver = (nextId: string, paintHex?: string) => {
       scene.remove(kartRig.group);
       disposeObject3D(playerShieldDome);
       kartRig.dispose();
-      kartRig = createVoxelKartRig(nextId);
+      kartRig = createAnyKartRig(nextId, { paintHex, maxAnisotropy });
       playerShieldDome = createShieldDome();
       kartRig.group.add(playerShieldDome);
       scene.add(kartRig.group);
-      // Avoid duplicating player's chosen animal among AI rivals
+      // Avoid duplicating player's chosen vehicle among AI rivals
       if (aiEntities.some((e) => e.state.driverId === nextId)) {
         buildAiEntities(nextId);
       }
     };
     appliedRef.current.swapDriverFn = swapDriver;
+    appliedRef.current.setPaintFn = (hex: string) => {
+      kartRig.setPaintColor?.(hex);
+    };
 
     const resetDrive = () => {
       driveState = createInitialDriveState(0.015);
@@ -1012,6 +1039,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (stateRef.current.garageOpen) return;
       const key = e.key.toLowerCase();
       if (stateRef.current.cameraMode === 'drive') {
         if (key === ' ' || key.startsWith('arrow')) {
@@ -1141,9 +1169,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       const kDrift = keys.has(' ') || keys.has('shift');
       const touch = touchInputRef.current;
 
-      const rawThrottle = Math.max(kThrottle, touch.throttle);
+      const garagePaused = stateRef.current.garageOpen;
+      const rawThrottle = garagePaused ? 0 : Math.max(kThrottle, touch.throttle);
       let countdownStep: 3 | 2 | 1 | 0 | null = null;
-      if (mode === 'drive') {
+      if (mode === 'drive' && !garagePaused) {
         if (countdownTimer > 0) {
           const stepNow = Math.min(3, Math.ceil(countdownTimer)) as 3 | 2 | 1;
           countdownStep = stepNow;
@@ -1165,7 +1194,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           countdownStep = goFlashTimer > 0 ? 0 : null;
         }
       }
-      const countdownHold = mode === 'drive' && countdownTimer > 0;
+      const countdownHold = mode === 'drive' && (countdownTimer > 0 || garagePaused);
 
       const driveInput: DriveInput =
         mode === 'drive' && !countdownHold && !raceFinished
@@ -2003,7 +2032,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       prevBoosting = isBoostingNow;
 
       audio.update({
-        active: mode === 'drive' && !isFallingNow,
+        active: mode === 'drive' && !isFallingNow && !garagePaused,
         speedRatio: countdownHold ? rawThrottle * 0.42 : driveState.speed / 62,
         drifting: isDriftingNow && !isFallingNow,
         driftCharge: driveState.driftCharge,

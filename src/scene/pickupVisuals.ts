@@ -389,7 +389,7 @@ export function createPickupVisualSet(
  * Translucent glowing Fresnel-style crystalline shield dome mounted on any shielded kart.
  */
 export function createShieldDome(): THREE.Mesh {
-  const geom = new THREE.IcosahedronGeometry(2.65, 1);
+  const geom = new THREE.IcosahedronGeometry(2.95, 1);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0x67e8f9) },
@@ -423,6 +423,7 @@ export function createShieldDome(): THREE.Mesh {
     side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geom, mat);
+  mesh.position.y = 0.92;
   mesh.visible = false;
   mesh.renderOrder = 6;
   return mesh;

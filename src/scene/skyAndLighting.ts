@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { WORLD_SCALE } from './trackMath';
 
 export type LightingMood = 'twilight' | 'daybreak' | 'starlight' | 'rainforest';
@@ -265,6 +266,15 @@ export function createSkyAndLighting(
   rimLight.position.set(-m.sunDir[0] * 360, 140, -m.sunDir[2] * 360);
   scene.add(rimLight);
 
+  // Lightweight procedural studio IBL so metallic rims, trim, and windows on drift vehicles reflect brightly
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironment();
+  const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+  scene.environment = envTarget.texture;
+  scene.environmentIntensity = 0.52;
+  roomEnv.dispose();
+  pmremGenerator.dispose();
+
   const applyMood = (mood: LightingMood, r: THREE.WebGLRenderer) => {
     const cfg = LIGHTING_MOODS[mood];
     skyMat.uniforms.uZenith.value.setHex(cfg.zenithColor);
@@ -308,6 +318,8 @@ export function createSkyAndLighting(
       skyMat.uniforms.uTime.value = time;
     },
     dispose: () => {
+      scene.environment = null;
+      envTarget.dispose();
       skyGeo.dispose();
       skyMat.dispose();
     },

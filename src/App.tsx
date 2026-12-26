@@ -5,7 +5,9 @@ import { getTrackMetadata } from './scene/trackMath';
 import { DriveInput } from './scene/drivePhysics';
 import { ControlDock } from './components/ControlDock';
 import { DriveHud } from './components/DriveHud';
+import { GarageModal } from './components/GarageModal';
 import { LandscapeGuard } from './components/LandscapeGuard';
+import { DEFAULT_PLAYER_VEHICLE_ID, isValidRacerId } from './scene/driftVehicles';
 
 function readInitialCamera(): CameraMode {
   if (typeof window === 'undefined') return 'drive';
@@ -33,9 +35,30 @@ function readInitialMood(): LightingMood {
 }
 
 function readInitialDriver(): string {
-  if (typeof window === 'undefined') return 'fox';
+  if (typeof window === 'undefined') return DEFAULT_PLAYER_VEHICLE_ID;
   const param = new URLSearchParams(window.location.search).get('driver');
-  return param || 'fox';
+  if (param && isValidRacerId(param)) return param;
+  try {
+    const stored = window.localStorage.getItem('aether_circuit_driver_id');
+    if (stored && isValidRacerId(stored)) return stored;
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_PLAYER_VEHICLE_ID;
+}
+
+function readInitialPaints(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem('aether_circuit_vehicle_paints');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, string>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
 }
 
 const TOUR_ORDER: CameraMode[] = ['overview', 'overpass', 'arch', 'waterfall', 'flythrough'];
@@ -76,6 +99,8 @@ export default function App() {
   const [cameraMode, setCameraMode] = useState<CameraMode>(readInitialCamera);
   const [lightingMood, setLightingMood] = useState<LightingMood>(readInitialMood);
   const [driverId, setDriverId] = useState<string>(readInitialDriver);
+  const [paintByVehicle, setPaintByVehicle] = useState<Record<string, string>>(readInitialPaints);
+  const [garageOpen, setGarageOpen] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
   const [autoTour, setAutoTour] = useState(false);
   const [progressT, setProgressT] = useState(0.015);
@@ -94,6 +119,30 @@ export default function App() {
     }
   });
   const [telemetry, setTelemetry] = useState<DriveTelemetry>(INITIAL_TELEMETRY);
+
+  const handleSelectDriver = useCallback((id: string) => {
+    setDriverId(id);
+    try {
+      window.localStorage.setItem('aether_circuit_driver_id', id);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleChangePaint = useCallback((vehicleId: string, hex: string) => {
+    setPaintByVehicle((prev) => {
+      const next = { ...prev, [vehicleId]: hex };
+      try {
+        window.localStorage.setItem('aether_circuit_vehicle_paints', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenGarage = useCallback(() => setGarageOpen(true), []);
+  const handleCloseGarage = useCallback(() => setGarageOpen(false), []);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -138,12 +187,16 @@ export default function App() {
     setResetCounter((c) => c + 1);
   }, []);
 
-  // Keyboard shortcuts: 'H' hide HUD, 'R' reset kart in Drive mode, 'Space' pause in flythrough
+  // Keyboard shortcuts: 'G' garage, 'H' hide HUD, 'R' reset kart in Drive mode, 'Space' pause in flythrough
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const key = e.key.toLowerCase();
-      if (key === 'h') {
+      if (key === 'g') {
+        setGarageOpen((prev) => !prev);
+      } else if (garageOpen) {
+        return;
+      } else if (key === 'h') {
         setDockCollapsed((prev) => !prev);
       } else if (key === 'r' && cameraMode === 'drive') {
         handleReset();
@@ -154,7 +207,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cameraMode, handleReset]);
+  }, [cameraMode, garageOpen, handleReset]);
 
   // Auto Tour scenic cycling (~7.5s per vista, 11s for flythrough)
   useEffect(() => {
@@ -227,6 +280,8 @@ export default function App() {
         cameraMode={cameraMode}
         lightingMood={lightingMood}
         driverId={driverId}
+        paintColor={paintByVehicle[driverId]}
+        garageOpen={garageOpen}
         isPlaying={isPlaying}
         scrubTarget={scrubTarget}
         touchInputRef={touchInputRef}
@@ -256,19 +311,20 @@ export default function App() {
       {/* Subtle top-right orbit hint when in scenic views */}
       {cameraMode !== 'drive' && (
         <p className="hud-text-shadow pointer-events-none fixed right-6 top-6 z-10 hidden text-[11px] font-medium text-slate-100/85 sm:block">
-          Drag to orbit · Scroll to zoom · H to hide HUD
+          Drag to orbit · Scroll to zoom · G garage · H to hide HUD
         </p>
       )}
 
-      {/* Driving HUD (Speedometer, Driver Picker, Touch Controls, Reset) */}
+      {/* Driving HUD (Speedometer, Garage Button, Touch Controls, Reset) */}
       {cameraMode === 'drive' && (
         <DriveHud
           telemetry={telemetry}
           driverId={driverId}
+          paintColor={paintByVehicle[driverId]}
           muted={muted}
           touchInputRef={touchInputRef}
           powerUpActionRef={powerUpActionRef}
-          onSelectDriver={setDriverId}
+          onOpenGarage={handleOpenGarage}
           onToggleMute={handleToggleMute}
           onReset={handleReset}
         />
@@ -288,9 +344,21 @@ export default function App() {
         onLightingMoodChange={setLightingMood}
         onTogglePlay={handleTogglePlay}
         onToggleAutoTour={handleToggleAutoTour}
+        onOpenGarage={handleOpenGarage}
         onScrub={handleScrub}
         onToggleCollapsed={handleToggleCollapsed}
       />
+
+      {/* Interactive 3D Vehicle Garage (all 16 drift cars + 10 classic voxel karts) */}
+      {garageOpen && (
+        <GarageModal
+          equippedId={driverId}
+          paintByVehicle={paintByVehicle}
+          onChangePaint={handleChangePaint}
+          onEquip={handleSelectDriver}
+          onClose={handleCloseGarage}
+        />
+      )}
 
       {/* Landscape orientation auto-lock + rotate-phone fallback */}
       <LandscapeGuard />
