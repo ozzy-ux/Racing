@@ -928,62 +928,231 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   rampChevMesh.renderOrder = 3;
   group.add(rampChevMesh);
 
-  // --- 7. Low-poly tunnel arches along the high ridge ---
-  const keystoneGeom = new THREE.BoxGeometry(2.2, 1.3, 2.6);
-  geometries.push(keystoneGeom);
-  const tunnelStart = 0.562;
-  const tunnelEnd = 0.678;
-  const ribCountTunnel = 12;
-  const createTunnelArchGeometry = (half: number): THREE.BufferGeometry => {
-    const thickness = 2.35;
-    const rise = 12.2;
-    const spring = 5.0;
-    const outer = half + thickness;
-    const innerRise = rise - thickness;
-    const segs = 7;
-    const shape = new THREE.Shape();
-    shape.moveTo(-outer, 0);
-    shape.lineTo(-outer, spring);
-    for (let i = 0; i <= segs; i++) {
-      const a = Math.PI - (i / segs) * Math.PI;
-      shape.lineTo(Math.cos(a) * outer, spring + Math.sin(a) * (rise - spring));
-    }
-    shape.lineTo(outer, 0);
-    shape.closePath();
+  // --- 7. Timber trestle pergola tunnel along the high ridge ---
+  {
+    const tunnelStart = 0.562;
+    const tunnelEnd = 0.678;
+    const ribCountTunnel = 12;
 
-    const hole = new THREE.Path();
-    hole.moveTo(half, 0);
-    hole.lineTo(half, spring);
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI;
-      hole.lineTo(Math.cos(a) * half, spring + Math.sin(a) * (innerRise - spring));
-    }
-    hole.lineTo(-half, 0);
-    hole.closePath();
-    shape.holes.push(hole);
-
-    const geom = new THREE.ExtrudeGeometry(shape, {
-      depth: 3.1,
-      bevelEnabled: false,
-      curveSegments: 1,
-      steps: 1,
+    const walnutMat = new THREE.MeshStandardMaterial({
+      color: 0x5d3e28,
+      roughness: 0.86,
+      metalness: 0.03,
+      flatShading: true,
     });
-    geom.translate(0, 0, -1.55);
-    return geom;
-  };
-  for (let i = 0; i < ribCountTunnel; i++) {
-    const t = tunnelStart + (i / (ribCountTunnel - 1)) * (tunnelEnd - tunnelStart);
-    const f = sampleTrackAt(t);
-    const half = f.width * 0.5 + 1.35;
-    const archGeom = createTunnelArchGeometry(half);
-    geometries.push(archGeom);
-    const arch = new THREE.Mesh(archGeom, propMat);
-    const keystone = new THREE.Mesh(keystoneGeom, accentMat);
-    keystone.position.set(0, 11.45, 0);
-    const rGroup = new THREE.Group();
-    rGroup.add(arch, keystone);
-    rGroup.applyMatrix4(frameToMatrix(f));
-    group.add(rGroup);
+    const oakTimberMat = new THREE.MeshStandardMaterial({
+      color: 0xa2774d,
+      roughness: 0.84,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const ironBracketMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3532,
+      roughness: 0.55,
+      metalness: 0.42,
+      flatShading: true,
+    });
+    materials.push(walnutMat, oakTimberMat, ironBracketMat);
+
+    // Reusable unit box geometry (scaled per beam) + lantern parts
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    const lanternGlassGeom = new THREE.BoxGeometry(0.9, 1.05, 0.9);
+    const lanternCapGeom = new THREE.BoxGeometry(1.25, 0.28, 1.25);
+    const lanternRodGeom = new THREE.BoxGeometry(0.14, 1.35, 0.14);
+    geometries.push(unitBox, lanternGlassGeom, lanternCapGeom, lanternRodGeom);
+
+    const tunnelGroup = new THREE.Group();
+    tunnelGroup.name = 'TimberPergolaTunnel';
+
+    const addBeam = (
+      parent: THREE.Object3D,
+      mat: THREE.Material,
+      sx: number,
+      sy: number,
+      sz: number,
+      px: number,
+      py: number,
+      pz: number,
+      rz = 0
+    ) => {
+      const mesh = new THREE.Mesh(unitBox, mat);
+      mesh.scale.set(sx, sy, sz);
+      mesh.position.set(px, py, pz);
+      if (rz !== 0) mesh.rotation.z = rz;
+      parent.add(mesh);
+      return mesh;
+    };
+
+    const addStrutBetween = (
+      parent: THREE.Object3D,
+      mat: THREE.Material,
+      a: THREE.Vector3,
+      b: THREE.Vector3,
+      thicknessX: number,
+      thicknessZ: number,
+      extraLen = 0.25
+    ) => {
+      const dir = new THREE.Vector3().subVectors(b, a);
+      const len = dir.length();
+      if (len < 0.05) return;
+      const mesh = new THREE.Mesh(unitBox, mat);
+      mesh.scale.set(thicknessX, len + extraLen, thicknessZ);
+      mesh.position.copy(a).addScaledVector(dir, 0.5);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+      parent.add(mesh);
+      return mesh;
+    };
+
+    // Anchor definitions in each rib's local frame (for connecting curved longitudinal purlins/stringers)
+    const eaveY = 9.8;
+    const ridgeY = 12.8;
+    const roofOverhang = 2.8;
+    const roofSlopeAt = (fracFromCenter: number) =>
+      ridgeY - Math.abs(fracFromCenter) * (ridgeY - (eaveY - 0.35));
+
+    // Store world-space anchor points of each rib to weave seamless pergola slats between ribs
+    const purlinFracList = [0, -0.32, 0.32, -0.64, 0.64, -0.96, 0.96];
+    const ribMatrices: THREE.Matrix4[] = [];
+    const ribHalves: number[] = [];
+
+    for (let i = 0; i < ribCountTunnel; i++) {
+      const t = tunnelStart + (i / (ribCountTunnel - 1)) * (tunnelEnd - tunnelStart);
+      const f = sampleTrackAt(t);
+      const hw = f.width * 0.5;
+      const half = hw + 1.45;
+      const mat4 = frameToMatrix(f);
+      ribMatrices.push(mat4);
+      ribHalves.push(half);
+
+      const rGroup = new THREE.Group();
+      const postX = half + 0.45;
+
+      for (const side of [-1, 1]) {
+        const sx = side * postX;
+        // Heavy dark-walnut main vertical post seated on its deck outrigger corbel
+        addBeam(rGroup, walnutMat, 1.5, 11.1, 1.65, sx, 4.45, 0);
+        // Slightly lighter oak base footing plinth
+        addBeam(rGroup, oakTimberMat, 1.95, 1.35, 2.05, sx, 0.25, 0);
+        // Outrigger corbel beam bolted deep into the bridge deck hull so the post is visibly supported
+        addBeam(rGroup, walnutMat, 4.3, 1.15, 1.85, side * (postX - 1.35), -0.85, 0);
+        // Iron strap brackets at base and upper eave joint
+        addBeam(rGroup, ironBracketMat, 1.68, 0.42, 1.84, sx, 1.05, 0);
+        addBeam(rGroup, ironBracketMat, 1.72, 0.48, 1.92, sx, eaveY - 0.35, 0);
+
+        // Angled under-deck trestle brace anchored solidly into the sloped hull up to the post base
+        addStrutBetween(
+          rGroup,
+          walnutMat,
+          new THREE.Vector3(side * (hw - 2.35), -3.55, 0),
+          new THREE.Vector3(side * (postX + 0.25), -0.35, 0),
+          0.95,
+          1.2,
+          0.35
+        );
+
+        // Inner diagonal knee brace framing the wooden arch opening over the road
+        addStrutBetween(
+          rGroup,
+          oakTimberMat,
+          new THREE.Vector3(side * (postX - 0.25), 6.25, 0),
+          new THREE.Vector3(side * (postX - 3.65), eaveY - 0.25, 0),
+          0.92,
+          1.12,
+          0.25
+        );
+        // Iron gusset pin where knee brace meets the cross-beam
+        addBeam(rGroup, ironBracketMat, 0.65, 0.65, 1.32, side * (postX - 3.35), eaveY - 0.2, 0);
+
+        // Pitched upper oak rafter sloping gently outward past the post with rustic tail overhang
+        const rafterOuter = new THREE.Vector3(side * (half + roofOverhang), eaveY - 0.35, 0);
+        const rafterPeak = new THREE.Vector3(side * 0.25, ridgeY, 0);
+        addStrutBetween(rGroup, oakTimberMat, rafterOuter, rafterPeak, 1.15, 1.45, 0.45);
+
+        // Hanging warm amber lantern tucked beneath each inner knee brace (alternating pairs every rib)
+        if (i % 2 === (side > 0 ? 0 : 1) || i === 0 || i === ribCountTunnel - 1) {
+          const lx = side * (postX - 2.3);
+          const rod = new THREE.Mesh(lanternRodGeom, ironBracketMat);
+          rod.position.set(lx, eaveY - 1.15, 0);
+          const cap = new THREE.Mesh(lanternCapGeom, ironBracketMat);
+          cap.position.set(lx, eaveY - 1.85, 0);
+          const glass = new THREE.Mesh(lanternGlassGeom, amberRailMat);
+          glass.position.set(lx, eaveY - 2.45, 0);
+          const base = new THREE.Mesh(lanternCapGeom, ironBracketMat);
+          base.scale.set(0.85, 0.75, 0.85);
+          base.position.set(lx, eaveY - 3.05, 0);
+          rGroup.add(rod, cap, glass, base);
+        }
+      }
+
+      // Heavy walnut main overhead tie-beam extending past both posts with rustic protruding ends
+      const tieLen = (postX + 2.35) * 2;
+      addBeam(rGroup, walnutMat, tieLen, 1.35, 1.65, 0, eaveY - 0.1, 0);
+
+      // Subtle central king-post strut + iron collar tying tie-beam to gable peak
+      addBeam(rGroup, walnutMat, 1.1, ridgeY - eaveY + 0.3, 1.25, 0, (ridgeY + eaveY) * 0.5 - 0.1, 0);
+      addBeam(rGroup, ironBracketMat, 1.35, 0.52, 1.48, 0, eaveY + 0.65, 0);
+      // Small diagonal gable braces flanking the king-post
+      for (const side of [-1, 1]) {
+        addStrutBetween(
+          rGroup,
+          oakTimberMat,
+          new THREE.Vector3(0, eaveY + 0.35, 0),
+          new THREE.Vector3(side * 3.8, ridgeY - 1.15, 0),
+          0.62,
+          0.8,
+          0.18
+        );
+      }
+
+      // Ridge crest cap block
+      addBeam(rGroup, walnutMat, 1.6, 0.85, 1.9, 0, ridgeY + 0.25, 0);
+
+      rGroup.applyMatrix4(mat4);
+      tunnelGroup.add(rGroup);
+    }
+
+    // Weave longitudinal roof purlins & upper side stringer beams between neighboring ribs
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+    for (let i = 0; i < ribCountTunnel - 1; i++) {
+      const mA = ribMatrices[i];
+      const mB = ribMatrices[i + 1];
+      const hA = ribHalves[i];
+      const hB = ribHalves[i + 1];
+
+      // Roof sun-slat purlins (alternating walnut ridge/eaves with lighter oak slats for crisp sunlit rhythm)
+      for (const frac of purlinFracList) {
+        const isMajor = frac === 0 || Math.abs(frac) > 0.9;
+        const xA = frac * (hA + roofOverhang);
+        const yA = roofSlopeAt(frac) + (isMajor ? 0.55 : 0.48);
+        const xB = frac * (hB + roofOverhang);
+        const yB = roofSlopeAt(frac) + (isMajor ? 0.55 : 0.48);
+        pA.set(xA, yA, 0).applyMatrix4(mA);
+        pB.set(xB, yB, 0).applyMatrix4(mB);
+        addStrutBetween(
+          tunnelGroup,
+          isMajor ? walnutMat : oakTimberMat,
+          pA,
+          pB,
+          isMajor ? 0.95 : 0.72,
+          isMajor ? 0.85 : 0.52,
+          1.2
+        );
+      }
+
+      // Lower side tie-stringers connecting posts along both flanks of the trestle gallery
+      for (const side of [-1, 1]) {
+        pA.set(side * (hA + 0.45), 5.65, 0).applyMatrix4(mA);
+        pB.set(side * (hB + 0.45), 5.65, 0).applyMatrix4(mB);
+        addStrutBetween(tunnelGroup, oakTimberMat, pA, pB, 0.75, 0.75, 0.8);
+
+        pA.set(side * (hA + 0.45), eaveY - 0.15, 0).applyMatrix4(mA);
+        pB.set(side * (hB + 0.45), eaveY - 0.15, 0).applyMatrix4(mB);
+        addStrutBetween(tunnelGroup, walnutMat, pA, pB, 1.05, 1.05, 1.0);
+      }
+    }
+
+    group.add(tunnelGroup);
   }
 
   // --- 8. Low-poly under-deck support pylons ---
