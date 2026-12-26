@@ -538,7 +538,87 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   decalMesh.renderOrder = 2;
   group.add(decalMesh);
 
-  // --- 6. Low-poly start / finish gantry ---
+  // Shared weathered timber & iron hardware materials + helpers (reused by StartFinishGate & TimberPergolaTunnel)
+  const walnutMat = new THREE.MeshStandardMaterial({
+    color: 0x5d3e28,
+    roughness: 0.86,
+    metalness: 0.03,
+    flatShading: true,
+  });
+  const oakTimberMat = new THREE.MeshStandardMaterial({
+    color: 0xa2774d,
+    roughness: 0.84,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const ironBracketMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3532,
+    roughness: 0.55,
+    metalness: 0.42,
+    flatShading: true,
+  });
+  const crimsonClothMat = new THREE.MeshStandardMaterial({
+    color: 0xc93e36,
+    roughness: 0.82,
+    metalness: 0.02,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const goldClothMat = new THREE.MeshStandardMaterial({
+    color: 0xe8b538,
+    roughness: 0.78,
+    metalness: 0.04,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  materials.push(walnutMat, oakTimberMat, ironBracketMat, crimsonClothMat, goldClothMat);
+
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const lanternGlassGeom = new THREE.BoxGeometry(0.9, 1.05, 0.9);
+  const lanternCapGeom = new THREE.BoxGeometry(1.25, 0.28, 1.25);
+  const lanternRodGeom = new THREE.BoxGeometry(0.14, 1.35, 0.14);
+  geometries.push(unitBox, lanternGlassGeom, lanternCapGeom, lanternRodGeom);
+
+  const addBeam = (
+    parent: THREE.Object3D,
+    mat: THREE.Material,
+    sx: number,
+    sy: number,
+    sz: number,
+    px: number,
+    py: number,
+    pz: number,
+    rz = 0
+  ) => {
+    const mesh = new THREE.Mesh(unitBox, mat);
+    mesh.scale.set(sx, sy, sz);
+    mesh.position.set(px, py, pz);
+    if (rz !== 0) mesh.rotation.z = rz;
+    parent.add(mesh);
+    return mesh;
+  };
+
+  const addStrutBetween = (
+    parent: THREE.Object3D,
+    mat: THREE.Material,
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    thicknessX: number,
+    thicknessZ: number,
+    extraLen = 0.25
+  ) => {
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    if (len < 0.05) return;
+    const mesh = new THREE.Mesh(unitBox, mat);
+    mesh.scale.set(thicknessX, len + extraLen, thicknessZ);
+    mesh.position.copy(a).addScaledVector(dir, 0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    parent.add(mesh);
+    return mesh;
+  };
+
+  // --- 6. Grand Timber Festival Start / Finish Gate ---
   const propMat = new THREE.MeshStandardMaterial({
     color: 0xd9dde3,
     roughness: 0.72,
@@ -559,44 +639,246 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   });
   materials.push(propMat, accentMat, darkMat);
 
-  const archGroup = new THREE.Group();
-  const pillarGeom = new THREE.BoxGeometry(3.2, 18.5, 3.2);
-  const capGeom = new THREE.BoxGeometry(3.8, 1.1, 3.8);
-  const beamGeom = new THREE.BoxGeometry(26.4, 2.2, 3.4);
-  const stripeGeom = new THREE.BoxGeometry(26.6, 0.55, 3.6);
-  geometries.push(pillarGeom, capGeom, beamGeom, stripeGeom);
+  const pennantFlags: THREE.Mesh[] = [];
+  {
+    const archGroup = new THREE.Group();
+    const gHw = startFrame.width * 0.5;
+    const postX = gHw + 1.65;
+    const postZ = 1.45;
+    const gateEaveY = 16.0;
+    const gateRidgeY = 20.1;
+    const gateOverhang = 4.1;
 
-  for (const side of [-1, 1]) {
-    const pillar = new THREE.Mesh(pillarGeom, propMat);
-    pillar.position.set(side * 13.2, 7.4, 0);
-    const cap = new THREE.Mesh(capGeom, accentMat);
-    cap.position.set(side * 13.2, 17.1, 0);
-    archGroup.add(pillar, cap);
+    // Triangular low-poly pennant geometry anchored at flagpole origin (x = 0)
+    const pennantShape = new THREE.Shape();
+    pennantShape.moveTo(0, 0.78);
+    pennantShape.lineTo(3.35, 0.12);
+    pennantShape.lineTo(0, -0.78);
+    pennantShape.closePath();
+    const pennantGeom = new THREE.ShapeGeometry(pennantShape);
+    geometries.push(pennantGeom);
+
+    const addFlag = (px: number, py: number, pz: number, poleH: number, mat: THREE.Material, tiltZ = 0) => {
+      const poleGroup = new THREE.Group();
+      poleGroup.position.set(px, py, pz);
+      if (tiltZ !== 0) poleGroup.rotation.z = tiltZ;
+      addBeam(poleGroup, walnutMat, 0.24, poleH, 0.24, 0, poleH * 0.5, 0);
+      addBeam(poleGroup, ironBracketMat, 0.44, 0.44, 0.44, 0, poleH + 0.12, 0);
+      const flag = new THREE.Mesh(pennantGeom, mat);
+      flag.position.set(0.12, poleH - 0.85, 0);
+      poleGroup.add(flag);
+      pennantFlags.push(flag);
+      archGroup.add(poleGroup);
+    };
+
+    for (const side of [-1, 1]) {
+      const sx = side * postX;
+      // Twin-post dark-walnut gate tower (front & back posts)
+      for (const zSign of [-1, 1]) {
+        const sz = zSign * postZ;
+        addBeam(archGroup, walnutMat, 1.55, 17.6, 1.55, sx, 7.6, sz);
+        // Oak base footing plinth
+        addBeam(archGroup, oakTimberMat, 2.05, 1.45, 2.05, sx, 0.3, sz);
+        // Iron strap collars at base, mid-tower, and eave joint
+        addBeam(archGroup, ironBracketMat, 1.74, 0.46, 1.74, sx, 1.15, sz);
+        addBeam(archGroup, ironBracketMat, 1.74, 0.46, 1.74, sx, 8.6, sz);
+        addBeam(archGroup, ironBracketMat, 1.78, 0.5, 1.78, sx, gateEaveY - 0.45, sz);
+      }
+
+      // Solid walnut outrigger corbel deck beam & angled under-deck hull braces supporting the tower
+      addBeam(archGroup, walnutMat, 4.8, 1.3, 4.9, side * (postX - 1.35), -0.9, 0);
+      for (const zSign of [-1, 1]) {
+        addStrutBetween(
+          archGroup,
+          walnutMat,
+          new THREE.Vector3(side * (gHw - 2.45), -3.9, zSign * postZ),
+          new THREE.Vector3(side * (postX + 0.35), -0.35, zSign * postZ),
+          1.0,
+          1.15,
+          0.35
+        );
+      }
+
+      // Horizontal oak tie-bars & diagonal X-bracing binding front/back tower posts
+      for (const ty of [4.2, 8.6, 12.6, gateEaveY - 0.25]) {
+        addBeam(archGroup, oakTimberMat, 1.15, 0.68, postZ * 2 + 1.2, sx, ty, 0);
+      }
+      addStrutBetween(
+        archGroup,
+        oakTimberMat,
+        new THREE.Vector3(sx, 4.2, -postZ),
+        new THREE.Vector3(sx, 8.6, postZ),
+        0.52,
+        0.52,
+        0.2
+      );
+      addStrutBetween(
+        archGroup,
+        oakTimberMat,
+        new THREE.Vector3(sx, 4.2, postZ),
+        new THREE.Vector3(sx, 8.6, -postZ),
+        0.52,
+        0.52,
+        0.2
+      );
+      addStrutBetween(
+        archGroup,
+        oakTimberMat,
+        new THREE.Vector3(sx, 8.6, -postZ),
+        new THREE.Vector3(sx, 12.6, postZ),
+        0.52,
+        0.52,
+        0.2
+      );
+      addStrutBetween(
+        archGroup,
+        oakTimberMat,
+        new THREE.Vector3(sx, 8.6, postZ),
+        new THREE.Vector3(sx, 12.6, -postZ),
+        0.52,
+        0.52,
+        0.2
+      );
+
+      // Bold inner diagonal knee braces framing the start gantry opening
+      for (const zSign of [-1, 1]) {
+        addStrutBetween(
+          archGroup,
+          oakTimberMat,
+          new THREE.Vector3(side * (postX - 0.25), 11.4, zSign * postZ),
+          new THREE.Vector3(side * (postX - 4.35), gateEaveY - 0.35, zSign * postZ),
+          1.0,
+          1.08,
+          0.3
+        );
+        addBeam(archGroup, ironBracketMat, 0.72, 0.72, 1.28, side * (postX - 4.05), gateEaveY - 0.3, zSign * postZ);
+      }
+
+      // Twin overhanging pitched oak rafters (front & back pairs)
+      for (const zSign of [-1, 1]) {
+        addStrutBetween(
+          archGroup,
+          oakTimberMat,
+          new THREE.Vector3(side * (postX + gateOverhang), gateEaveY - 0.65, zSign * postZ),
+          new THREE.Vector3(side * 0.2, gateRidgeY, zSign * postZ),
+          1.15,
+          1.25,
+          0.55
+        );
+      }
+
+      // Pitched walnut roof slab deck overhanging front/back & eaves for strong skyline silhouette
+      const roofStart = new THREE.Vector3(side * (postX + gateOverhang + 0.55), gateEaveY - 0.15, 0);
+      const roofEnd = new THREE.Vector3(0, gateRidgeY + 0.6, 0);
+      const roofDir = new THREE.Vector3().subVectors(roofEnd, roofStart);
+      const roofLen = roofDir.length();
+      const roofSlab = new THREE.Mesh(unitBox, walnutMat);
+      roofSlab.scale.set(roofLen + 0.45, 0.62, postZ * 2 + 2.65);
+      roofSlab.position.copy(roofStart).addScaledVector(roofDir, 0.5);
+      roofSlab.quaternion.setFromUnitVectors(
+        new THREE.Vector3(side < 0 ? 1 : -1, 0, 0),
+        roofDir.clone().normalize()
+      );
+      archGroup.add(roofSlab);
+
+      // Subtle painted crimson fascia edge lip along the roof front & back
+      for (const zSign of [-1, 1]) {
+        const fascia = new THREE.Mesh(unitBox, crimsonClothMat);
+        fascia.scale.set(roofLen + 0.5, 0.38, 0.26);
+        fascia.position.copy(roofStart).addScaledVector(roofDir, 0.5);
+        fascia.position.z = zSign * (postZ + 1.38);
+        fascia.quaternion.copy(roofSlab.quaternion);
+        archGroup.add(fascia);
+      }
+
+      // Hanging warm amber lantern tucked beneath each inner arch shoulder
+      const lx = side * (postX - 2.65);
+      const rod = new THREE.Mesh(lanternRodGeom, ironBracketMat);
+      rod.scale.set(1.2, 1.35, 1.2);
+      rod.position.set(lx, gateEaveY - 1.55, 0);
+      const cap = new THREE.Mesh(lanternCapGeom, ironBracketMat);
+      cap.scale.set(1.25, 1.1, 1.25);
+      cap.position.set(lx, gateEaveY - 2.55, 0);
+      const glass = new THREE.Mesh(lanternGlassGeom, amberRailMat);
+      glass.scale.set(1.25, 1.25, 1.25);
+      glass.position.set(lx, gateEaveY - 3.3, 0);
+      const base = new THREE.Mesh(lanternCapGeom, ironBracketMat);
+      base.scale.set(1.05, 0.85, 1.05);
+      base.position.set(lx, gateEaveY - 4.05, 0);
+      archGroup.add(rod, cap, glass, base);
+
+      // Outer tower beacon lantern capping the roof corner + flanking gold pennant flag
+      const eaveLantern = new THREE.Mesh(lanternGlassGeom, amberRailMat);
+      eaveLantern.scale.set(0.95, 1.1, 0.95);
+      eaveLantern.position.set(side * (postX + 2.35), gateEaveY - 1.2, 0);
+      const eaveCap = new THREE.Mesh(lanternCapGeom, ironBracketMat);
+      eaveCap.scale.set(1.0, 0.9, 1.0);
+      eaveCap.position.set(side * (postX + 2.35), gateEaveY - 0.52, 0);
+      archGroup.add(eaveLantern, eaveCap);
+
+      addFlag(side * (postX + 0.15), gateEaveY + 1.05, 0, 5.8, goldClothMat, -side * 0.08);
+    }
+
+    // Twin heavy dark-walnut main cross-beams spanning front & back with protruding tails
+    const tieLen = (postX + 3.2) * 2;
+    for (const zSign of [-1, 1]) {
+      addBeam(archGroup, walnutMat, tieLen, 1.5, 1.55, 0, gateEaveY, zSign * postZ);
+    }
+    // Cross-deck rafters tying front/back upper tie-beams together
+    for (const rx of [-postX * 0.55, 0, postX * 0.55]) {
+      addBeam(archGroup, oakTimberMat, 0.9, 0.9, postZ * 2 + 1.6, rx, gateEaveY + 0.25, 0);
+    }
+
+    // Central king-post gable truss & diagonal gable struts
+    addBeam(archGroup, walnutMat, 1.3, gateRidgeY - gateEaveY + 0.4, 2.2, 0, (gateRidgeY + gateEaveY) * 0.5, 0);
+    addBeam(archGroup, ironBracketMat, 1.55, 0.58, 2.45, 0, gateEaveY + 0.95, 0);
+    for (const side of [-1, 1]) {
+      addStrutBetween(
+        archGroup,
+        oakTimberMat,
+        new THREE.Vector3(0, gateEaveY + 0.45, 0),
+        new THREE.Vector3(side * 5.6, gateRidgeY - 1.3, 0),
+        0.78,
+        1.15,
+        0.25
+      );
+    }
+
+    // Heavy ridge crest beam & central crimson racing pennant flag on the peak
+    addBeam(archGroup, walnutMat, 2.0, 1.05, postZ * 2 + 3.1, 0, gateRidgeY + 0.85, 0);
+    addBeam(archGroup, crimsonClothMat, 1.15, 0.35, postZ * 2 + 3.25, 0, gateRidgeY + 1.4, 0);
+    addFlag(0, gateRidgeY + 1.45, 0, 7.2, crimsonClothMat, 0);
+
+    // Suspended checkered start/finish banner hanging cleanly beneath the main cross-beams
+    const bannerW = startFrame.width + 2.4;
+    const bannerH = 4.05;
+    const bannerCenterY = 13.45;
+    const bannerGeom = new THREE.PlaneGeometry(bannerW, bannerH);
+    geometries.push(bannerGeom);
+    const bannerMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      map: textures.finishBanner,
+      side: THREE.DoubleSide,
+    });
+    materials.push(bannerMat);
+    const bannerFront = new THREE.Mesh(bannerGeom, bannerMat);
+    bannerFront.position.set(0, bannerCenterY, postZ + 0.42);
+    const bannerBack = new THREE.Mesh(bannerGeom, bannerMat);
+    bannerBack.position.set(0, bannerCenterY, -(postZ + 0.42));
+    bannerBack.rotation.y = Math.PI;
+    // Slim dark walnut bottom batten bar & vertical iron hanger straps
+    addBeam(archGroup, walnutMat, bannerW + 0.8, 0.38, postZ * 2 + 1.05, 0, bannerCenterY - bannerH * 0.5 - 0.14, 0);
+    for (const hx of [-bannerW * 0.36, -bannerW * 0.12, bannerW * 0.12, bannerW * 0.36]) {
+      for (const zSign of [-1, 1]) {
+        addBeam(archGroup, ironBracketMat, 0.22, 1.0, 0.18, hx, gateEaveY - 0.9, zSign * (postZ + 0.38));
+      }
+    }
+    archGroup.add(bannerFront, bannerBack);
+
+    archGroup.applyMatrix4(frameToMatrix(startFrame));
+    archGroup.name = 'StartFinishGate';
+    group.add(archGroup);
   }
-  const beam = new THREE.Mesh(beamGeom, propMat);
-  beam.position.set(0, 16.2, 0);
-  const stripe = new THREE.Mesh(stripeGeom, accentMat);
-  stripe.position.set(0, 17.5, 0);
-  archGroup.add(beam, stripe);
-
-  const bannerGeom = new THREE.PlaneGeometry(startFrame.width + 2.5, 4.2);
-  geometries.push(bannerGeom);
-  const bannerMat = new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    map: textures.finishBanner,
-    side: THREE.DoubleSide,
-  });
-  materials.push(bannerMat);
-  const bannerFront = new THREE.Mesh(bannerGeom, bannerMat);
-  bannerFront.position.set(0, 13.4, 1.9);
-  const bannerBack = new THREE.Mesh(bannerGeom, bannerMat);
-  bannerBack.position.set(0, 13.4, -1.9);
-  bannerBack.rotation.y = Math.PI;
-  archGroup.add(bannerFront, bannerBack);
-
-  archGroup.applyMatrix4(frameToMatrix(startFrame));
-  archGroup.name = 'StartFinishGate';
-  group.add(archGroup);
 
   // --- 6b. Low-poly grandstands along the start straight ---
   const standBaseGeom = new THREE.BoxGeometry(8.4, 1.2, 22);
@@ -934,74 +1216,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const tunnelEnd = 0.678;
     const ribCountTunnel = 12;
 
-    const walnutMat = new THREE.MeshStandardMaterial({
-      color: 0x5d3e28,
-      roughness: 0.86,
-      metalness: 0.03,
-      flatShading: true,
-    });
-    const oakTimberMat = new THREE.MeshStandardMaterial({
-      color: 0xa2774d,
-      roughness: 0.84,
-      metalness: 0.02,
-      flatShading: true,
-    });
-    const ironBracketMat = new THREE.MeshStandardMaterial({
-      color: 0x3b3532,
-      roughness: 0.55,
-      metalness: 0.42,
-      flatShading: true,
-    });
-    materials.push(walnutMat, oakTimberMat, ironBracketMat);
-
-    // Reusable unit box geometry (scaled per beam) + lantern parts
-    const unitBox = new THREE.BoxGeometry(1, 1, 1);
-    const lanternGlassGeom = new THREE.BoxGeometry(0.9, 1.05, 0.9);
-    const lanternCapGeom = new THREE.BoxGeometry(1.25, 0.28, 1.25);
-    const lanternRodGeom = new THREE.BoxGeometry(0.14, 1.35, 0.14);
-    geometries.push(unitBox, lanternGlassGeom, lanternCapGeom, lanternRodGeom);
-
     const tunnelGroup = new THREE.Group();
     tunnelGroup.name = 'TimberPergolaTunnel';
-
-    const addBeam = (
-      parent: THREE.Object3D,
-      mat: THREE.Material,
-      sx: number,
-      sy: number,
-      sz: number,
-      px: number,
-      py: number,
-      pz: number,
-      rz = 0
-    ) => {
-      const mesh = new THREE.Mesh(unitBox, mat);
-      mesh.scale.set(sx, sy, sz);
-      mesh.position.set(px, py, pz);
-      if (rz !== 0) mesh.rotation.z = rz;
-      parent.add(mesh);
-      return mesh;
-    };
-
-    const addStrutBetween = (
-      parent: THREE.Object3D,
-      mat: THREE.Material,
-      a: THREE.Vector3,
-      b: THREE.Vector3,
-      thicknessX: number,
-      thicknessZ: number,
-      extraLen = 0.25
-    ) => {
-      const dir = new THREE.Vector3().subVectors(b, a);
-      const len = dir.length();
-      if (len < 0.05) return;
-      const mesh = new THREE.Mesh(unitBox, mat);
-      mesh.scale.set(thicknessX, len + extraLen, thicknessZ);
-      mesh.position.copy(a).addScaledVector(dir, 0.5);
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-      parent.add(mesh);
-      return mesh;
-    };
 
     // Anchor definitions in each rib's local frame (for connecting curved longitudinal purlins/stringers)
     const eaveY = 9.8;
@@ -1463,6 +1679,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     rampChevMat.uniforms.uTime.value = time * 1.4;
     for (let i = 0; i < animatedCrystals.length; i++) {
       animatedCrystals[i].position.y = Math.sin(time * 1.4 + i * 0.9) * 0.45;
+    }
+    for (let i = 0; i < pennantFlags.length; i++) {
+      pennantFlags[i].rotation.y = Math.sin(time * 2.8 + i * 1.3) * 0.24;
     }
   };
 
