@@ -203,6 +203,7 @@ export function createKartEffects(): KartEffectsRig {
   const quadBaseAlphaA = new Float32Array(MAX_RIBBON_QUADS);
   const quadBaseAlphaB = new Float32Array(MAX_RIBBON_QUADS);
   let ribbonCursor = 0;
+  let activeRibbonQuads = 0;
 
   interface WheelTrailState {
     hasPrev: boolean;
@@ -294,6 +295,7 @@ export function createKartEffects(): KartEffectsRig {
   const _pos = new THREE.Vector3();
   const _dir = new THREE.Vector3();
   const _zAxis = new THREE.Vector3(0, 0, 1);
+  const _upY = new THREE.Vector3(0, 1, 0);
   const _wheelPos = new THREE.Vector3();
   const _moveDir = new THREE.Vector3();
   const _sideAxis = new THREE.Vector3();
@@ -374,7 +376,7 @@ export function createKartEffects(): KartEffectsRig {
 
   const triggerRing = (pos: THREE.Vector3, up: THREE.Vector3, color: THREE.Color) => {
     shockRing.position.copy(pos).addScaledVector(up, 0.25);
-    shockRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+    shockRing.quaternion.setFromUnitVectors(_upY, up);
     shockRing.scale.setScalar(1);
     ringMat.color.copy(color);
     ringMat.opacity = 0.92;
@@ -529,12 +531,14 @@ export function createKartEffects(): KartEffectsRig {
       wt.paintRamp = 0;
       wt.prevV = 0;
     }
+    activeRibbonQuads = 0;
     for (let i = 0; i < DEBRIS_COUNT; i++) {
       debris[i].active = false;
       debrisMesh.setMatrixAt(i, _zeroMat4);
     }
     sparkMesh.instanceMatrix.needsUpdate = true;
     streakMesh.instanceMatrix.needsUpdate = true;
+    ribbonColAttr.clearUpdateRanges();
     ribbonColAttr.needsUpdate = true;
     debrisMesh.instanceMatrix.needsUpdate = true;
   };
@@ -645,6 +649,21 @@ export function createKartEffects(): KartEffectsRig {
     let ribbonPosDirty = false;
     let ribbonColDirty = false;
     let ribbonUvDirty = false;
+    let posMinQ = MAX_RIBBON_QUADS;
+    let posMaxQ = -1;
+    let colMinQ = MAX_RIBBON_QUADS;
+    let colMaxQ = -1;
+    const markPosQuad = (q: number) => {
+      if (q < posMinQ) posMinQ = q;
+      if (q > posMaxQ) posMaxQ = q;
+      ribbonPosDirty = true;
+      ribbonUvDirty = true;
+    };
+    const markColQuad = (q: number) => {
+      if (q < colMinQ) colMinQ = q;
+      if (q > colMaxQ) colMaxQ = q;
+      ribbonColDirty = true;
+    };
 
     const chargeRatio = Math.min(1, driftCharge / 1.8);
     // Warm dark charcoal-brown rubber on oak planks during drift; aqua glow ribbon when boosting
@@ -676,7 +695,7 @@ export function createKartEffects(): KartEffectsRig {
             const cOff = q * 16;
             ribbonColors[cOff + 11] = 0;
             ribbonColors[cOff + 15] = 0;
-            ribbonColDirty = true;
+            markColQuad(q);
           }
           wt.hasPrev = false;
           wt.liveQuad = -1;
@@ -742,13 +761,15 @@ export function createKartEffects(): KartEffectsRig {
         wt.prevV,
         currV
       );
-      quadActive[q] = 1;
+      if (!quadActive[q]) {
+        quadActive[q] = 1;
+        activeRibbonQuads++;
+      }
       quadAges[q] = 0;
       quadBaseAlphaA[q] = wt.prevAlpha;
       quadBaseAlphaB[q] = currAlpha;
-      ribbonPosDirty = true;
-      ribbonColDirty = true;
-      ribbonUvDirty = true;
+      markPosQuad(q);
+      markColQuad(q);
 
       // Commit the quad once it reaches target segment length so arcs follow tight hairpins smoothly
       if (dist >= RIBBON_SEG_LEN) {
@@ -819,36 +840,54 @@ export function createKartEffects(): KartEffectsRig {
     if (streakDirty) streakMesh.instanceMatrix.needsUpdate = true;
     if (streakColorDirty && streakMesh.instanceColor) streakMesh.instanceColor.needsUpdate = true;
 
-    // Gradually fade aging tire-mark ribbon quads smoothly to zero
-    for (let q = 0; q < MAX_RIBBON_QUADS; q++) {
-      if (!quadActive[q]) continue;
-      // Keep the currently stretching live quads fresh until committed
-      if (q === wheelTrails[0].liveQuad || q === wheelTrails[1].liveQuad) continue;
-      quadAges[q] += dt;
-      const age = quadAges[q];
-      if (age >= RIBBON_MAX_SEC) {
-        quadActive[q] = 0;
-        const cOff = q * 16;
-        ribbonColors[cOff + 3] = 0;
-        ribbonColors[cOff + 7] = 0;
-        ribbonColors[cOff + 11] = 0;
-        ribbonColors[cOff + 15] = 0;
-        ribbonColDirty = true;
-      } else if (age > RIBBON_HOLD_SEC) {
-        const fade = 1 - (age - RIBBON_HOLD_SEC) / RIBBON_FADE_SEC;
-        const a0 = quadBaseAlphaA[q] * fade;
-        const a1 = quadBaseAlphaB[q] * fade;
-        const cOff = q * 16;
-        ribbonColors[cOff + 3] = a0;
-        ribbonColors[cOff + 7] = a0;
-        ribbonColors[cOff + 11] = a1;
-        ribbonColors[cOff + 15] = a1;
-        ribbonColDirty = true;
+    // Gradually fade aging tire-mark ribbon quads smoothly to zero (skipping loop when idle)
+    if (activeRibbonQuads > 0) {
+      for (let q = 0; q < MAX_RIBBON_QUADS; q++) {
+        if (!quadActive[q]) continue;
+        // Keep the currently stretching live quads fresh until committed
+        if (q === wheelTrails[0].liveQuad || q === wheelTrails[1].liveQuad) continue;
+        quadAges[q] += dt;
+        const age = quadAges[q];
+        if (age >= RIBBON_MAX_SEC) {
+          quadActive[q] = 0;
+          activeRibbonQuads--;
+          const cOff = q * 16;
+          ribbonColors[cOff + 3] = 0;
+          ribbonColors[cOff + 7] = 0;
+          ribbonColors[cOff + 11] = 0;
+          ribbonColors[cOff + 15] = 0;
+          markColQuad(q);
+        } else if (age > RIBBON_HOLD_SEC) {
+          const fade = 1 - (age - RIBBON_HOLD_SEC) / RIBBON_FADE_SEC;
+          const a0 = quadBaseAlphaA[q] * fade;
+          const a1 = quadBaseAlphaB[q] * fade;
+          const cOff = q * 16;
+          ribbonColors[cOff + 3] = a0;
+          ribbonColors[cOff + 7] = a0;
+          ribbonColors[cOff + 11] = a1;
+          ribbonColors[cOff + 15] = a1;
+          markColQuad(q);
+        }
       }
     }
-    if (ribbonPosDirty) ribbonPosAttr.needsUpdate = true;
-    if (ribbonColDirty) ribbonColAttr.needsUpdate = true;
-    if (ribbonUvDirty) ribbonUvAttr.needsUpdate = true;
+    if (ribbonPosDirty && posMaxQ >= posMinQ) {
+      const span = posMaxQ - posMinQ + 1;
+      ribbonPosAttr.clearUpdateRanges();
+      ribbonPosAttr.addUpdateRange(posMinQ * 12, span * 12);
+      ribbonPosAttr.needsUpdate = true;
+    }
+    if (ribbonColDirty && colMaxQ >= colMinQ) {
+      const span = colMaxQ - colMinQ + 1;
+      ribbonColAttr.clearUpdateRanges();
+      ribbonColAttr.addUpdateRange(colMinQ * 16, span * 16);
+      ribbonColAttr.needsUpdate = true;
+    }
+    if (ribbonUvDirty && posMaxQ >= posMinQ) {
+      const span = posMaxQ - posMinQ + 1;
+      ribbonUvAttr.clearUpdateRanges();
+      ribbonUvAttr.addUpdateRange(posMinQ * 8, span * 8);
+      ribbonUvAttr.needsUpdate = true;
+    }
 
     // Animate shockwave ring
     if (ringLife > 0) {

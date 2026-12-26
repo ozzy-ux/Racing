@@ -618,6 +618,46 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     return mesh;
   };
 
+  /** Merges static child meshes inside a landmark group by material (skipping animated/textured exceptions). */
+  const batchStaticGroupByMaterial = (root: THREE.Group, skip?: Set<THREE.Object3D>) => {
+    root.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const relMat = new THREE.Matrix4();
+    const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const toRemove: THREE.Mesh[] = [];
+
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || (skip && skip.has(obj))) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!mat) return;
+      const g = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+      relMat.multiplyMatrices(invRoot, obj.matrixWorld);
+      g.applyMatrix4(relMat);
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      if (g.getAttribute('uv')) g.deleteAttribute('uv');
+      if (g.getAttribute('color')) g.deleteAttribute('color');
+      let list = buckets.get(mat);
+      if (!list) {
+        list = [];
+        buckets.set(mat, list);
+      }
+      list.push(g);
+      toRemove.push(obj);
+    });
+
+    for (let i = 0; i < toRemove.length; i++) {
+      toRemove[i].parent?.remove(toRemove[i]);
+    }
+    for (const [mat, parts] of buckets.entries()) {
+      const merged = mergeGeometries(parts, false);
+      for (let i = 0; i < parts.length; i++) parts[i].dispose();
+      if (!merged) continue;
+      merged.computeBoundingSphere();
+      geometries.push(merged);
+      root.add(new THREE.Mesh(merged, mat));
+    }
+  };
+
   // --- 6. Grand Timber Festival Start / Finish Gate ---
   const darkMat = new THREE.MeshStandardMaterial({
     color: 0x2a3340,
@@ -865,6 +905,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
     archGroup.applyMatrix4(frameToMatrix(startFrame));
     archGroup.name = 'StartFinishGate';
+    const skipGate = new Set<THREE.Object3D>([...pennantFlags, bannerFront, bannerBack]);
+    batchStaticGroupByMaterial(archGroup, skipGate);
     group.add(archGroup);
   }
 
@@ -1015,6 +1057,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
       sGroup.applyMatrix4(frameToMatrix(sf));
       sGroup.name = side < 0 ? 'TimberGrandstandLeft' : 'TimberGrandstandRight';
+      batchStaticGroupByMaterial(sGroup);
       group.add(sGroup);
     }
   }
@@ -1455,6 +1498,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       }
     }
 
+    batchStaticGroupByMaterial(tunnelGroup);
     group.add(tunnelGroup);
   }
 

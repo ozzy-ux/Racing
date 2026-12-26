@@ -258,10 +258,11 @@ function createPickupBadgeTexture(type: PowerUpType): THREE.CanvasTexture {
 
 export interface PickupVisualEntry {
   id: string;
-  root: THREE.Group;
+  index: number;
+  basePos: THREE.Vector3;
+  pillarPos: THREE.Vector3;
+  quat: THREE.Quaternion;
   badge: THREE.Sprite;
-  pillar: THREE.Mesh;
-  baseGlow: THREE.Mesh;
 }
 
 export interface PickupVisualSet {
@@ -287,13 +288,26 @@ export function createPickupVisualSet(
 
   const disposables: Array<{ dispose: () => void }> = [];
   const spriteMats = new Map<PowerUpType, THREE.SpriteMaterial>();
-  const baseMats = new Map<PowerUpType, THREE.MeshBasicMaterial>();
-  const pillarMats = new Map<PowerUpType, THREE.MeshBasicMaterial>();
 
   const baseRingGeom = new THREE.RingGeometry(1.1, 1.72, 28);
   baseRingGeom.rotateX(-Math.PI * 0.5);
   const pillarGeom = new THREE.CylinderGeometry(0.18, 1.25, 2.5, 16, 1, true);
-  disposables.push(baseRingGeom, pillarGeom);
+  const baseInstMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const pillarInstMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  disposables.push(baseRingGeom, pillarGeom, baseInstMat, pillarInstMat);
 
   for (const type of POWER_UP_ORDER) {
     const tex = createPickupBadgeTexture(type);
@@ -302,77 +316,106 @@ export function createPickupVisualSet(
       transparent: true,
       depthWrite: false,
     });
-    const bm = new THREE.MeshBasicMaterial({
-      color: POWER_UPS[type].color,
-      transparent: true,
-      opacity: 0.78,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const pm = new THREE.MeshBasicMaterial({
-      color: POWER_UPS[type].color,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
     spriteMats.set(type, sm);
-    baseMats.set(type, bm);
-    pillarMats.set(type, pm);
-    disposables.push(tex, sm, bm, pm);
+    disposables.push(tex, sm);
   }
+
+  const count = spawns.length;
+  const baseInst = new THREE.InstancedMesh(baseRingGeom, baseInstMat, Math.max(1, count));
+  const pillarInst = new THREE.InstancedMesh(pillarGeom, pillarInstMat, Math.max(1, count));
+  baseInst.count = count;
+  pillarInst.count = count;
+  baseInst.renderOrder = 3;
+  pillarInst.renderOrder = 3;
+  baseInst.name = 'PickupBaseRingsInst';
+  pillarInst.name = 'PickupPillarsInst';
 
   const entries = new Map<string, PickupVisualEntry>();
   const upDefault = new THREE.Vector3(0, 1, 0);
+  const _mat4 = new THREE.Matrix4();
+  const _scale = new THREE.Vector3();
+  const _zeroScale = new THREE.Vector3(0, 0, 0);
+  const _unitScale = new THREE.Vector3(1, 1, 1);
+  const _color = new THREE.Color();
 
-  for (const sp of spawns) {
-    const root = new THREE.Group();
-    root.position.copy(sp.position);
-    root.quaternion.setFromUnitVectors(upDefault, sp.normal);
+  for (let i = 0; i < count; i++) {
+    const sp = spawns[i];
+    const quat = new THREE.Quaternion().setFromUnitVectors(upDefault, sp.normal);
+    const basePos = sp.position.clone().addScaledVector(sp.normal, 0.15);
+    const pillarPos = sp.position.clone().addScaledVector(sp.normal, 1.3);
 
-    const baseGlow = new THREE.Mesh(baseRingGeom, baseMats.get(sp.type)!);
-    baseGlow.position.y = 0.15;
-    baseGlow.renderOrder = 3;
+    _mat4.compose(basePos, quat, _unitScale);
+    baseInst.setMatrixAt(i, _mat4);
+    _mat4.compose(pillarPos, quat, _unitScale);
+    pillarInst.setMatrixAt(i, _mat4);
 
-    const pillar = new THREE.Mesh(pillarGeom, pillarMats.get(sp.type)!);
-    pillar.position.y = 1.3;
-    pillar.renderOrder = 3;
+    _color.setHex(POWER_UPS[sp.type].color);
+    baseInst.setColorAt(i, _color);
+    pillarInst.setColorAt(i, _color);
 
     const badge = new THREE.Sprite(spriteMats.get(sp.type)!);
-    badge.position.y = 2.85;
+    badge.position.copy(sp.position).addScaledVector(sp.normal, 2.85);
     badge.scale.set(4.1, 4.1, 1);
     badge.renderOrder = 5;
+    group.add(badge);
 
-    root.add(baseGlow, pillar, badge);
-    group.add(root);
-
-    entries.set(sp.id, { id: sp.id, root, badge, pillar, baseGlow });
+    entries.set(sp.id, { id: sp.id, index: i, basePos, pillarPos, quat, badge });
   }
+  baseInst.instanceMatrix.needsUpdate = true;
+  pillarInst.instanceMatrix.needsUpdate = true;
+  if (baseInst.instanceColor) baseInst.instanceColor.needsUpdate = true;
+  if (pillarInst.instanceColor) pillarInst.instanceColor.needsUpdate = true;
+  baseInst.computeBoundingSphere();
+  pillarInst.computeBoundingSphere();
+  group.add(baseInst, pillarInst);
+
+  const _badgeOffset = new THREE.Vector3();
+  const _normalTmp = new THREE.Vector3();
 
   const update = (
     time: number,
     activeStates: ReadonlyArray<{ id: string; respawnTimer: number }>
   ) => {
+    let baseDirty = false;
+    let pillarDirty = false;
     for (let i = 0; i < activeStates.length; i++) {
       const st = activeStates[i];
       const entry = entries.get(st.id);
       if (!entry) continue;
       if (st.respawnTimer > 0) {
         entry.badge.visible = false;
-        entry.pillar.visible = false;
+        _mat4.compose(entry.pillarPos, entry.quat, _zeroScale);
+        pillarInst.setMatrixAt(entry.index, _mat4);
+        pillarDirty = true;
+
         const frac = 1 - Math.min(1, st.respawnTimer / 6.0);
-        entry.baseGlow.scale.setScalar(0.3 + frac * 0.7);
+        const s = 0.3 + frac * 0.7;
+        _scale.set(s, s, s);
+        _mat4.compose(entry.basePos, entry.quat, _scale);
+        baseInst.setMatrixAt(entry.index, _mat4);
+        baseDirty = true;
       } else {
         entry.badge.visible = true;
-        entry.pillar.visible = true;
+        _normalTmp.copy(upDefault).applyQuaternion(entry.quat);
         const bob = Math.sin(time * 2.4 + i * 0.7) * 0.32;
-        entry.badge.position.y = 2.85 + bob;
+        _badgeOffset.copy(entry.basePos).addScaledVector(_normalTmp, 2.7 + bob);
+        entry.badge.position.copy(_badgeOffset);
         const pulse = 1 + Math.sin(time * 3.6 + i) * 0.05;
         entry.badge.scale.set(4.1 * pulse, 4.1 * pulse, 1);
-        entry.baseGlow.scale.setScalar(0.95 + Math.sin(time * 3.4 + i) * 0.08);
+
+        const bs = 0.95 + Math.sin(time * 3.4 + i) * 0.08;
+        _scale.set(bs, bs, bs);
+        _mat4.compose(entry.basePos, entry.quat, _scale);
+        baseInst.setMatrixAt(entry.index, _mat4);
+        baseDirty = true;
+
+        _mat4.compose(entry.pillarPos, entry.quat, _unitScale);
+        pillarInst.setMatrixAt(entry.index, _mat4);
+        pillarDirty = true;
       }
     }
+    if (baseDirty) baseInst.instanceMatrix.needsUpdate = true;
+    if (pillarDirty) pillarInst.instanceMatrix.needsUpdate = true;
   };
 
   return {
@@ -434,81 +477,88 @@ export function createShieldDome(): THREE.Mesh {
   return mesh;
 }
 
-/**
- * Builds crisp 3D combat projectile/hazard meshes for live Shunt, Bolt, Mine, and Shock zones.
- */
-export function createProjectileVisual(kind: 'shunt' | 'bolt' | 'mine' | 'shock'): THREE.Group {
-  const g = new THREE.Group();
-  const color = POWER_UPS[kind].color;
+interface CombatVisualPool {
+  shuntCoreGeom: THREE.BufferGeometry;
+  shuntHaloGeom: THREE.BufferGeometry;
+  shuntCoreMat: THREE.Material;
+  shuntHaloMat: THREE.Material;
+  boltSpearGeom: THREE.BufferGeometry;
+  boltAuraGeom: THREE.BufferGeometry;
+  boltSpearMat: THREE.Material;
+  boltAuraMat: THREE.Material;
+  mineBodyGeom: THREE.BufferGeometry;
+  mineBeaconGeom: THREE.BufferGeometry;
+  mineRingGeom: THREE.BufferGeometry;
+  mineBodyMat: THREE.Material;
+  mineBeaconMat: THREE.Material;
+  mineRingMat: THREE.Material;
+  shockRingGeom: THREE.BufferGeometry;
+  shockDiscGeom: THREE.BufferGeometry;
+  shockRingMat: THREE.Material;
+  shockDiscMat: THREE.Material;
+  bargeGeom: THREE.BufferGeometry;
+}
 
-  if (kind === 'shunt') {
-    const core = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.92, 0),
-      new THREE.MeshBasicMaterial({ color: 0xffffff })
-    );
-    const halo = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.38, 0),
+let cachedCombatPool: CombatVisualPool | null = null;
+
+function markShared<T extends THREE.BufferGeometry | THREE.Material>(obj: T): T {
+  obj.userData.shared = true;
+  return obj;
+}
+
+function getCombatPool(): CombatVisualPool {
+  if (cachedCombatPool) return cachedCombatPool;
+  cachedCombatPool = {
+    shuntCoreGeom: markShared(new THREE.OctahedronGeometry(0.92, 0)),
+    shuntHaloGeom: markShared(new THREE.OctahedronGeometry(1.38, 0)),
+    shuntCoreMat: markShared(new THREE.MeshBasicMaterial({ color: 0xffffff })),
+    shuntHaloMat: markShared(
       new THREE.MeshBasicMaterial({
-        color,
+        color: POWER_UPS.shunt.color,
         transparent: true,
         opacity: 0.75,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
-    );
-    g.add(core, halo);
-  } else if (kind === 'bolt') {
-    const spear = new THREE.Mesh(
-      new THREE.BoxGeometry(0.45, 0.38, 2.8),
-      new THREE.MeshBasicMaterial({ color: 0xfef3c7 })
-    );
-    const aura = new THREE.Mesh(
-      new THREE.BoxGeometry(0.75, 0.65, 3.4),
+    ),
+    boltSpearGeom: markShared(new THREE.BoxGeometry(0.45, 0.38, 2.8)),
+    boltAuraGeom: markShared(new THREE.BoxGeometry(0.75, 0.65, 3.4)),
+    boltSpearMat: markShared(new THREE.MeshBasicMaterial({ color: 0xfef3c7 })),
+    boltAuraMat: markShared(
       new THREE.MeshBasicMaterial({
-        color,
+        color: POWER_UPS.bolt.color,
         transparent: true,
         opacity: 0.68,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
-    );
-    g.add(spear, aura);
-  } else if (kind === 'mine') {
-    const body = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(1.05, 0),
-      new THREE.MeshLambertMaterial({ color: 0x1e293b })
-    );
-    const beacon = new THREE.Mesh(
-      new THREE.BoxGeometry(0.72, 0.72, 0.72),
-      new THREE.MeshBasicMaterial({ color })
-    );
-    beacon.position.y = 1.05;
-    const dangerRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.8, 2.35, 20).rotateX(-Math.PI * 0.5),
+    ),
+    mineBodyGeom: markShared(new THREE.DodecahedronGeometry(1.05, 0)),
+    mineBeaconGeom: markShared(new THREE.BoxGeometry(0.72, 0.72, 0.72)),
+    mineRingGeom: markShared(new THREE.RingGeometry(1.8, 2.35, 20).rotateX(-Math.PI * 0.5)),
+    mineBodyMat: markShared(new THREE.MeshLambertMaterial({ color: 0x1e293b })),
+    mineBeaconMat: markShared(new THREE.MeshBasicMaterial({ color: POWER_UPS.mine.color })),
+    mineRingMat: markShared(
       new THREE.MeshBasicMaterial({
-        color,
+        color: POWER_UPS.mine.color,
         transparent: true,
         opacity: 0.7,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
-    );
-    dangerRing.position.y = 0.16;
-    g.add(body, beacon, dangerRing);
-  } else {
-    // Shock EMP sky ring
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(3.4, 0.28, 8, 24).rotateX(Math.PI * 0.5),
+    ),
+    shockRingGeom: markShared(new THREE.TorusGeometry(3.4, 0.28, 8, 24).rotateX(Math.PI * 0.5)),
+    shockDiscGeom: markShared(new THREE.CircleGeometry(3.3, 20).rotateX(-Math.PI * 0.5)),
+    shockRingMat: markShared(
       new THREE.MeshBasicMaterial({
-        color,
+        color: POWER_UPS.shock.color,
         transparent: true,
         opacity: 0.9,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
-    );
-    const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(3.3, 20).rotateX(-Math.PI * 0.5),
+    ),
+    shockDiscMat: markShared(
       new THREE.MeshBasicMaterial({
         color: 0x93c5fd,
         transparent: true,
@@ -517,7 +567,37 @@ export function createProjectileVisual(kind: 'shunt' | 'bolt' | 'mine' | 'shock'
         depthWrite: false,
         side: THREE.DoubleSide,
       })
-    );
+    ),
+    bargeGeom: markShared(new THREE.TorusGeometry(1, 0.055, 8, 36).rotateX(Math.PI * 0.5)),
+  };
+  return cachedCombatPool;
+}
+
+/**
+ * Builds crisp 3D combat projectile/hazard meshes reusing pooled geometries & materials.
+ */
+export function createProjectileVisual(kind: 'shunt' | 'bolt' | 'mine' | 'shock'): THREE.Group {
+  const g = new THREE.Group();
+  const pool = getCombatPool();
+
+  if (kind === 'shunt') {
+    const core = new THREE.Mesh(pool.shuntCoreGeom, pool.shuntCoreMat);
+    const halo = new THREE.Mesh(pool.shuntHaloGeom, pool.shuntHaloMat);
+    g.add(core, halo);
+  } else if (kind === 'bolt') {
+    const spear = new THREE.Mesh(pool.boltSpearGeom, pool.boltSpearMat);
+    const aura = new THREE.Mesh(pool.boltAuraGeom, pool.boltAuraMat);
+    g.add(spear, aura);
+  } else if (kind === 'mine') {
+    const body = new THREE.Mesh(pool.mineBodyGeom, pool.mineBodyMat);
+    const beacon = new THREE.Mesh(pool.mineBeaconGeom, pool.mineBeaconMat);
+    beacon.position.y = 1.05;
+    const dangerRing = new THREE.Mesh(pool.mineRingGeom, pool.mineRingMat);
+    dangerRing.position.y = 0.16;
+    g.add(body, beacon, dangerRing);
+  } else {
+    const ring = new THREE.Mesh(pool.shockRingGeom, pool.shockRingMat);
+    const disc = new THREE.Mesh(pool.shockDiscGeom, pool.shockDiscMat);
     ring.position.y = 0.65;
     disc.position.y = 0.22;
     g.add(ring, disc);
@@ -526,7 +606,8 @@ export function createProjectileVisual(kind: 'shunt' | 'bolt' | 'mine' | 'shock'
 }
 
 export function createBargeWaveMesh(): THREE.Mesh {
-  const geom = new THREE.TorusGeometry(1, 0.055, 8, 36).rotateX(Math.PI * 0.5);
+  const pool = getCombatPool();
+  // Lightweight per-wave material allows overlapping waves to fade independently while sharing geometry
   const mat = new THREE.MeshBasicMaterial({
     color: 0xc084fc,
     transparent: true,
@@ -534,7 +615,7 @@ export function createBargeWaveMesh(): THREE.Mesh {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const mesh = new THREE.Mesh(geom, mat);
+  const mesh = new THREE.Mesh(pool.bargeGeom, mat);
   mesh.renderOrder = 6;
   return mesh;
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createSeededRandom, fbm2D, hash2D, range } from './seededRandom';
 import {
   sampleTrackArray,
@@ -96,6 +97,59 @@ function toFlat(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   if (flat !== geo) geo.dispose();
   flat.computeVertexNormals();
   return flat;
+}
+
+/** Normalizes attributes and merges non-indexed BufferGeometries into one draw call, disposing inputs. */
+function mergeNormalized(
+  geoms: THREE.BufferGeometry[],
+  keepColor: boolean
+): THREE.BufferGeometry | null {
+  if (geoms.length === 0) return null;
+  const prepared: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < geoms.length; i++) {
+    const raw = geoms[i];
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (g !== raw) raw.dispose();
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    if (g.getAttribute('uv')) g.deleteAttribute('uv');
+    if (keepColor) {
+      if (!g.getAttribute('color')) {
+        const count = g.getAttribute('position').count;
+        const arr = new Float32Array(count * 3);
+        arr.fill(1);
+        g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+      }
+    } else if (g.getAttribute('color')) {
+      g.deleteAttribute('color');
+    }
+    prepared.push(g);
+  }
+  const merged = mergeGeometries(prepared, false);
+  for (let i = 0; i < prepared.length; i++) prepared[i].dispose();
+  if (merged) merged.computeBoundingSphere();
+  return merged;
+}
+
+/** Extracts all child Mesh geometries baked into `root` local/world space grouped by material. */
+function collectBakedGeoms(
+  root: THREE.Object3D,
+  buckets: Map<THREE.Material, THREE.BufferGeometry[]>
+): void {
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (!mat) return;
+    const g = obj.geometry.clone();
+    g.applyMatrix4(obj.matrixWorld);
+    let list = buckets.get(mat);
+    if (!list) {
+      list = [];
+      buckets.set(mat, list);
+    }
+    list.push(g);
+    obj.geometry.dispose();
+  });
 }
 
 function paintFaces(
@@ -594,21 +648,28 @@ function createHangingSpire(
   return new THREE.Mesh(geo, mat);
 }
 
-function createCloud(width: number, rng: () => number, cloudMat: THREE.Material): THREE.Group {
-  const g = new THREE.Group();
+function createCloud(width: number, rng: () => number, cloudMat: THREE.Material): THREE.Mesh {
   const puffs = 6 + Math.floor(rng() * 3);
+  const parts: THREE.BufferGeometry[] = [];
+  const mat4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
   for (let i = 0; i < puffs; i++) {
     const s = width * range(rng, 0.22, 0.4);
-    const mesh = new THREE.Mesh(toFlat(new THREE.IcosahedronGeometry(s, 1)), cloudMat);
-    mesh.position.set(
+    const g = toFlat(new THREE.IcosahedronGeometry(s, 1));
+    pos.set(
       range(rng, -width * 0.42, width * 0.42),
       range(rng, -s * 0.08, s * 0.16),
       range(rng, -width * 0.24, width * 0.24)
     );
-    mesh.scale.set(1.15, 0.7, 1);
-    g.add(mesh);
+    scale.set(1.15, 0.7, 1);
+    mat4.compose(pos, quat, scale);
+    g.applyMatrix4(mat4);
+    parts.push(g);
   }
-  return g;
+  const merged = mergeNormalized(parts, false) ?? new THREE.IcosahedronGeometry(width * 0.3, 1);
+  return new THREE.Mesh(merged, cloudMat);
 }
 
 function placeOnGrass(
@@ -634,16 +695,22 @@ function buildFloatingIsland(
   bareMat: THREE.Material,
   canopyMats: THREE.Material[],
   boulderMat: THREE.Material,
+  propBuckets: Map<THREE.Material, THREE.BufferGeometry[]>,
   disposables: { geoms: THREE.BufferGeometry[]; mats: THREE.Material[] }
 ): { group: THREE.Group; waterfallLipWorld?: THREE.Vector3 } {
   const rng = createSeededRandom(spec.seed);
   const islandGroup = new THREE.Group();
   islandGroup.position.set(spec.x, spec.y, spec.z);
 
+  const rockParts: THREE.BufferGeometry[] = [];
+  const mat4 = new THREE.Matrix4();
+  const posV = new THREE.Vector3();
+  const euler = new THREE.Euler();
+  const quat = new THREE.Quaternion();
+  const unitScale = new THREE.Vector3(1, 1, 1);
+
   const segments = spec.tier === 'horizon' ? 11 : spec.tier === 'hero' ? 16 : 13;
-  const geom = buildIslandGeometry(spec.radius, spec.depth, segments, spec.seed);
-  disposables.geoms.push(geom);
-  islandGroup.add(new THREE.Mesh(geom, islandMat));
+  rockParts.push(buildIslandGeometry(spec.radius, spec.depth, segments, spec.seed));
 
   const cliffRocks = spec.tier === 'horizon' ? 3 : spec.tier === 'hero' ? 8 : 5;
   for (let i = 0; i < cliffRocks; i++) {
@@ -652,10 +719,12 @@ function buildFloatingIsland(
     const y = -spec.depth * drop;
     const surface = spec.radius * cliffRadiusScale(drop) * range(rng, 0.96, 1.04);
     const rock = createCliffChunk(range(rng, spec.radius * 0.05, spec.radius * 0.095), rng, islandMat);
-    disposables.geoms.push(rock.geometry);
-    rock.position.set(Math.cos(a) * surface, y, Math.sin(a) * surface);
-    rock.rotation.set(rng(), rng() * Math.PI, rng());
-    islandGroup.add(rock);
+    posV.set(Math.cos(a) * surface, y, Math.sin(a) * surface);
+    euler.set(rng(), rng() * Math.PI, rng());
+    quat.setFromEuler(euler);
+    mat4.compose(posV, quat, unitScale);
+    rock.geometry.applyMatrix4(mat4);
+    rockParts.push(rock.geometry);
   }
 
   // Secondary asymmetric hanging rock fangs breaking up the single-cone bottom silhouette
@@ -666,11 +735,13 @@ function buildFloatingIsland(
     const spireR = spec.radius * range(rng, 0.13, 0.22);
     const spireH = spec.depth * range(rng, 0.34, 0.52);
     const spire = createHangingSpire(spireR, spireH, rng, islandMat);
-    disposables.geoms.push(spire.geometry);
     const radial = spec.radius * cliffRadiusScale(drop) * range(rng, 0.58, 0.88);
-    spire.position.set(Math.cos(a) * radial, -spec.depth * drop - spireH * 0.25, Math.sin(a) * radial);
-    spire.rotation.set(range(rng, -0.1, 0.1), rng() * Math.PI * 2, range(rng, -0.1, 0.1));
-    islandGroup.add(spire);
+    posV.set(Math.cos(a) * radial, -spec.depth * drop - spireH * 0.25, Math.sin(a) * radial);
+    euler.set(range(rng, -0.1, 0.1), rng() * Math.PI * 2, range(rng, -0.1, 0.1));
+    quat.setFromEuler(euler);
+    mat4.compose(posV, quat, unitScale);
+    spire.geometry.applyMatrix4(mat4);
+    rockParts.push(spire.geometry);
   }
 
   // Detached floating satellite rock shards hanging in midair beneath hero & mid islands
@@ -685,11 +756,23 @@ function buildFloatingIsland(
       ? -spec.depth * range(rng, 1.05, 1.38)
       : -spec.depth * range(rng, 0.62, 1.08);
     const shard = createCliffChunk(range(rng, spec.radius * 0.04, spec.radius * 0.088), rng, islandMat);
-    disposables.geoms.push(shard.geometry);
-    shard.position.set(Math.cos(a) * dist, y, Math.sin(a) * dist);
-    shard.rotation.set(rng() * Math.PI, rng() * Math.PI, rng() * Math.PI);
-    islandGroup.add(shard);
+    posV.set(Math.cos(a) * dist, y, Math.sin(a) * dist);
+    euler.set(rng() * Math.PI, rng() * Math.PI, rng() * Math.PI);
+    quat.setFromEuler(euler);
+    mat4.compose(posV, quat, unitScale);
+    shard.geometry.applyMatrix4(mat4);
+    rockParts.push(shard.geometry);
   }
+
+  // Merge the entire island body + cliff slabs + hanging spires + floating shards into 1 frustum-cullable draw call
+  const mergedIsland = mergeNormalized(rockParts, true);
+  if (mergedIsland) {
+    disposables.geoms.push(mergedIsland);
+    islandGroup.add(new THREE.Mesh(mergedIsland, islandMat));
+  }
+
+  const propGroup = new THREE.Group();
+  propGroup.position.set(spec.x, spec.y, spec.z);
 
   const treeCount = spec.treeCount ?? 0;
   for (let i = 0; i < treeCount; i++) {
@@ -698,7 +781,7 @@ function buildFloatingIsland(
     const tPos = placeOnGrass(islandGroup, spec, rng, 0.08, 0.52);
     tree.position.set(tPos.x, tPos.y - treeH * 0.04, tPos.z);
     tree.rotation.y = rng() * Math.PI * 2;
-    islandGroup.add(tree);
+    propGroup.add(tree);
   }
 
   if (spec.landmark === 'bare' || spec.tier === 'hero') {
@@ -707,7 +790,7 @@ function buildFloatingIsland(
     const edge = placeOnGrass(islandGroup, spec, rng, 0.42, 0.62);
     bare.position.set(edge.x, edge.y - bareH * 0.03, edge.z);
     bare.rotation.y = rng() * Math.PI;
-    islandGroup.add(bare);
+    propGroup.add(bare);
   }
 
   const rockCount = spec.rockCount ?? (spec.tier === 'hero' ? 5 : 2);
@@ -718,7 +801,7 @@ function buildFloatingIsland(
     const pos = placeOnGrass(islandGroup, spec, rng, 0.16, 0.66);
     rock.position.set(pos.x, pos.y + size * 0.16, pos.z);
     rock.rotation.set(rng() * 0.35, rng() * Math.PI, rng() * 0.28);
-    islandGroup.add(rock);
+    propGroup.add(rock);
   }
 
   let waterfallLipWorld: THREE.Vector3 | undefined;
@@ -752,7 +835,7 @@ function buildFloatingIsland(
     const lipRockZ = lz - dirZ * width * 0.85;
     const lipRock = createBoulder(width * 0.42, rng, boulderMat);
     lipRock.position.set(lipRockX, islandTopHeight(spec.radius, spec.seed, lipRockX, lipRockZ) + width * 0.06, lipRockZ);
-    islandGroup.add(lipRock);
+    propGroup.add(lipRock);
 
     const splashCount = spec.tier === 'horizon' ? 2 : 4;
     for (let i = 0; i < splashCount; i++) {
@@ -763,12 +846,13 @@ function buildFloatingIsland(
         lz + dirZ * range(rng, 0.4, 1.6) + range(rng, -width * 0.35, width * 0.35)
       );
       puff.scale.y = 0.5;
-      islandGroup.add(puff);
+      propGroup.add(puff);
     }
 
     waterfallLipWorld = new THREE.Vector3(spec.x + lx, spec.y, spec.z + lz);
   }
 
+  collectBakedGeoms(propGroup, propBuckets);
   return { group: islandGroup, waterfallLipWorld };
 }
 
@@ -814,20 +898,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     metalness: 0.02,
     flatShading: true,
   });
-  const cloudMat = new THREE.MeshStandardMaterial({
+  const cloudMat = new THREE.MeshLambertMaterial({
     color: CLOUD,
-    roughness: 0.96,
-    metalness: 0,
     flatShading: true,
   });
-  const foamMat = new THREE.MeshStandardMaterial({
+  const foamMat = new THREE.MeshLambertMaterial({
     color: FOAM,
-    roughness: 0.7,
-    metalness: 0,
     flatShading: true,
     transparent: true,
     opacity: 0.88,
   });
+  const propBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
   disposables.mats.push(islandMat, waterfallMat, trunkMat, bareMat, ...canopyMats, boulderMat, cloudMat, foamMat);
 
   const heroSpecs: IslandSpec[] = [
@@ -931,8 +1012,18 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   for (const spec of heroSpecs) {
     group.add(
-      buildFloatingIsland(spec, islandMat, waterfallMat, foamMat, trunkMat, bareMat, canopyMats, boulderMat, disposables)
-        .group
+      buildFloatingIsland(
+        spec,
+        islandMat,
+        waterfallMat,
+        foamMat,
+        trunkMat,
+        bareMat,
+        canopyMats,
+        boulderMat,
+        propBuckets,
+        disposables
+      ).group
     );
   }
 
@@ -980,6 +1071,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         bareMat,
         canopyMats,
         boulderMat,
+        propBuckets,
         disposables
       ).group
     );
@@ -1014,9 +1106,21 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         bareMat,
         canopyMats,
         boulderMat,
+        propBuckets,
         disposables
       ).group
     );
+  }
+
+  // Emit one merged draw call per shared prop material (trees, canopies, bare branches, boulders, foam)
+  for (const [mat, parts] of propBuckets.entries()) {
+    const needsColor = mat === boulderMat || mat === islandMat;
+    const merged = mergeNormalized(parts, needsColor);
+    if (!merged) continue;
+    disposables.geoms.push(merged);
+    const batchMesh = new THREE.Mesh(merged, mat);
+    batchMesh.name = 'WorldPropsBatch';
+    group.add(batchMesh);
   }
 
   const cloudEntries: Array<{ obj: THREE.Object3D; baseX: number; speed: number }> = [];

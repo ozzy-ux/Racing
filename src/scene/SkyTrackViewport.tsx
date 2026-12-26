@@ -250,7 +250,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const isMobile = detectMobileGpu();
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    const targetDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const targetDpr = isSoftwareGl
+      ? 1
+      : isMobile
+        ? Math.min(window.devicePixelRatio || 1, 1.5)
+        : Math.min(window.devicePixelRatio || 1, 1.75);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -320,11 +324,15 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       obj.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           const m = child as THREE.Mesh;
-          m.geometry?.dispose();
+          if (!m.geometry?.userData?.shared) {
+            m.geometry?.dispose();
+          }
           if (Array.isArray(m.material)) {
-            m.material.forEach((mt) => mt.dispose());
-          } else {
-            m.material?.dispose();
+            m.material.forEach((mt) => {
+              if (!mt?.userData?.shared) mt.dispose();
+            });
+          } else if (m.material && !m.material.userData?.shared) {
+            m.material.dispose();
           }
         }
       });
@@ -967,7 +975,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       renderer.setPixelRatio(
-        isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+        isSoftwareGl
+          ? 1
+          : isMobile
+            ? Math.min(window.devicePixelRatio || 1, 1.5)
+            : Math.min(window.devicePixelRatio || 1, 1.75)
       );
     };
     window.addEventListener('resize', handleResize);
