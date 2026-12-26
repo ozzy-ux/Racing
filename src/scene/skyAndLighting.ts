@@ -24,23 +24,23 @@ export interface DaylightConfig {
 
 /** One locked daylight look, tuned so flat-shaded cars stay readable. */
 export const DAYLIGHT: DaylightConfig = {
-  zenithColor: 0x1864b0,
-  midSkyColor: 0x3d92d0,
-  horizonColor: 0xa9d2ea,
-  nadirColor: 0x8eb9d6,
+  zenithColor: 0x1574bc,
+  midSkyColor: 0x3498cc,
+  horizonColor: 0xa9d6ea,
+  nadirColor: 0x8fc4dc,
   sunColor: 0xfff4d2,
   sunDir: [0.48, 0.52, -0.7],
   sunSize: 0.046,
-  fogColor: 0xb7d7ec,
-  fogDensity: 0.0004 / WORLD_SCALE,
+  fogColor: 0xb7d8ea,
+  fogDensity: 0.00028 / WORLD_SCALE,
   keyColor: 0xfff1d0,
-  keyIntensity: 2.45,
+  keyIntensity: 2.5,
   hemiSky: 0xd7eeff,
-  hemiGround: 0x8eae7a,
-  hemiIntensity: 1.7,
+  hemiGround: 0xc4a078,
+  hemiIntensity: 1.62,
   rimColor: 0xb9dcff,
-  rimIntensity: 0.68,
-  exposure: 1.04,
+  rimIntensity: 0.62,
+  exposure: 1.05,
 };
 
 export interface SkyAndLightingRig {
