@@ -5,7 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createProceduralTextures } from './textures';
 import { buildRaceTrack } from './trackBuilder';
 import { buildWorldEnvironment } from './worldBuilder';
-import { createSkyAndLighting, LIGHTING_MOODS, LightingMood } from './skyAndLighting';
+import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
 import { getLateralBounds, getTrackMetadata, isInTrackGap, sampleTrackAt, WORLD_SCALE } from './trackMath';
 import { createInitialDriveState, DRIVE_CONSTANTS, DriveInput, stepDrivePhysics } from './drivePhysics';
 import {
@@ -103,7 +103,6 @@ export interface DriveTelemetry {
 
 export interface SkyTrackViewportProps {
   cameraMode: CameraMode;
-  lightingMood: LightingMood;
   driverId: string;
   paintColor?: string;
   garageOpen?: boolean;
@@ -153,7 +152,6 @@ function triggerHaptic(pattern: number | number[]): void {
 
 export const SkyTrackViewport = memo(function SkyTrackViewport({
   cameraMode,
-  lightingMood,
   driverId,
   paintColor,
   garageOpen = false,
@@ -174,7 +172,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   // Store reactive props & callbacks in refs so the WebGL scene mounts once and never tears down
   const stateRef = useRef({
     cameraMode,
-    lightingMood,
     driverId,
     paintColor,
     garageOpen,
@@ -189,7 +186,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   });
 
   stateRef.current.cameraMode = cameraMode;
-  stateRef.current.lightingMood = lightingMood;
   stateRef.current.driverId = driverId;
   stateRef.current.paintColor = paintColor;
   stateRef.current.garageOpen = garageOpen;
@@ -202,16 +198,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
   stateRef.current.onDriveTelemetry = onDriveTelemetry;
   stateRef.current.onScrubConsumed = onScrubConsumed;
 
-  // Trigger camera transition when cameraMode or lightingMood changes
+  // Trigger camera transition when cameraMode changes
   const appliedRef = useRef({
     cameraMode,
-    lightingMood,
     driverId,
     paintColor,
     resetCounter,
     needsPresetMove: true,
     transitionActive: false,
-    applyMoodFn: null as null | ((m: LightingMood) => void),
     swapDriverFn: null as null | ((id: string, paintHex?: string) => void),
     setPaintFn: null as null | ((hex: string) => void),
     resetDriveFn: null as null | (() => void),
@@ -224,11 +218,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       appliedRef.current.transitionActive = cameraMode !== 'flythrough' && cameraMode !== 'drive';
     }
   }, [cameraMode]);
-
-  useEffect(() => {
-    appliedRef.current.lightingMood = lightingMood;
-    appliedRef.current.applyMoodFn?.(lightingMood);
-  }, [lightingMood]);
 
   useEffect(() => {
     if (appliedRef.current.driverId !== driverId) {
@@ -269,7 +258,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = LIGHTING_MOODS[stateRef.current.lightingMood].exposure;
+    renderer.toneMappingExposure = DAYLIGHT.exposure;
     renderer.setPixelRatio(targetDpr);
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = false;
@@ -292,7 +281,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, 4200);
-    // Establishing hero shot framing full figure-8 circuit, Start Gate, central Crystal Sanctum, and glowing waterfalls
+    // Establishing hero shot framing the full figure-8 circuit, start gate, islands, and waterfalls
     const overviewCamPos = new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
     const overviewTarget = new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
     camera.position.copy(overviewCamPos);
@@ -315,8 +304,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     };
     controls.addEventListener('start', onControlStart);
 
-    // Build sky, lighting, procedural textures, 3.5 km voxel track, and archipelago world
-    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, stateRef.current.lightingMood);
+    // Build sky, lighting, procedural textures, 3.5 km low-poly track, and archipelago world
+    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl);
     const textures = createProceduralTextures(renderer);
     const track = buildRaceTrack(textures);
     const world = buildWorldEnvironment({ isMobile });
@@ -922,58 +911,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       appliedRef.current.needsPresetMove = true;
     };
     appliedRef.current.resetDriveFn = resetDrive;
-
-    // Lightweight single-draw-call 3D rain streaks for the rainforest mood
-    const RAIN_COUNT = 850;
-    const RAIN_BOX_XZ = 110;
-    const RAIN_BOX_Y = 66;
-    const RAIN_HALF_XZ = RAIN_BOX_XZ * 0.5;
-    const RAIN_MIN_Y = -28;
-    const rainOffsets = new Float32Array(RAIN_COUNT * 3);
-    const rainSpeeds = new Float32Array(RAIN_COUNT);
-    const rainLengths = new Float32Array(RAIN_COUNT);
-    const rainPositions = new Float32Array(RAIN_COUNT * 6);
-    for (let i = 0; i < RAIN_COUNT; i++) {
-      rainOffsets[i * 3] = (Math.random() - 0.5) * RAIN_BOX_XZ;
-      rainOffsets[i * 3 + 1] = RAIN_MIN_Y + Math.random() * RAIN_BOX_Y;
-      rainOffsets[i * 3 + 2] = (Math.random() - 0.5) * RAIN_BOX_XZ;
-      rainSpeeds[i] = 58 + Math.random() * 28;
-      rainLengths[i] = 0.8 + Math.random() * 0.7;
-    }
-    const rainGeom = new THREE.BufferGeometry();
-    const rainPosAttr = new THREE.BufferAttribute(rainPositions, 3);
-    rainPosAttr.setUsage(THREE.DynamicDrawUsage);
-    rainGeom.setAttribute('position', rainPosAttr);
-    const rainMat = new THREE.LineBasicMaterial({
-      color: 0xbff7e8,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    });
-    const rainLines = new THREE.LineSegments(rainGeom, rainMat);
-    rainLines.name = 'RainforestRain';
-    rainLines.frustumCulled = false;
-    rainLines.visible = false;
-    scene.add(rainLines);
-
-    const applyMoodAll = (m: LightingMood) => {
-      skyRig.applyMood(m, renderer);
-      world.applyMood(m);
-      track.applyMood(m);
-      rainLines.visible = m === 'rainforest';
-      const glow = LIGHTING_MOODS[m].crystalEmissive;
-      for (const mat of track.emissiveMaterials) {
-        if (mat.userData?.glowIntensity) {
-          mat.userData.glowIntensity.value = glow;
-        } else if (mat.color.getHex() === 0xffffff) {
-          mat.emissiveIntensity = mat.map ? 0.35 : glow;
-        } else {
-          mat.emissiveIntensity = Math.min(1.5, glow * 1.4);
-        }
-      }
-    };
-    appliedRef.current.applyMoodFn = applyMoodAll;
-    applyMoodAll(stateRef.current.lightingMood);
 
     // Pre-compile shaders once on GPU (skip on software WebGL to avoid stall)
     if (!isSoftwareGl) {
@@ -2359,41 +2296,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         controls.update();
       }
 
-      if (rainLines.visible) {
-        const cx = camera.position.x;
-        const cy = camera.position.y;
-        const cz = camera.position.z;
-        const rainDt = Math.min(dt, 0.05);
-        for (let i = 0; i < RAIN_COUNT; i++) {
-          const i3 = i * 3;
-          const sp = rainSpeeds[i];
-          let rx = rainOffsets[i3] + sp * 0.14 * rainDt;
-          let ry = rainOffsets[i3 + 1] - sp * rainDt;
-          let rz = rainOffsets[i3 + 2] + sp * 0.08 * rainDt;
-          if (rx > RAIN_HALF_XZ) rx -= RAIN_BOX_XZ;
-          else if (rx < -RAIN_HALF_XZ) rx += RAIN_BOX_XZ;
-          if (ry < RAIN_MIN_Y) ry += RAIN_BOX_Y;
-          else if (ry > RAIN_MIN_Y + RAIN_BOX_Y) ry -= RAIN_BOX_Y;
-          if (rz > RAIN_HALF_XZ) rz -= RAIN_BOX_XZ;
-          else if (rz < -RAIN_HALF_XZ) rz += RAIN_BOX_XZ;
-          rainOffsets[i3] = rx;
-          rainOffsets[i3 + 1] = ry;
-          rainOffsets[i3 + 2] = rz;
-          const len = rainLengths[i];
-          const x0 = cx + rx;
-          const y0 = cy + ry;
-          const z0 = cz + rz;
-          const i6 = i * 6;
-          rainPositions[i6] = x0;
-          rainPositions[i6 + 1] = y0;
-          rainPositions[i6 + 2] = z0;
-          rainPositions[i6 + 3] = x0 + 0.38 * len;
-          rainPositions[i6 + 4] = y0 - 2.55 * len;
-          rainPositions[i6 + 5] = z0 + 0.22 * len;
-        }
-        rainPosAttr.needsUpdate = true;
-      }
-
       renderer.render(scene, camera);
 
       if (isSoftwareGl) {
@@ -2428,9 +2330,6 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       reticleMat.map?.dispose();
       reticleMat.dispose();
       disposeObject3D(playerShieldDome);
-      scene.remove(rainLines);
-      rainGeom.dispose();
-      rainMat.dispose();
       audio.dispose();
       track.dispose();
       world.dispose();

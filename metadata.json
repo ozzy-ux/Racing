@@ -1,6 +1,6 @@
 {
   "name": "Aether Circuit",
-  "description": "A 3.5 km voxel-style 3D floating sky race track surrounded by floating islands, glowing waterfalls, and vibrant crystal formations.",
+  "description": "A 3.5 km stylized low-poly 3D floating sky race track surrounded by faceted islands, waterfalls, and toy-like drift cars.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
