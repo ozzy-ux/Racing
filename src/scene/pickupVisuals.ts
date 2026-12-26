@@ -389,7 +389,7 @@ export function createPickupVisualSet(
  * Translucent glowing Fresnel-style crystalline shield dome mounted on any shielded kart.
  */
 export function createShieldDome(): THREE.Mesh {
-  const geom = new THREE.IcosahedronGeometry(2.95, 1);
+  const geom = new THREE.IcosahedronGeometry(2.55, 1);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0x67e8f9) },
@@ -398,10 +398,12 @@ export function createShieldDome(): THREE.Mesh {
     vertexShader: `
       varying vec3 vNormal;
       varying vec3 vViewDir;
+      varying float vCamDist;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         vNormal = normalize(normalMatrix * normal);
         vViewDir = normalize(-mv.xyz);
+        vCamDist = length(mv.xyz);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -410,20 +412,23 @@ export function createShieldDome(): THREE.Mesh {
       uniform float uTime;
       varying vec3 vNormal;
       varying vec3 vViewDir;
+      varying float vCamDist;
       void main() {
         float fresnel = pow(1.0 - max(0.0, dot(vNormal, vViewDir)), 2.2);
         float pulse = 0.78 + 0.22 * sin(uTime * 8.0);
-        float alpha = (0.14 + fresnel * 0.72) * pulse;
-        gl_FragColor = vec4(uColor * (0.9 + fresnel * 0.6), alpha);
+        // Fade gracefully when a shielded rival drifts right against the camera lens
+        float nearFade = smoothstep(1.8, 5.2, vCamDist);
+        float alpha = (0.08 + fresnel * 0.56) * pulse * nearFade;
+        gl_FragColor = vec4(uColor * (0.85 + fresnel * 0.55), alpha);
       }
     `,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
   const mesh = new THREE.Mesh(geom, mat);
-  mesh.position.y = 0.92;
+  mesh.position.y = 0.85;
   mesh.visible = false;
   mesh.renderOrder = 6;
   return mesh;

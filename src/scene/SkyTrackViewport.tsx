@@ -2066,14 +2066,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const targetSway = THREE.MathUtils.clamp(visualSlip * 3.1, -1.25, 1.25);
           camDriftSway = THREE.MathUtils.lerp(camDriftSway, targetSway, 1 - Math.exp(-6.5 * dt));
 
-          // Blur-style low, close, wide-FOV chase camera hugging the rear bumper
+          // Blur-style close chase camera with gentler speed/boost stretch and clear sightline over rivals
           const chaseBack =
-            7.45 +
-            (driveState.boostTimer > 0 ? 1.15 : 0) +
-            Math.max(0, driveState.speed) * 0.018 +
-            camPunchDip * 0.5;
-          const chaseUp = 3.15 - camPunchDip * 0.65;
-          const lookAhead = 18.0;
+            6.9 +
+            (driveState.boostTimer > 0 ? 0.55 : 0) +
+            Math.max(0, driveState.speed) * 0.008 +
+            camPunchDip * 0.35;
+          const chaseUp = 3.85 - camPunchDip * 0.45;
+          const lookAhead = 17.0;
 
           _desiredPos.set(
             _kartPos.x - _kartFwd.x * chaseBack + _kartUp.x * chaseUp + _kartRight.x * (shakeX + camDriftSway),
@@ -2081,9 +2081,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             _kartPos.z - _kartFwd.z * chaseBack + _kartUp.z * chaseUp + _kartRight.z * (shakeX + camDriftSway)
           );
           _desiredTarget.set(
-            _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * 1.65,
-            _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * 1.65,
-            _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * 1.65
+            _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * 1.6,
+            _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * 1.6,
+            _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * 1.6
           );
 
           if (appliedRef.current.needsPresetMove) {
@@ -2107,12 +2107,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             .normalize();
           camera.up.lerp(_upVec, 1 - Math.exp(-7.0 * dt)).normalize();
 
-          // Speed-reactive wide Blur-style FOV kick + impact shockwave recoil
-          const baseFov = 61;
-          const speedBonus = Math.min(8.5, Math.max(0, driveState.speed / 62) * 8.5);
-          const boostBonus = driveState.boostTimer > 0 ? 7.5 : 0;
-          const airFovBonus = driveState.airborne ? 4.5 : 0;
-          const targetFov = baseFov + speedBonus + boostBonus + airFovBonus + camPunchDip * 3.5 + hitFovKick;
+          // Speed-reactive wide Blur-style FOV kick (moderated so car stays readable)
+          const baseFov = 62;
+          const speedBonus = Math.min(6.0, Math.max(0, driveState.speed / 62) * 6.0);
+          const boostBonus = driveState.boostTimer > 0 ? 5.5 : 0;
+          const airFovBonus = driveState.airborne ? 4.0 : 0;
+          const targetFov = baseFov + speedBonus + boostBonus + airFovBonus + camPunchDip * 2.5 + hitFovKick;
           if (Math.abs(camera.fov - targetFov) > 0.05) {
             camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-7.0 * dt));
             camera.updateProjectionMatrix();
