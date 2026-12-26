@@ -619,25 +619,13 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   };
 
   // --- 6. Grand Timber Festival Start / Finish Gate ---
-  const propMat = new THREE.MeshStandardMaterial({
-    color: 0xd9dde3,
-    roughness: 0.72,
-    metalness: 0.08,
-    flatShading: true,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: 0xe24b43,
-    roughness: 0.55,
-    metalness: 0.08,
-    flatShading: true,
-  });
   const darkMat = new THREE.MeshStandardMaterial({
     color: 0x2a3340,
     roughness: 0.7,
     metalness: 0.12,
     flatShading: true,
   });
-  materials.push(propMat, accentMat, darkMat);
+  materials.push(darkMat);
 
   const pennantFlags: THREE.Mesh[] = [];
   {
@@ -880,56 +868,155 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(archGroup);
   }
 
-  // --- 6b. Low-poly grandstands along the start straight ---
-  const standBaseGeom = new THREE.BoxGeometry(8.4, 1.2, 22);
-  const standSeatGeom = new THREE.BoxGeometry(2.2, 1.1, 20);
-  const standRoofGeom = new THREE.BoxGeometry(8.8, 0.45, 22.4);
-  const standPostGeom = new THREE.BoxGeometry(0.45, 5.4, 0.45);
-  const standWallGeom = new THREE.BoxGeometry(0.4, 4.6, 22);
-  const spectatorGeom = new THREE.BoxGeometry(0.55, 0.85, 0.55);
-  geometries.push(standBaseGeom, standSeatGeom, standRoofGeom, standPostGeom, standWallGeom, spectatorGeom);
-  const spectatorMats = [
-    new THREE.MeshStandardMaterial({ color: 0xe24b43, roughness: 0.7, flatShading: true }),
-    new THREE.MeshStandardMaterial({ color: 0xf2c138, roughness: 0.7, flatShading: true }),
-    new THREE.MeshStandardMaterial({ color: 0x3d8fd4, roughness: 0.7, flatShading: true }),
-    new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.7, flatShading: true }),
-  ];
-  materials.push(...spectatorMats);
+  // --- 6b. Timber viewing pavilions (grandstands) along the start straight — no cube spectators ---
+  {
+    const standLen = 22;
+    const standHalfLen = standLen * 0.5;
+    for (const side of [-1, 1]) {
+      const sf = sampleTrackAt(side < 0 ? 0.024 : 0.056);
+      const sHw = sf.width * 0.5;
+      const sGroup = new THREE.Group();
+      const sX = (localOut: number) => side * (sHw + 0.55 + localOut);
 
-  for (const side of [-1, 1]) {
-    const sf = sampleTrackAt(side < 0 ? 0.024 : 0.056);
-    const sGroup = new THREE.Group();
-    const base = new THREE.Mesh(standBaseGeom, darkMat);
-    base.position.set(4.4, -0.2, 0);
-    sGroup.add(base);
-    for (let step = 0; step < 4; step++) {
-      const seat = new THREE.Mesh(standSeatGeom, step % 2 === 0 ? propMat : accentMat);
-      seat.position.set(2.2 + step * 1.7, 0.9 + step * 1.05, 0);
-      sGroup.add(seat);
-      for (let s = 0; s < 7; s++) {
-        const fan = new THREE.Mesh(spectatorGeom, spectatorMats[(step + s + (side > 0 ? 1 : 0)) % spectatorMats.length]);
-        fan.position.set(2.2 + step * 1.7, 1.85 + step * 1.05, -8.4 + s * 2.8);
-        sGroup.add(fan);
+      // Heavy walnut deck platform & bolted outrigger corbels anchoring into the bridge hull
+      addBeam(sGroup, walnutMat, 8.8, 1.15, standLen, sX(4.3), -0.35, 0);
+      for (const cz of [-8.8, -3.0, 3.0, 8.8]) {
+        addBeam(sGroup, walnutMat, 10.6, 0.95, 1.25, sX(3.0), -1.05, cz);
+        addStrutBetween(
+          sGroup,
+          walnutMat,
+          new THREE.Vector3(side * (sHw - 2.6), -4.1, cz),
+          new THREE.Vector3(sX(7.5), -0.75, cz),
+          0.85,
+          1.05,
+          0.3
+        );
       }
+
+      // 4 stepped weathered oak bleacher benches rising away from the track (with dark walnut risers)
+      for (let step = 0; step < 4; step++) {
+        const bx = 1.65 + step * 1.72;
+        const riserH = 0.88 + step * 1.02;
+        addBeam(sGroup, walnutMat, 1.78, riserH, standLen - 1.2, sX(bx), riserH * 0.5 + 0.12, 0);
+        // Slightly overhanging lighter oak seat plank with subtle lip
+        addBeam(sGroup, oakTimberMat, 1.48, 0.28, standLen - 0.8, sX(bx - 0.06), riserH + 0.26, 0);
+      }
+
+      // Side walnut framing walls stepping cleanly up the bleachers
+      for (const endZ of [-standHalfLen + 0.45, standHalfLen - 0.45]) {
+        addBeam(sGroup, walnutMat, 8.5, 0.55, 0.65, sX(4.2), 0.35, endZ);
+        addStrutBetween(
+          sGroup,
+          oakTimberMat,
+          new THREE.Vector3(sX(0.4), 1.65, endZ),
+          new THREE.Vector3(sX(7.95), 5.35, endZ),
+          0.55,
+          0.55,
+          0.2
+        );
+      }
+
+      // Track-facing low walnut viewing guardrail & upright posts
+      addBeam(sGroup, walnutMat, 0.42, 0.32, standLen - 0.6, sX(0.45), 1.65, 0);
+      addBeam(sGroup, oakTimberMat, 0.26, 0.22, standLen - 0.8, sX(0.45), 1.0, 0);
+      for (const rz of [-10.0, -5.0, 0, 5.0, 10.0]) {
+        addBeam(sGroup, walnutMat, 0.46, 1.65, 0.46, sX(0.45), 0.9, rz);
+      }
+
+      // Rear slatted timber backrest / windbreak wall (spaced dark walnut & oak rails)
+      for (const wy of [4.85, 5.65, 6.45]) {
+        addBeam(sGroup, wy === 5.65 ? oakTimberMat : walnutMat, 0.36, 0.58, standLen - 0.8, sX(8.3), wy, 0);
+      }
+
+      // 4 sturdy rear roof posts + 2 front end eaves posts with iron collars & knee braces
+      for (const pz of [-9.9, -3.3, 3.3, 9.9]) {
+        addBeam(sGroup, walnutMat, 0.88, 7.6, 0.88, sX(8.0), 3.65, pz);
+        addBeam(sGroup, ironBracketMat, 1.04, 0.36, 1.04, sX(8.0), 6.95, pz);
+      }
+      for (const pz of [-9.9, 9.9]) {
+        addBeam(sGroup, walnutMat, 0.82, 8.3, 0.82, sX(1.15), 4.2, pz);
+        addBeam(sGroup, ironBracketMat, 0.98, 0.36, 0.98, sX(1.15), 7.9, pz);
+        addBeam(sGroup, ironBracketMat, 0.98, 0.36, 0.98, sX(1.15), 0.75, pz);
+        // Inner diagonal knee braces supporting the overhanging canopy roof
+        addStrutBetween(
+          sGroup,
+          oakTimberMat,
+          new THREE.Vector3(sX(1.15), 6.3, pz),
+          new THREE.Vector3(sX(3.25), 7.9, pz),
+          0.52,
+          0.52,
+          0.2
+        );
+        // Rafter connecting front eave post to rear post
+        addStrutBetween(
+          sGroup,
+          oakTimberMat,
+          new THREE.Vector3(sX(0.35), 8.25, pz),
+          new THREE.Vector3(sX(9.2), 7.1, pz),
+          0.58,
+          0.62,
+          0.25
+        );
+        // Warm hanging amber lantern under each front corner eave
+        const lx = sX(0.65);
+        const lz = pz * 0.9;
+        const rod = new THREE.Mesh(lanternRodGeom, ironBracketMat);
+        rod.scale.set(0.85, 0.75, 0.85);
+        rod.position.set(lx, 7.45, lz);
+        const cap = new THREE.Mesh(lanternCapGeom, ironBracketMat);
+        cap.scale.set(0.88, 0.85, 0.88);
+        cap.position.set(lx, 6.85, lz);
+        const glass = new THREE.Mesh(lanternGlassGeom, amberRailMat);
+        glass.scale.set(0.85, 0.85, 0.85);
+        glass.position.set(lx, 6.28, lz);
+        sGroup.add(rod, cap, glass);
+      }
+
+      // Sloped overhanging walnut canopy roof tilted upward toward the track for open sightlines
+      const roofFront = new THREE.Vector3(sX(-0.35), 8.55, 0);
+      const roofBack = new THREE.Vector3(sX(9.45), 7.25, 0);
+      const roofDir = new THREE.Vector3().subVectors(roofBack, roofFront);
+      const roofLen = roofDir.length();
+      const roofSlab = new THREE.Mesh(unitBox, walnutMat);
+      roofSlab.scale.set(roofLen, 0.48, standLen + 1.4);
+      roofSlab.position.copy(roofFront).addScaledVector(roofDir, 0.5);
+      roofSlab.quaternion.setFromUnitVectors(
+        new THREE.Vector3(side > 0 ? 1 : -1, 0, 0),
+        roofDir.clone().normalize()
+      );
+      sGroup.add(roofSlab);
+
+      // Subtle crimson fascia lip along the track-facing roof eave & side eaves
+      const frontFascia = new THREE.Mesh(unitBox, crimsonClothMat);
+      frontFascia.scale.set(0.32, 0.42, standLen + 1.55);
+      frontFascia.position.copy(roofFront).add(new THREE.Vector3(0, -0.05, 0));
+      frontFascia.quaternion.copy(roofSlab.quaternion);
+      sGroup.add(frontFascia);
+      for (const ez of [-standHalfLen - 0.72, standHalfLen + 0.72]) {
+        const sideFascia = new THREE.Mesh(unitBox, crimsonClothMat);
+        sideFascia.scale.set(roofLen + 0.08, 0.34, 0.24);
+        sideFascia.position.copy(roofFront).addScaledVector(roofDir, 0.5);
+        sideFascia.position.z = ez;
+        sideFascia.quaternion.copy(roofSlab.quaternion);
+        sGroup.add(sideFascia);
+      }
+
+      // Crimson & gold decorative bunting pennants strung along the front roof beam
+      const bFlagW = 1.6;
+      const bFlagH = 0.85;
+      for (let b = 0; b < 9; b++) {
+        const bz = -8.6 + b * 2.15;
+        const flagMat = b % 2 === 0 ? crimsonClothMat : goldClothMat;
+        const flag = new THREE.Mesh(unitBox, flagMat);
+        flag.scale.set(0.14, bFlagH, bFlagW * 0.72);
+        flag.position.set(sX(0.18), 7.85, bz);
+        sGroup.add(flag);
+      }
+
+      sGroup.applyMatrix4(frameToMatrix(sf));
+      sGroup.name = side < 0 ? 'TimberGrandstandLeft' : 'TimberGrandstandRight';
+      group.add(sGroup);
     }
-    const wall = new THREE.Mesh(standWallGeom, darkMat);
-    wall.position.set(8.15, 2.5, 0);
-    sGroup.add(wall);
-    for (const pz of [-8.5, 8.5]) {
-      const post = new THREE.Mesh(standPostGeom, darkMat);
-      post.position.set(7.4, 3.4, pz);
-      sGroup.add(post);
-    }
-    const roof = new THREE.Mesh(standRoofGeom, accentMat);
-    roof.position.set(4.6, 6.3, 0);
-    sGroup.add(roof);
-    if (side < 0) sGroup.scale.x = -1;
-    sGroup.applyMatrix4(frameToMatrix(sf));
-    sGroup.position.addScaledVector(
-      new THREE.Vector3(sf.binormal.x, sf.binormal.y, sf.binormal.z),
-      side * (sf.width * 0.5 + 1.8)
-    );
-    group.add(sGroup);
   }
 
   // No racing kerbs: the wooden skybridge road uses longitudinal walnut edge runner beams baked flush into the road texture.
