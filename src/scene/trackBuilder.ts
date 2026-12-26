@@ -13,6 +13,7 @@ import {
   getTrackMetadata,
 } from './trackMath';
 import { ProceduralTextureSet } from './textures';
+import { createSeededRandom } from './seededRandom';
 
 export interface TrackBuildResult {
   group: THREE.Group;
@@ -650,6 +651,175 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   }
 
   // No racing kerbs: the wooden skybridge road uses longitudinal walnut edge runner beams baked flush into the road texture.
+
+  // --- 6d. Randomly protruding rustic wood plank ends & lower walnut outrigger beams (2 draw calls) ---
+  {
+    const rng = createSeededRandom(9147);
+    const plankBox = new THREE.BoxGeometry(1, 1, 1);
+    const beamBox = new THREE.BoxGeometry(1, 1, 1);
+    geometries.push(plankBox, beamBox);
+
+    const woodOverhangMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    materials.push(woodOverhangMat);
+
+    // Pre-allocate generous capacities; we set exact .count after populating
+    const maxPlanks = SEGMENTS * 3;
+    const maxBeams = Math.ceil(SEGMENTS / 2) * 2;
+    const plankMesh = new THREE.InstancedMesh(plankBox, woodOverhangMat, maxPlanks);
+    const beamMesh = new THREE.InstancedMesh(beamBox, woodOverhangMat, maxBeams);
+    plankMesh.name = 'TrackWoodOverhangs';
+    beamMesh.name = 'TrackWoodCrossBeams';
+
+    const oakPalette = [
+      new THREE.Color(0xa67a50),
+      new THREE.Color(0x976d46),
+      new THREE.Color(0x88613d),
+      new THREE.Color(0xb28558),
+      new THREE.Color(0x7c5636),
+    ];
+    const walnutPalette = [
+      new THREE.Color(0x63432c),
+      new THREE.Color(0x553925),
+      new THREE.Color(0x6e4c32),
+      new THREE.Color(0x4c3220),
+    ];
+
+    const instMat = new THREE.Matrix4();
+    const instPos = new THREE.Vector3();
+    const instQuat = new THREE.Quaternion();
+    const localQuat = new THREE.Quaternion();
+    const localEuler = new THREE.Euler();
+    const instScale = new THREE.Vector3();
+    const colorTmp = new THREE.Color();
+
+    let pCount = 0;
+    let bCount = 0;
+
+    const placePlank = (f: TrackFrame, side: number, zJitterMeters: number, rampY: number) => {
+      if (pCount >= maxPlanks) return;
+      const hw = f.width * 0.5;
+      // Mostly medium/short irregular overhangs, with occasional dramatic longer boards
+      const roll = rng();
+      const overhang =
+        roll > 0.88 ? 1.45 + rng() * 0.85 : roll > 0.42 ? 0.65 + rng() * 0.85 : 0.28 + rng() * 0.42;
+      const embed = 0.9; // tucked cleanly inside deck edge so nothing ever floats
+      const totalLen = embed + overhang;
+      const thick = 0.24 + rng() * 0.16;
+      const widthZ = 0.78 + rng() * 0.78;
+      // Center along local binormal so board starts inside the deck and juts outward
+      const latCenter = side * (hw - embed + totalLen * 0.5);
+      // Tucked right underneath the top surface & glowing edge rail so there is zero Z-fighting
+      const yOffset = rampY - (0.26 + thick * 0.5 + rng() * 0.14);
+
+      instPos.set(
+        f.position.x + f.binormal.x * latCenter + f.normal.x * yOffset + f.tangent.x * zJitterMeters,
+        f.position.y + f.binormal.y * latCenter + f.normal.y * yOffset + f.tangent.y * zJitterMeters,
+        f.position.z + f.binormal.z * latCenter + f.normal.z * yOffset + f.tangent.z * zJitterMeters
+      );
+
+      // Base frame quaternion + tiny rustic yaw twist and outward droop
+      rightV.set(f.binormal.x, f.binormal.y, f.binormal.z);
+      upV.set(f.normal.x, f.normal.y, f.normal.z);
+      fwdV.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
+      basisM.makeBasis(rightV, upV, fwdV);
+      instQuat.setFromRotationMatrix(basisM);
+
+      const yaw = (rng() - 0.5) * 0.16;
+      const droop = -side * (rng() * 0.065 + overhang * 0.014);
+      localEuler.set(0, yaw, droop);
+      localQuat.setFromEuler(localEuler);
+      instQuat.multiply(localQuat);
+
+      instScale.set(totalLen, thick, widthZ);
+      instMat.compose(instPos, instQuat, instScale);
+      plankMesh.setMatrixAt(pCount, instMat);
+
+      colorTmp.copy(oakPalette[Math.floor(rng() * oakPalette.length)]);
+      colorTmp.offsetHSL((rng() - 0.5) * 0.015, (rng() - 0.5) * 0.04, (rng() - 0.5) * 0.04);
+      plankMesh.setColorAt(pCount, colorTmp);
+      pCount++;
+    };
+
+    const placeCrossBeam = (f: TrackFrame, side: number, rampY: number) => {
+      if (bCount >= maxBeams) return;
+      const hw = f.width * 0.5;
+      const overhang = 1.15 + rng() * 1.65;
+      const embed = 1.9;
+      const totalLen = embed + overhang;
+      const thick = 0.48 + rng() * 0.22;
+      const widthZ = 0.56 + rng() * 0.34;
+      const latCenter = side * (hw - 0.35 - embed + totalLen * 0.5);
+      const yOffset = rampY - (1.05 + rng() * 0.55);
+
+      instPos.set(
+        f.position.x + f.binormal.x * latCenter + f.normal.x * yOffset,
+        f.position.y + f.binormal.y * latCenter + f.normal.y * yOffset,
+        f.position.z + f.binormal.z * latCenter + f.normal.z * yOffset
+      );
+
+      rightV.set(f.binormal.x, f.binormal.y, f.binormal.z);
+      upV.set(f.normal.x, f.normal.y, f.normal.z);
+      fwdV.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
+      basisM.makeBasis(rightV, upV, fwdV);
+      instQuat.setFromRotationMatrix(basisM);
+
+      localEuler.set(0, (rng() - 0.5) * 0.08, -side * (rng() * 0.04));
+      localQuat.setFromEuler(localEuler);
+      instQuat.multiply(localQuat);
+
+      instScale.set(totalLen, thick, widthZ);
+      instMat.compose(instPos, instQuat, instScale);
+      beamMesh.setMatrixAt(bCount, instMat);
+
+      colorTmp.copy(walnutPalette[Math.floor(rng() * walnutPalette.length)]);
+      colorTmp.offsetHSL(0, (rng() - 0.5) * 0.03, (rng() - 0.5) * 0.03);
+      beamMesh.setColorAt(bCount, colorTmp);
+      bCount++;
+    };
+
+    for (let i = 0; i < SEGMENTS; i++) {
+      const f = frames[i];
+      // Leave clean cliff edges at the skybridge jump gap
+      if (
+        isInTrackGap(f.t) ||
+        isInTrackGap((f.t + 0.003) % 1) ||
+        isInTrackGap((f.t - 0.003 + 1) % 1)
+      ) {
+        continue;
+      }
+      const rampY = getTrackRampOffsetAt(f.t);
+
+      for (const side of [-1, 1]) {
+        const spawnRoll = rng();
+        if (spawnRoll > 0.22) {
+          placePlank(f, side, (rng() - 0.5) * 1.1, rampY);
+        }
+        // Occasional paired plank protruding beside it for an irregular, clustered rhythm
+        if (spawnRoll > 0.68) {
+          placePlank(f, side, (rng() > 0.5 ? 1 : -1) * (1.25 + rng() * 0.5), rampY);
+        }
+        // Occasional chunkier lower walnut outrigger beam sticking out underneath
+        if (rng() > 0.78) {
+          placeCrossBeam(f, side, rampY);
+        }
+      }
+    }
+
+    plankMesh.count = pCount;
+    beamMesh.count = bCount;
+    plankMesh.instanceMatrix.needsUpdate = true;
+    beamMesh.instanceMatrix.needsUpdate = true;
+    if (plankMesh.instanceColor) plankMesh.instanceColor.needsUpdate = true;
+    if (beamMesh.instanceColor) beamMesh.instanceColor.needsUpdate = true;
+    plankMesh.computeBoundingSphere();
+    beamMesh.computeBoundingSphere();
+    group.add(plankMesh, beamMesh);
+  }
 
   // --- 6e. Skybridge Gap Jump Launch & Landing Glowing Energy Beacons ---
   const jumpTakeoffF = sampleTrackAt(TRACK_GAP_JUMP.gapStartT);
