@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
 import { createSeededRandom, fbm2D, pick, range } from './seededRandom';
 import { sampleTrackArray, sampleTrackAt, minClearanceFromTrack, TrackFrame, WORLD_SCALE } from './trackMath';
 import { LIGHTING_MOODS, LightingMood } from './skyAndLighting';
@@ -24,33 +23,35 @@ export interface WorldBuildResult {
 }
 
 const CRYSTAL_PALETTES = [
-  { name: 'cyan', base: 0x0891b2, mid: 0x22d3ee, tip: 0xa5f3fc },
-  { name: 'amethyst', base: 0x6b21a8, mid: 0xa855f7, tip: 0xe9d5ff },
-  { name: 'coral', base: 0xbe123c, mid: 0xf43f5e, tip: 0xfda4af },
-  { name: 'amber', base: 0xb45309, mid: 0xf59e0b, tip: 0xfde68a },
-  { name: 'emerald', base: 0x047857, mid: 0x10b981, tip: 0x6ee7b7 },
+  { name: 'cyan', base: 0x0e7490, mid: 0x22d3ee, tip: 0xcffafe },
+  { name: 'amethyst', base: 0x6b21a8, mid: 0xa855f7, tip: 0xf3e8ff },
+  { name: 'crimson', base: 0x9f1239, mid: 0xf43f5e, tip: 0xffe4e6 },
+  { name: 'amber', base: 0xb45309, mid: 0xf59e0b, tip: 0xfef3c7 },
+  { name: 'emerald', base: 0x065f46, mid: 0x10b981, tip: 0xd1fae5 },
 ] as const;
 
-const GRASS_COLORS = [0x5b8a42, 0x68984c, 0x4e7a3a, 0x75a657, 0x5d8440] as const;
-const DIRT_COLORS = [0xa47452, 0x8f6244, 0xb3825d] as const;
-const ROCK_COLORS = [0xbaa586, 0x9e8565, 0xc9b492, 0x887052] as const;
-const RUIN_COLORS = [0xe6d8bd, 0xcab796, 0xefe4ce] as const;
-const PINE_COLORS = [0x3e6b3e, 0x4a7a47, 0x315932, 0x588a50] as const;
-const BLOSSOM_COLORS = [0xf59e85, 0xfba895, 0xf7c5b4, 0xe07a5f] as const;
-const WATER_POOL_COLORS = [0x22d3ee, 0x38bdf8, 0x67e8f9] as const;
+// Cohesive alpine-slate & muted botanical low-poly palette matching the dark slate road & drift cars
+const GRASS_TOP_COLORS = [0x4c7e5d, 0x578c66, 0x437054, 0x5e966c] as const;
+const TURF_RIM_COLORS = [0x6d5a4b, 0x7a6554, 0x5f4e42] as const;
+const ROCK_UPPER_COLORS = [0x6b7482, 0x788291, 0x5e6775] as const;
+const ROCK_LOWER_COLORS = [0x3d4554, 0x485161, 0x343b48] as const;
+const PINE_COLORS = [0x2a5746, 0x346b54, 0x224a3c, 0x3f7a5e] as const;
+const BLOSSOM_COLORS = [0xf29f91, 0xf7b8a8, 0xe88374, 0xfcd5c8] as const;
+const BIRCH_COLORS = [0xd99b43, 0xe3b359, 0xc78432] as const;
+const STONE_ARCH_COLORS = [0xdce2eb, 0xc5cdd9, 0xe9edf3] as const;
 
 interface IslandSpec {
   x: number;
-  y: number; // top plateau surface height (world meters)
+  y: number;
   z: number;
-  radius: number; // in voxels
-  depth: number; // underside depth in voxels
-  voxelSize: number;
+  radius: number; // abstract grid radius (multiplied by voxelSize to get world radius)
+  depth: number; // underside depth factor
+  voxelSize: number; // preserved scale factor so island footprints remain consistent
   seed: number;
   hasWaterfall?: boolean;
-  waterfallAngle?: number; // direction waterfall pours off (radians)
-  waterfallDrop?: number; // meters to fall
-  waterfallWidth?: number; // meters wide
+  waterfallAngle?: number;
+  waterfallDrop?: number;
+  waterfallWidth?: number;
   hasRuins?: boolean;
   hasGiantCrystal?: boolean;
   crystalPaletteIdx?: number;
@@ -77,214 +78,417 @@ const WATERFALL_FRAG = `
   varying vec2 vUv;
   varying float vYNorm;
 
-  float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
+  float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+  }
+
+  float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash11(i.x + i.y * 57.0);
+    float b = hash11(i.x + 1.0 + i.y * 57.0);
+    float c = hash11(i.x + (i.y + 1.0) * 57.0);
+    float d = hash11(i.x + 1.0 + (i.y + 1.0) * 57.0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
   void main() {
-    // Crisp quantized voxel cells scrolling downward!
-    vec2 grid = vec2(10.0, 28.0);
-    vec2 scrollUv = vec2(vUv.x, vUv.y + uTime * 0.42);
-    vec2 cell = floor(scrollUv * grid);
-    float colSeed = hash21(vec2(cell.x, 0.0));
-    float cellSpeed = 0.6 + colSeed * 0.85;
-    vec2 streamCell = floor(vec2(vUv.x, vUv.y + uTime * 0.46 * cellSpeed) * grid);
-    float n = hash21(streamCell);
-    float streak = smoothstep(0.28, 0.88, hash21(vec2(cell.x, floor((vUv.y + uTime * 0.52 * cellSpeed) * 14.0))));
+    // Smooth silky flowing water curtains (no chunky voxel grid)
+    float s1 = noise2(vec2(vUv.x * 11.0, vUv.y * 4.5 + uTime * 1.45));
+    float s2 = noise2(vec2(vUv.x * 22.0 + 3.7, vUv.y * 8.0 + uTime * 2.15));
+    float ribbon = smoothstep(0.28, 0.85, s1 * 0.65 + s2 * 0.35);
 
-    // Inner bright core + soft side edge fade
-    float edgeFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-    // Top white foaming lip & tapered dissolving bottom fade
-    float topFoam = smoothstep(0.84, 0.99, vYNorm);
-    float bottomFade = smoothstep(0.0, 0.28, vYNorm);
+    // Subtle crisp vertical specular streaks
+    float shimmer = pow(max(0.0, sin(vUv.x * 26.0 + s1 * 2.2)), 4.0) * smoothstep(0.3, 0.9, s2);
 
-    // Subtle bioluminescent pulse traveling down
-    float pulse = 0.82 + 0.18 * sin(vYNorm * 10.0 + uTime * 2.6 + colSeed * 6.28);
+    float edgeFade = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
+    float topFoam = smoothstep(0.84, 0.99, vYNorm) * (0.72 + 0.28 * s2);
+    float bottomFade = smoothstep(0.0, 0.30, vYNorm);
 
-    vec3 col = mix(uDeepColor, uBrightColor, streak * 0.72 + n * 0.28);
-    col = mix(col, uFoamColor, topFoam * 0.85 + smoothstep(0.86, 0.99, n) * 0.45);
-    col *= pulse * uGlow;
+    vec3 col = mix(uDeepColor, uBrightColor, ribbon * 0.78 + s1 * 0.22);
+    col = mix(col, uFoamColor, topFoam * 0.9 + shimmer * 0.52);
+    col *= (0.86 + 0.14 * sin(vYNorm * 8.0 + uTime * 2.4)) * uGlow;
 
-    float alpha = (0.76 + streak * 0.22) * edgeFade * bottomFade;
-    gl_FragColor = vec4(col, alpha);
+    float alpha = (0.68 + ribbon * 0.28 + shimmer * 0.14) * edgeFade * bottomFade;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
 
-function voxelDataToGeometry(grid: VoxelGrid, voxelSize: number, unshaded = false): THREE.BufferGeometry {
-  const data = meshVoxelGrid(grid, {
-    voxelSize,
-    enableAO: !unshaded,
-    colorJitter: unshaded ? 0 : 0.05,
-    unshaded,
-  });
+// --- Low-Poly BufferGeometry Utilities (non-indexed position/normal/color for guaranteed clean merging) ---
+
+const _tmpColor = new THREE.Color();
+const _tmpColorB = new THREE.Color();
+
+function makeFlatColoredGeom(
+  positions: number[],
+  colors: number[]
+): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
-  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geom.computeBoundingSphere();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geom.computeVertexNormals();
   return geom;
 }
 
+function pushTri(
+  posOut: number[],
+  colOut: number[],
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  c: THREE.Vector3,
+  cA: THREE.Color,
+  cB: THREE.Color = cA,
+  cC: THREE.Color = cA
+): void {
+  posOut.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  colOut.push(cA.r, cA.g, cA.b, cB.r, cB.g, cB.b, cC.r, cC.g, cC.b);
+}
+
 /**
- * Stamps a stepped voxel crystal cluster into a glowing VoxelGrid at (cx, cy, cz).
+ * Converts any Three.js BufferGeometry into a non-indexed geometry carrying ONLY
+ * position, normal, and linear vertex color so mergeGeometries() always succeeds cleanly.
  */
-function stampCrystalCluster(
-  rockGrid: VoxelGrid,
-  crysGrid: VoxelGrid,
-  cx: number,
-  cy: number,
-  cz: number,
+function normalizeLowPolyGeom(
+  src: THREE.BufferGeometry,
+  colorHex: number,
+  topColorHex?: number,
+  matrix?: THREE.Matrix4,
+  jitter = 0.03,
+  rng?: () => number
+): THREE.BufferGeometry {
+  const g = src.index ? src.toNonIndexed() : src.clone();
+  if (g.getAttribute('uv')) g.deleteAttribute('uv');
+  if (g.getAttribute('tangent')) g.deleteAttribute('tangent');
+  if (matrix) g.applyMatrix4(matrix);
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const count = pos.count;
+  const colArr = new Float32Array(count * 3);
+  _tmpColor.setHex(colorHex);
+  const useGrad = topColorHex !== undefined && g.boundingBox !== null;
+  if (useGrad && g.boundingBox) _tmpColorB.setHex(topColorHex);
+  const minY = g.boundingBox ? g.boundingBox.min.y : 0;
+  const spanY = g.boundingBox ? Math.max(0.001, g.boundingBox.max.y - g.boundingBox.min.y) : 1;
+
+  for (let i = 0; i < count; i += 3) {
+    const faceShift = jitter > 0 && rng ? (rng() - 0.5) * jitter : 0;
+    for (let k = 0; k < 3; k++) {
+      const idx = i + k;
+      let r = _tmpColor.r;
+      let gr = _tmpColor.g;
+      let b = _tmpColor.b;
+      if (useGrad) {
+        const t = Math.max(0, Math.min(1, (pos.getY(idx) - minY) / spanY));
+        r = THREE.MathUtils.lerp(r, _tmpColorB.r, t);
+        gr = THREE.MathUtils.lerp(gr, _tmpColorB.g, t);
+        b = THREE.MathUtils.lerp(b, _tmpColorB.b, t);
+      }
+      colArr[idx * 3] = Math.max(0, Math.min(1, r + faceShift));
+      colArr[idx * 3 + 1] = Math.max(0, Math.min(1, gr + faceShift));
+      colArr[idx * 3 + 2] = Math.max(0, Math.min(1, b + faceShift));
+    }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  return g;
+}
+
+function appendNormalizedMesh(
+  targetPos: number[],
+  targetCol: number[],
+  src: THREE.BufferGeometry,
+  colorHex: number,
+  topColorHex: number | undefined,
+  matrix: THREE.Matrix4 | undefined,
+  rng: () => number,
+  jitter = 0.03
+): void {
+  const g = normalizeLowPolyGeom(src, colorHex, topColorHex, matrix, jitter, rng);
+  const p = g.getAttribute('position') as THREE.BufferAttribute;
+  const c = g.getAttribute('color') as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    targetPos.push(p.getX(i), p.getY(i), p.getZ(i));
+    targetCol.push(c.getX(i), c.getY(i), c.getZ(i));
+  }
+  g.dispose();
+}
+
+/**
+ * Stamps a sharp hexagonal faceted low-poly crystal spire (prism shaft + tapered pyramid tip)
+ * anchored flush at `basePos` along `dir`.
+ */
+function appendCrystalShard(
+  posOut: number[],
+  colOut: number[],
+  basePos: THREE.Vector3,
+  dir: THREE.Vector3,
+  radius: number,
+  shaftLen: number,
+  tipLen: number,
+  sides: number,
+  baseHex: number,
+  midHex: number,
+  tipHex: number,
+  spinAngle: number
+): void {
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  const cBase = new THREE.Color(baseHex);
+  const cMid = new THREE.Color(midHex);
+  const cTip = new THREE.Color(tipHex);
+
+  const ring0: THREE.Vector3[] = [];
+  const ring1: THREE.Vector3[] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = spinAngle + (i / sides) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const taper = 0.86;
+    ring0.push(new THREE.Vector3(ca * radius, 0, sa * radius).applyQuaternion(q).add(basePos));
+    ring1.push(new THREE.Vector3(ca * radius * taper, shaftLen, sa * radius * taper).applyQuaternion(q).add(basePos));
+  }
+  const tipPt = new THREE.Vector3(0, shaftLen + tipLen, 0).applyQuaternion(q).add(basePos);
+  const botCenter = basePos.clone();
+
+  for (let i = 0; i < sides; i++) {
+    const ni = (i + 1) % sides;
+    // Slight per-facet hue shimmer for crisp faceted gemstone sparkle
+    const shade = i % 2 === 0 ? 1.0 : 0.88;
+    const fBase = cBase.clone().multiplyScalar(shade);
+    const fMid = cMid.clone().multiplyScalar(shade);
+    const fTip = cTip.clone().multiplyScalar(i % 2 === 0 ? 1.05 : 0.94);
+
+    // Outward winding when theta increases from +X toward +Z: (b0, t0, b1) & (b1, t0, t1)
+    pushTri(posOut, colOut, ring0[i], ring1[i], ring0[ni], fBase, fMid, fBase);
+    pushTri(posOut, colOut, ring0[ni], ring1[i], ring1[ni], fBase, fMid, fMid);
+    // Pyramid tip cap: (t0, tip, t1) points outward
+    pushTri(posOut, colOut, ring1[i], tipPt, ring1[ni], fMid, fTip, fMid);
+    // Base cap facing downward (-Y)
+    pushTri(posOut, colOut, botCenter, ring0[i], ring0[ni], cBase, cBase, cBase);
+  }
+}
+
+/**
+ * Stamps a multi-shard low-poly crystal formation grounded in a faceted dark-slate rock collar.
+ */
+function appendCrystalCluster(
+  rockPos: number[],
+  rockCol: number[],
+  crysPos: number[],
+  crysCol: number[],
+  center: THREE.Vector3,
   paletteIdx: number,
-  scaleHeight: number,
+  worldHeight: number,
   spireCount: number,
   rng: () => number,
   inverted = false
 ): void {
   const pal = CRYSTAL_PALETTES[paletteIdx % CRYSTAL_PALETTES.length];
-  const dirY = inverted ? -1 : 1;
+  const signY = inverted ? -1 : 1;
 
-  // Stepped dark sandstone/bronze root collar anchoring the gem formation flush into rock
-  const collarR = scaleHeight >= 9 ? 2 : 1;
-  for (let dx = -collarR; dx <= collarR; dx++) {
-    for (let dz = -collarR; dz <= collarR; dz++) {
-      if (Math.abs(dx) + Math.abs(dz) <= collarR + (collarR >= 2 ? 1 : 0)) {
-        rockGrid.set(cx + dx, cy, cz + dz, pick(rng, ROCK_COLORS));
-        if (collarR >= 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
-          rockGrid.set(cx + dx, cy + dirY, cz + dz, 0x6b533b);
-        }
-      }
-    }
-  }
+  // Faceted slate mineral collar seating the crystal cluster solidly into rock/grass
+  const collarGeom = new THREE.CylinderGeometry(worldHeight * 0.24, worldHeight * 0.36, worldHeight * 0.14, 7);
+  const collarMat = new THREE.Matrix4().compose(
+    center.clone().add(new THREE.Vector3(0, signY * worldHeight * 0.03, 0)),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rng() * Math.PI, 0)),
+    new THREE.Vector3(1, 1, 1)
+  );
+  appendNormalizedMesh(rockPos, rockCol, collarGeom, pick(rng, ROCK_LOWER_COLORS), pick(rng, ROCK_UPPER_COLORS), collarMat, rng, 0.04);
+  collarGeom.dispose();
 
   for (let s = 0; s < spireCount; s++) {
     const isMain = s === 0;
-    const h = Math.max(4, Math.round(scaleHeight * (isMain ? 1.0 : range(rng, 0.45, 0.82))));
+    const h = worldHeight * (isMain ? 1.0 : range(rng, 0.44, 0.78));
+    const r = h * (isMain ? 0.17 : range(rng, 0.14, 0.19));
     const angle = (s / spireCount) * Math.PI * 2 + range(rng, -0.35, 0.35);
-    const leanX = isMain ? range(rng, -0.06, 0.06) : Math.cos(angle) * range(rng, 0.25, 0.54);
-    const leanZ = isMain ? range(rng, -0.06, 0.06) : Math.sin(angle) * range(rng, 0.25, 0.54);
-    const offX = isMain ? 0 : Math.cos(angle) * range(rng, 1.0, 2.2);
-    const offZ = isMain ? 0 : Math.sin(angle) * range(rng, 1.0, 2.2);
+    const lean = isMain ? range(rng, 0.04, 0.12) : range(rng, 0.26, 0.56);
+    const offDist = isMain ? 0 : worldHeight * range(rng, 0.1, 0.24);
 
-    for (let step = 0; step < h; step++) {
-      const f = step / h;
-      const sx = Math.round(cx + offX + leanX * step);
-      const sy = Math.round(cy + dirY * (step + 1));
-      const sz = Math.round(cz + offZ + leanZ * step);
-      const hex = f < 0.28 ? pal.base : f < 0.72 ? pal.mid : pal.tip;
+    const shardBase = new THREE.Vector3(
+      center.x + Math.cos(angle) * offDist,
+      center.y - signY * h * 0.06,
+      center.z + Math.sin(angle) * offDist
+    );
+    const shardDir = new THREE.Vector3(Math.cos(angle) * lean, signY, Math.sin(angle) * lean).normalize();
 
-      // Chunky diamond-faceted crystal body tapering cleanly toward a luminous sharp tip
-      if (isMain && scaleHeight >= 8 && f < 0.55) {
-        const rad = f < 0.32 ? 1 : 1;
-        for (let ox = -rad; ox <= rad; ox++) {
-          for (let oz = -rad; oz <= rad; oz++) {
-            if (Math.abs(ox) + Math.abs(oz) <= (f < 0.26 ? 2 : 1)) {
-              const facetCol = ox === 0 && oz === 0 ? pal.tip : f < 0.24 ? pal.base : pal.mid;
-              crysGrid.set(sx + ox, sy, sz + oz, facetCol);
-            }
-          }
-        }
-      } else if ((isMain && f < 0.74) || (!isMain && scaleHeight >= 6 && f < 0.45)) {
-        crysGrid.set(sx, sy, sz, hex);
-        crysGrid.set(sx + 1, sy, sz, f < 0.35 ? pal.base : pal.mid);
-        crysGrid.set(sx, sy, sz + 1, pal.mid);
-      } else {
-        crysGrid.set(sx, sy, sz, f > 0.78 ? pal.tip : hex);
-      }
-    }
+    appendCrystalShard(
+      crysPos,
+      crysCol,
+      shardBase,
+      shardDir,
+      r,
+      h * 0.62,
+      h * 0.38,
+      6,
+      pal.base,
+      pal.mid,
+      pal.tip,
+      rng() * Math.PI * 2
+    );
   }
 }
 
 /**
- * Stamps a voxel pine or blossom tree anchored flush at (tx, baseY, tz).
+ * Stamps a crisp faceted low-poly alpine pine OR broadleaf/blossom tree seated flush at `basePos`.
  */
-function stampTree(
-  solidGrid: VoxelGrid,
-  tx: number,
-  baseY: number,
-  tz: number,
-  isBlossom: boolean,
+function appendLowPolyTree(
+  solidPos: number[],
+  solidCol: number[],
+  basePos: THREE.Vector3,
+  scale: number,
+  style: 'pine' | 'blossom' | 'birch',
   rng: () => number
 ): void {
-  const trunkH = isBlossom ? Math.round(range(rng, 3, 5)) : Math.round(range(rng, 3, 6));
-  const barkCol = isBlossom ? 0x5c3d3b : 0x5a4132;
-  for (let y = 1; y <= trunkH; y++) {
-    solidGrid.set(tx, baseY + y, tz, barkCol);
-  }
+  const yaw = rng() * Math.PI * 2;
+  const _m = new THREE.Matrix4();
+  const _q = new THREE.Quaternion();
+  const _s = new THREE.Vector3();
+  const _e = new THREE.Euler();
 
-  if (isBlossom) {
-    // Rounded stepped blossom voxel canopy
-    const r = Math.round(range(rng, 2, 3));
-    const cy = baseY + trunkH + 1;
-    for (let dy = -1; dy <= 2; dy++) {
-      const rr = dy === -1 || dy === 2 ? Math.max(1, r - 1) : r;
-      for (let dx = -rr; dx <= rr; dx++) {
-        for (let dz = -rr; dz <= rr; dz++) {
-          if (dx * dx + dz * dz <= rr * rr + 0.5) {
-            if (rng() > 0.14) {
-              solidGrid.set(tx + dx, cy + dy, tz + dz, pick(rng, BLOSSOM_COLORS));
-            }
-          }
-        }
-      }
+  if (style === 'pine') {
+    const trunkH = 3.2 * scale;
+    const trunkG = new THREE.CylinderGeometry(0.32 * scale, 0.52 * scale, trunkH, 5);
+    _q.setFromEuler(_e.set(range(rng, -0.04, 0.04), yaw, range(rng, -0.04, 0.04)));
+    _m.compose(new THREE.Vector3(basePos.x, basePos.y + trunkH * 0.42, basePos.z), _q, _s.set(1, 1, 1));
+    appendNormalizedMesh(solidPos, solidCol, trunkG, 0x45352c, 0x5c473b, _m, rng, 0.025);
+    trunkG.dispose();
+
+    // 3–4 stacked rotated low-poly conifer tiers
+    const tiers = rng() > 0.45 ? 4 : 3;
+    for (let t = 0; t < tiers; t++) {
+      const f = t / (tiers - 1);
+      const tierR = THREE.MathUtils.lerp(2.75, 1.05, f) * scale * range(rng, 0.92, 1.08);
+      const tierH = THREE.MathUtils.lerp(3.4, 2.7, f) * scale;
+      const tierY = basePos.y + trunkH * 0.72 + t * 2.15 * scale;
+      const coneG = new THREE.ConeGeometry(tierR, tierH, 6, 1);
+      _q.setFromEuler(_e.set(range(rng, -0.05, 0.05), yaw + t * 0.58, range(rng, -0.05, 0.05)));
+      _m.compose(new THREE.Vector3(basePos.x, tierY + tierH * 0.45, basePos.z), _q, _s.set(1, 1, 1));
+      const baseHex = pick(rng, PINE_COLORS);
+      appendNormalizedMesh(solidPos, solidCol, coneG, baseHex, t === tiers - 1 ? 0x5ca174 : undefined, _m, rng, 0.035);
+      coneG.dispose();
     }
   } else {
-    // Tiered alpine voxel pine
-    const tiers = 3;
-    for (let t = 0; t < tiers; t++) {
-      const y = baseY + trunkH - 1 + t * 2;
-      const r = tiers - t;
-      for (let dy = 0; dy <= 1; dy++) {
-        const rr = dy === 0 ? r : Math.max(0, r - 1);
-        for (let dx = -rr; dx <= rr; dx++) {
-          for (let dz = -rr; dz <= rr; dz++) {
-            if (Math.abs(dx) + Math.abs(dz) <= rr + (dy === 0 ? 1 : 0)) {
-              solidGrid.set(tx + dx, y + dy, tz + dz, pick(rng, PINE_COLORS));
-            }
-          }
-        }
-      }
+    const palette = style === 'blossom' ? BLOSSOM_COLORS : BIRCH_COLORS;
+    const trunkH = 3.8 * scale;
+    const leanX = range(rng, -0.14, 0.14);
+    const leanZ = range(rng, -0.14, 0.14);
+    const trunkG = new THREE.CylinderGeometry(0.26 * scale, 0.5 * scale, trunkH, 5);
+    _q.setFromEuler(_e.set(leanX, yaw, leanZ));
+    _m.compose(new THREE.Vector3(basePos.x, basePos.y + trunkH * 0.44, basePos.z), _q, _s.set(1, 1, 1));
+    appendNormalizedMesh(
+      solidPos,
+      solidCol,
+      trunkG,
+      style === 'birch' ? 0xcfd4dc : 0x523b38,
+      style === 'birch' ? 0xeef1f5 : 0x6b4f4a,
+      _m,
+      rng,
+      0.02
+    );
+    trunkG.dispose();
+
+    // Overlapping sculpted faceted icosahedral canopy clusters
+    const topCenter = new THREE.Vector3(
+      basePos.x + Math.sin(leanZ) * -trunkH * 0.42,
+      basePos.y + trunkH * 0.94,
+      basePos.z + Math.sin(leanX) * trunkH * 0.42
+    );
+    const puffOffsets = [
+      { ox: 0, oy: 0.9, oz: 0, r: 2.35 },
+      { ox: 1.45, oy: 0.15, oz: 0.7, r: 1.65 },
+      { ox: -1.35, oy: 0.2, oz: -0.6, r: 1.75 },
+      { ox: 0.2, oy: 0.0, oz: -1.35, r: 1.45 },
+    ];
+    for (const pf of puffOffsets) {
+      const puffG = new THREE.IcosahedronGeometry(pf.r * scale, 0);
+      _q.setFromEuler(_e.set(rng() * 0.8, rng() * Math.PI, rng() * 0.8));
+      _m.compose(
+        new THREE.Vector3(topCenter.x + pf.ox * scale, topCenter.y + pf.oy * scale, topCenter.z + pf.oz * scale),
+        _q,
+        _s.set(range(rng, 0.92, 1.15), range(rng, 0.72, 0.92), range(rng, 0.92, 1.15))
+      );
+      appendNormalizedMesh(solidPos, solidCol, puffG, pick(rng, palette), undefined, _m, rng, 0.04);
+      puffG.dispose();
     }
-    solidGrid.set(tx, baseY + trunkH + tiers * 2 - 1, tz, pick(rng, PINE_COLORS));
   }
 }
 
 /**
- * Stamps ancient stepped voxel stone ruins (arch / obelisk) flush on island top.
+ * Stamps a sleek low-poly twin-column limestone arch pavilion & glowing diamond beacon on hero islands.
  */
-function stampRuins(solidGrid: VoxelGrid, crysGrid: VoxelGrid, cx: number, topY: number, cz: number, rng: () => number): void {
-  const halfSpan = 3;
-  const h = 7;
-  // Twin weathered marble pillars with terracotta bases
+function appendLowPolyRuins(
+  solidPos: number[],
+  solidCol: number[],
+  crysPos: number[],
+  crysCol: number[],
+  center: THREE.Vector3,
+  scale: number,
+  rng: () => number
+): void {
+  const yaw = rng() * Math.PI * 2;
+  const rootM = new THREE.Matrix4().compose(center, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)), new THREE.Vector3(1, 1, 1));
+  const _m = new THREE.Matrix4();
+  const _loc = new THREE.Matrix4();
+
+  // Grounded octagonal stone plinth
+  const plinthG = new THREE.CylinderGeometry(6.4 * scale, 7.2 * scale, 1.5 * scale, 8);
+  _loc.makeTranslation(0, 0.25 * scale, 0);
+  _m.multiplyMatrices(rootM, _loc);
+  appendNormalizedMesh(solidPos, solidCol, plinthG, 0x475569, 0x64748b, _m, rng, 0.02);
+  plinthG.dispose();
+
+  // Twin sleek tapered white columns + crimson motorsport-accent collars
+  const colH = 8.4 * scale;
+  const colG = new THREE.CylinderGeometry(0.68 * scale, 0.95 * scale, colH, 6);
+  const capG = new THREE.BoxGeometry(2.1 * scale, 0.65 * scale, 2.1 * scale);
+  const trimG = new THREE.CylinderGeometry(0.88 * scale, 0.98 * scale, 0.48 * scale, 6);
   for (const s of [-1, 1]) {
-    for (let y = 1; y <= h; y++) {
-      const col = y === 1 || y === h ? 0xba583e : pick(rng, RUIN_COLORS);
-      solidGrid.set(cx + s * halfSpan, topY + y, cz, col);
-      if (y <= 2) {
-        solidGrid.set(cx + s * halfSpan, topY + y, cz + 1, y === 1 ? 0x9e8565 : pick(rng, RUIN_COLORS));
-        solidGrid.set(cx + s * halfSpan, topY + y, cz - 1, y === 1 ? 0x9e8565 : pick(rng, RUIN_COLORS));
-      }
-    }
+    _loc.makeTranslation(s * 3.8 * scale, 0.85 * scale + colH * 0.5, 0);
+    _m.multiplyMatrices(rootM, _loc);
+    appendNormalizedMesh(solidPos, solidCol, colG, pick(rng, STONE_ARCH_COLORS), 0xf1f5f9, _m, rng, 0.015);
+
+    _loc.makeTranslation(s * 3.8 * scale, 1.25 * scale, 0);
+    _m.multiplyMatrices(rootM, _loc);
+    appendNormalizedMesh(solidPos, solidCol, trimG, 0xdf3a43, undefined, _m, rng, 0.01);
+
+    _loc.makeTranslation(s * 3.8 * scale, 0.95 * scale + colH, 0);
+    _m.multiplyMatrices(rootM, _loc);
+    appendNormalizedMesh(solidPos, solidCol, capG, 0x262d3b, 0x3b4456, _m, rng, 0.015);
   }
-  // Lintel beam (slightly broken on one corner for ancient storytelling)
-  for (let x = -halfSpan - 1; x <= halfSpan + 1; x++) {
-    if (x === halfSpan + 1 && rng() > 0.35) continue;
-    solidGrid.set(cx + x, topY + h + 1, cz, Math.abs(x) === halfSpan ? 0xba583e : pick(rng, RUIN_COLORS));
-    if (Math.abs(x) <= halfSpan - 1) {
-      solidGrid.set(cx + x, topY + h + 2, cz, pick(rng, RUIN_COLORS));
-    }
-  }
-  // Floating glowing golden beacon crystal inside the ruin arch
-  crysGrid.set(cx, topY + 4, cz, 0xfbbf24);
-  crysGrid.set(cx, topY + 5, cz, 0xfef08a);
+  colG.dispose();
+  capG.dispose();
+  trimG.dispose();
+
+  // Sleek cantilevered overhead lintel beam
+  const lintelG = new THREE.BoxGeometry(10.8 * scale, 1.35 * scale, 2.4 * scale);
+  _loc.makeTranslation(0, 1.9 * scale + colH, 0);
+  _m.multiplyMatrices(rootM, _loc);
+  appendNormalizedMesh(solidPos, solidCol, lintelG, 0xeef2f6, 0xffffff, _m, rng, 0.01);
+  lintelG.dispose();
+
+  const stripeG = new THREE.BoxGeometry(11.1 * scale, 0.34 * scale, 2.55 * scale);
+  _loc.makeTranslation(0, 2.62 * scale + colH, 0);
+  _m.multiplyMatrices(rootM, _loc);
+  appendNormalizedMesh(solidPos, solidCol, stripeG, 0xdf3a43, undefined, _m, rng, 0.01);
+  stripeG.dispose();
+
+  // Floating glowing golden octahedral beacon diamond inside the monument arch
+  const gemG = new THREE.OctahedronGeometry(1.4 * scale, 0);
+  _loc.makeTranslation(0, 5.2 * scale, 0);
+  _m.multiplyMatrices(rootM, _loc);
+  appendNormalizedMesh(crysPos, crysCol, gemG, 0xf59e0b, 0xfef08a, _m, rng, 0.02);
+  gemG.dispose();
 }
 
 /**
- * Builds one voxel floating island mesh group + optional glowing waterfall attachment metadata.
+ * Builds one faceted low-poly floating island with sculpted rock cone, terraced grass plateau,
+ * trees, crystal formations, optional ruins, and silky flowing waterfall.
  */
 function buildFloatingIsland(
   spec: IslandSpec,
@@ -299,176 +503,197 @@ function buildFloatingIsland(
   const islandGroup = new THREE.Group();
   islandGroup.position.set(spec.x, spec.y, spec.z);
 
-  const solidGrid = new VoxelGrid();
-  const crysGrid = new VoxelGrid();
-  const waterGrid = new VoxelGrid();
+  const solidPos: number[] = [];
+  const solidCol: number[] = [];
+  const crysPos: number[] = [];
+  const crysCol: number[] = [];
+  const waterPos: number[] = [];
+  const waterCol: number[] = [];
 
-  const r = spec.radius;
-  const maxDepth = spec.depth;
+  const worldR = spec.radius * spec.voxelSize;
+  const worldDepth = spec.depth * spec.voxelSize;
+  const segs = spec.tier === 'hero' ? 16 : spec.tier === 'mid' ? 12 : 10;
+  const depthRings = spec.tier === 'hero' ? 5 : 4;
 
-  const wfDirX = Math.cos(spec.waterfallAngle ?? 0);
-  const wfDirZ = Math.sin(spec.waterfallAngle ?? 0);
+  const wfAngle = spec.waterfallAngle ?? 0;
+  const wfDirX = Math.cos(wfAngle);
+  const wfDirZ = Math.sin(wfAngle);
 
-  // Track top surface heightmap for grounding trees, ruins, and crystals
-  const surfaceMap = new Map<string, number>();
+  // Build organic radial rim contour
+  const rimPts: Array<{ x: number; z: number; y: number; r: number; a: number }> = [];
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const nEdge = fbm2D(Math.cos(a) * 1.9 + spec.seed * 0.17, Math.sin(a) * 1.9 + spec.seed * 0.31, 3, spec.seed);
+    const localR = worldR * (0.86 + nEdge * 0.34);
+    const x = Math.cos(a) * localR;
+    const z = Math.sin(a) * localR;
+    const hN = fbm2D(x * 0.03, z * 0.03, 2, spec.seed + 71);
+    let y = (hN - 0.5) * (spec.tier === 'hero' ? 3.2 : 1.9);
+    // Keep lip level near waterfall channel
+    if (spec.hasWaterfall) {
+      const dAng = Math.abs(Math.atan2(Math.sin(a - wfAngle), Math.cos(a - wfAngle)));
+      if (dAng < 0.48) y = THREE.MathUtils.lerp(-0.4, y, dAng / 0.48);
+    }
+    rimPts.push({ x, z, y, r: localR, a });
+  }
 
-  for (let ix = -r; ix <= r; ix++) {
-    for (let iz = -r; iz <= r; iz++) {
-      const distNorm = Math.hypot(ix, iz) / r;
-      const edgeNoise = fbm2D((ix + spec.seed) * 0.14, (iz + spec.seed) * 0.14, 3, spec.seed) * 0.38;
-      if (distNorm > 0.88 + edgeNoise * 0.35) continue;
+  // Helper to sample contoured plateau height at any local (x, z)
+  const sampleTopY = (x: number, z: number): number => {
+    const hN = fbm2D(x * 0.03, z * 0.03, 2, spec.seed + 71);
+    const distNorm = Math.min(1, Math.hypot(x, z) / worldR);
+    return (hN - 0.5) * (spec.tier === 'hero' ? 3.2 : 1.9) + (1 - distNorm * distNorm) * (spec.tier === 'hero' ? 2.8 : 1.5);
+  };
 
-      // Top plateau gentle voxel terracing (keep flatter around center for pools & ruins)
-      const hNoise = fbm2D(ix * 0.12, iz * 0.12, 2, spec.seed + 71);
-      const topY = Math.round((hNoise - 0.35) * (spec.tier === 'hero' ? 3.2 : 2.0));
+  // --- Top Grass Plateau (outer ring + mid terrace ring + raised center) ---
+  const centerY = sampleTopY(0, 0);
+  const centerPt = new THREE.Vector3(0, centerY, 0);
+  const midTopRing: THREE.Vector3[] = [];
+  const topRimRing: THREE.Vector3[] = [];
+  const turfBotRing: THREE.Vector3[] = [];
 
-      // Tapered rocky underside cone with jagged hanging stalactites
-      const coreFactor = Math.max(0, 1 - Math.pow(distNorm / (0.98 + edgeNoise * 0.25), 1.45));
-      const stalactite = fbm2D(ix * 0.26, iz * 0.26, 3, spec.seed + 313);
-      const botY = -Math.max(
-        2,
-        Math.round(maxDepth * coreFactor * (0.55 + stalactite * 0.85))
-      );
+  for (let i = 0; i < segs; i++) {
+    const rp = rimPts[i];
+    const mx = rp.x * 0.54;
+    const mz = rp.z * 0.54;
+    midTopRing.push(new THREE.Vector3(mx, sampleTopY(mx, mz), mz));
+    topRimRing.push(new THREE.Vector3(rp.x, rp.y, rp.z));
+    // Slightly overhanging turf lip curving under the grass edge
+    turfBotRing.push(new THREE.Vector3(rp.x * 0.96, rp.y - (spec.tier === 'hero' ? 2.8 : 2.1), rp.z * 0.96));
+  }
 
-      // Check if cell falls in the glowing spring river channel feeding the waterfall
-      let isWater = false;
-      if (spec.hasWaterfall) {
-        const along = ix * wfDirX + iz * wfDirZ;
-        const perp = Math.abs(-ix * wfDirZ + iz * wfDirX);
-        if (along > -r * 0.35 && perp <= (spec.tier === 'hero' ? 2.1 : 1.5)) {
-          isWater = true;
-        }
-      }
+  const grassCenterCol = new THREE.Color(pick(rng, GRASS_TOP_COLORS));
+  for (let i = 0; i < segs; i++) {
+    const ni = (i + 1) % segs;
+    const cInner = new THREE.Color(pick(rng, GRASS_TOP_COLORS));
+    const cOuter = new THREE.Color(pick(rng, GRASS_TOP_COLORS));
+    const cTurf = new THREE.Color(pick(rng, TURF_RIM_COLORS));
 
-      if (isWater) {
-        const wY = Math.min(topY, 0);
-        waterGrid.set(ix, wY, iz, pick(rng, WATER_POOL_COLORS));
-        for (let y = wY - 1; y >= botY; y--) {
-          solidGrid.set(ix, y, iz, pick(rng, ROCK_COLORS));
-        }
-        surfaceMap.set(`${ix},${iz}`, -999); // keep trees out of river channel
-      } else {
-        for (let y = topY; y >= botY; y--) {
-          let col: number;
-          if (y === topY) {
-            col = pick(rng, GRASS_COLORS);
-          } else if (y >= topY - 2) {
-            col = pick(rng, DIRT_COLORS);
-          } else {
-            col = pick(rng, ROCK_COLORS);
-          }
-          solidGrid.set(ix, y, iz, col);
-        }
-        surfaceMap.set(`${ix},${iz}`, topY);
+    // Top faces pointing UP (+Y): winding (inner, outer_next, outer_curr)
+    pushTri(solidPos, solidCol, centerPt, midTopRing[ni], midTopRing[i], grassCenterCol, cInner, cInner);
+    pushTri(solidPos, solidCol, midTopRing[i], midTopRing[ni], topRimRing[ni], cInner, cInner, cOuter);
+    pushTri(solidPos, solidCol, midTopRing[i], topRimRing[ni], topRimRing[i], cInner, cOuter, cOuter);
 
-        // Hanging olive-ivy vines from outer cliff overhang
-        if (distNorm > 0.62 && rng() < (spec.tier === 'hero' ? 0.14 : 0.08)) {
-          const vineLen = Math.round(range(rng, 2, 5));
-          for (let v = 1; v <= vineLen; v++) {
-            solidGrid.set(ix, botY - v, iz, 0x4d7337);
-          }
-        }
-      }
+    // Beveled soil/turf overhang skirt pointing OUTWARD: (u0, u1, d0) & (u1, d1, d0)
+    pushTri(solidPos, solidCol, topRimRing[i], topRimRing[ni], turfBotRing[i], cTurf, cTurf, cTurf);
+    pushTri(solidPos, solidCol, topRimRing[ni], turfBotRing[ni], turfBotRing[i], cTurf, cTurf, cTurf);
+  }
+
+  // --- Sculpted Faceted Underside Rock Cone (organic multi-ring crags down to jagged spike) ---
+  const rockRings: THREE.Vector3[][] = [turfBotRing];
+  for (let d = 1; d < depthRings; d++) {
+    const f = d / depthRings;
+    // Slight inward belly curve then sharp taper near bottom tip
+    const shrink = Math.pow(1 - f, 0.88) * 0.92;
+    const ring: THREE.Vector3[] = [];
+    for (let i = 0; i < segs; i++) {
+      const rp = rimPts[i];
+      const crag = fbm2D(rp.x * 0.045 + d * 1.7, rp.z * 0.045 + d * 2.3, 2, spec.seed + 313 + d * 19);
+      const rad = rp.r * shrink * (0.72 + crag * 0.56);
+      const drop = worldDepth * Math.pow(f, 1.12) * (0.78 + crag * 0.42);
+      ring.push(new THREE.Vector3(Math.cos(rp.a) * rad, -drop, Math.sin(rp.a) * rad));
+    }
+    rockRings.push(ring);
+  }
+
+  const tipPt = new THREE.Vector3(
+    range(rng, -worldR * 0.08, worldR * 0.08),
+    -worldDepth * range(rng, 1.0, 1.16),
+    range(rng, -worldR * 0.08, worldR * 0.08)
+  );
+
+  for (let d = 0; d < rockRings.length - 1; d++) {
+    const rA = rockRings[d];
+    const rB = rockRings[d + 1];
+    const f = d / Math.max(1, rockRings.length - 1);
+    for (let i = 0; i < segs; i++) {
+      const ni = (i + 1) % segs;
+      const cA = new THREE.Color(pick(rng, f < 0.5 ? ROCK_UPPER_COLORS : ROCK_LOWER_COLORS));
+      const cB = new THREE.Color(pick(rng, f < 0.35 ? ROCK_UPPER_COLORS : ROCK_LOWER_COLORS));
+      // Outward winding for descending ring: (u0, u1, d0) & (u1, d1, d0)
+      pushTri(solidPos, solidCol, rA[i], rA[ni], rB[i], cA, cA, cB);
+      pushTri(solidPos, solidCol, rA[ni], rB[ni], rB[i], cA, cB, cB);
     }
   }
 
-  // Stamp ruins on hero islands
-  if (spec.hasRuins) {
-    const centerY = surfaceMap.get('0,0') ?? 0;
-    if (centerY > -50) {
-      stampRuins(solidGrid, crysGrid, -2, centerY, -1, rng);
-    }
+  // Closing underside tip cone
+  const lastRing = rockRings[rockRings.length - 1];
+  const tipCol = new THREE.Color(ROCK_LOWER_COLORS[2]);
+  for (let i = 0; i < segs; i++) {
+    const ni = (i + 1) % segs;
+    const cTop = new THREE.Color(pick(rng, ROCK_LOWER_COLORS));
+    pushTri(solidPos, solidCol, lastRing[i], lastRing[ni], tipPt, cTop, cTop, tipCol);
   }
 
-  // Stamp giant heroic crystal formation on island plateau (and glowing underside spike!)
-  if (spec.hasGiantCrystal) {
-    const palIdx = spec.crystalPaletteIdx ?? 0;
-    const cx = Math.round(-wfDirX * r * 0.25);
-    const cz = Math.round(-wfDirZ * r * 0.25);
-    const cy = surfaceMap.get(`${cx},${cz}`) ?? 0;
-    if (cy > -50) {
-      stampCrystalCluster(solidGrid, crysGrid, cx, cy, cz, palIdx, spec.tier === 'hero' ? 12 : 7, 5, rng, false);
-    }
-    // Hanging underside crystal spire bursting from bottom tip of the floating island!
-    stampCrystalCluster(solidGrid, crysGrid, 0, -Math.round(maxDepth * 0.85), 0, (palIdx + 1) % CRYSTAL_PALETTES.length, spec.tier === 'hero' ? 7 : 4, 3, rng, true);
-  }
-
-  // Scatter smaller secondary crystal clusters across grass plateaus & cliff edges
-  const smallClusterCount = spec.tier === 'hero' ? 5 : spec.tier === 'mid' ? 2 : 1;
-  for (let c = 0; c < smallClusterCount; c++) {
+  // Secondary craggy hanging rock buttresses around hero/mid islands for dramatic silhouette
+  const shardCount = spec.tier === 'hero' ? 4 : spec.tier === 'mid' ? 2 : 0;
+  for (let k = 0; k < shardCount; k++) {
     const a = rng() * Math.PI * 2;
-    const rad = range(rng, r * 0.25, r * 0.72);
-    const cx = Math.round(Math.cos(a) * rad);
-    const cz = Math.round(Math.sin(a) * rad);
-    const cy = surfaceMap.get(`${cx},${cz}`);
-    if (cy === undefined || cy < -50) continue;
-    const palIdx = Math.floor(rng() * CRYSTAL_PALETTES.length);
-    stampCrystalCluster(solidGrid, crysGrid, cx, cy, cz, palIdx, range(rng, 3, 6), 3, rng, false);
+    const dist = worldR * range(rng, 0.38, 0.65);
+    const sH = worldDepth * range(rng, 0.25, 0.45);
+    const sR = worldR * range(rng, 0.14, 0.24);
+    const sG = new THREE.ConeGeometry(sR, sH, 5);
+    const _m = new THREE.Matrix4().compose(
+      new THREE.Vector3(Math.cos(a) * dist, -worldDepth * range(rng, 0.24, 0.42) - sH * 0.25, Math.sin(a) * dist),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI + range(rng, -0.18, 0.18), rng() * Math.PI, range(rng, -0.18, 0.18))),
+      new THREE.Vector3(1, 1, 1)
+    );
+    appendNormalizedMesh(solidPos, solidCol, sG, ROCK_LOWER_COLORS[k % ROCK_LOWER_COLORS.length], ROCK_UPPER_COLORS[0], _m, rng, 0.04);
+    sG.dispose();
   }
 
-  // Scatter voxel pine & blossom trees flush on the grass surface
-  const treeCount = spec.treeCount ?? 0;
-  for (let t = 0; t < treeCount; t++) {
-    const a = rng() * Math.PI * 2;
-    const rad = range(rng, r * 0.22, r * 0.72);
-    const tx = Math.round(Math.cos(a) * rad);
-    const tz = Math.round(Math.sin(a) * rad);
-    const ty = surfaceMap.get(`${tx},${tz}`);
-    if (ty === undefined || ty < -50) continue;
-    const isBlossom = rng() < 0.36;
-    stampTree(solidGrid, tx, ty, tz, isBlossom, rng);
-  }
-
-  // Build crisp face-culled AO meshes
-  const solidGeom = voxelDataToGeometry(solidGrid, spec.voxelSize, false);
-  disposables.geoms.push(solidGeom);
-  const solidMesh = new THREE.Mesh(solidGeom, solidMat);
-  solidMesh.castShadow = spec.tier !== 'horizon';
-  solidMesh.receiveShadow = spec.tier !== 'horizon';
-  islandGroup.add(solidMesh);
-
-  if (crysGrid.size > 0) {
-    const crysGeom = voxelDataToGeometry(crysGrid, spec.voxelSize, true);
-    disposables.geoms.push(crysGeom);
-    const crysMesh = new THREE.Mesh(crysGeom, crystalMat);
-    islandGroup.add(crysMesh);
-  }
-
-  if (waterGrid.size > 0) {
-    const wGeom = voxelDataToGeometry(waterGrid, spec.voxelSize, true);
-    disposables.geoms.push(wGeom);
-    const wMesh = new THREE.Mesh(wGeom, waterPoolMat);
-    islandGroup.add(wMesh);
-  }
-
+  // --- Optional Spring Pool & Stream leading flush to the Waterfall Lip ---
   let waterfallLipWorld: THREE.Vector3 | undefined;
-
+  const wfWidth = spec.waterfallWidth ?? (spec.tier === 'hero' ? 14 : 9);
   if (spec.hasWaterfall) {
-    const drop = spec.waterfallDrop ?? 115;
-    const width = spec.waterfallWidth ?? (spec.tier === 'hero' ? 14 : 9);
-    // Find furthest water edge voxel in waterfall direction
-    let lipDist = r * 0.76 * spec.voxelSize;
+    // Evaluate the exact outer rim radius along wfAngle so the waterfall pours cleanly off the cliff edge
+    const wfEdgeNoise = fbm2D(
+      wfDirX * 1.9 + spec.seed * 0.17,
+      wfDirZ * 1.9 + spec.seed * 0.31,
+      3,
+      spec.seed
+    );
+    const wfRimR = worldR * (0.86 + wfEdgeNoise * 0.34);
+
+    const poolR = Math.min(wfRimR * 0.4, wfWidth * 0.85);
+    const poolCenterX = wfDirX * (wfRimR * 0.3);
+    const poolCenterZ = wfDirZ * (wfRimR * 0.3);
+    const poolY = Math.max(0.25, sampleTopY(poolCenterX, poolCenterZ) * 0.52 + 0.35);
+    const poolG = new THREE.CylinderGeometry(poolR, poolR * 0.92, 0.65, 8);
+    const poolM = new THREE.Matrix4().makeTranslation(poolCenterX, poolY, poolCenterZ);
+    appendNormalizedMesh(waterPos, waterCol, poolG, 0x0ea5e9, 0x67e8f9, poolM, rng, 0.02);
+    poolG.dispose();
+
+    const lipDist = wfRimR * 1.01;
     const lx = wfDirX * lipDist;
     const lz = wfDirZ * lipDist;
-    const ly = 0.6 * spec.voxelSize;
+    const ly = -0.25;
+    const streamLen = Math.max(2, lipDist - wfRimR * 0.25);
+    const streamG = new THREE.BoxGeometry(wfWidth * 0.72, 0.55, streamLen);
+    const streamQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.atan2(wfDirX, wfDirZ), 0));
+    const streamM = new THREE.Matrix4().compose(
+      new THREE.Vector3(wfDirX * (lipDist - streamLen * 0.49), poolY - 0.15, wfDirZ * (lipDist - streamLen * 0.49)),
+      streamQ,
+      new THREE.Vector3(1, 1, 1)
+    );
+    appendNormalizedMesh(waterPos, waterCol, streamG, 0x0284c7, 0x7dd3fc, streamM, rng, 0.02);
+    streamG.dispose();
 
-    // Crossed ribbon curtain for strong volumetric readability from any camera angle
-    const wfGeom = new THREE.PlaneGeometry(width, drop, 1, 1);
+    // Silky volumetric falling water curtains + feathered aura veil
+    const drop = spec.waterfallDrop ?? 115;
+    const wfGeom = new THREE.PlaneGeometry(wfWidth, drop, 1, 1);
     disposables.geoms.push(wfGeom);
     const wfMeshA = new THREE.Mesh(wfGeom, waterfallShaderMat);
     wfMeshA.position.set(lx, ly - drop * 0.5, lz);
     wfMeshA.rotation.y = Math.atan2(wfDirX, wfDirZ);
     wfMeshA.renderOrder = 3;
 
-    // Subtle secondary perpendicular volumetric ribbon
     const wfMeshB = new THREE.Mesh(wfGeom, waterfallShaderMat);
     wfMeshB.position.set(lx, ly - drop * 0.5, lz);
     wfMeshB.rotation.y = Math.atan2(wfDirX, wfDirZ) + Math.PI * 0.14;
     wfMeshB.scale.set(0.75, 1.0, 1.0);
     wfMeshB.renderOrder = 3;
 
-    // Soft additive glow aura veil behind the falling water
-    const veilGeom = new THREE.PlaneGeometry(width * 1.45, drop * 0.96, 1, 1);
+    const veilGeom = new THREE.PlaneGeometry(wfWidth * 1.48, drop * 0.96, 1, 1);
     disposables.geoms.push(veilGeom);
     const veilMesh = new THREE.Mesh(veilGeom, glowVeilMat);
     veilMesh.position.set(lx - wfDirX * 0.6, ly - drop * 0.48, lz - wfDirZ * 0.6);
@@ -479,16 +704,137 @@ function buildFloatingIsland(
     waterfallLipWorld = new THREE.Vector3(spec.x + lx, spec.y + ly, spec.z + lz);
   }
 
+  // --- Architectural Low-Poly Ruin Arch on Hero Islands ---
+  if (spec.hasRuins) {
+    const rx = -wfDirX * worldR * 0.16;
+    const rz = -wfDirZ * worldR * 0.16;
+    const ry = sampleTopY(rx, rz);
+    appendLowPolyRuins(solidPos, solidCol, crysPos, crysCol, new THREE.Vector3(rx, ry, rz), spec.voxelSize * 0.36, rng);
+  }
+
+  // --- Heroic Faceted Low-Poly Crystal Formation (+ inverted underside core spire!) ---
+  if (spec.hasGiantCrystal) {
+    const palIdx = spec.crystalPaletteIdx ?? 0;
+    const cx = -wfDirX * worldR * (spec.hasRuins ? 0.45 : 0.2);
+    const cz = -wfDirZ * worldR * (spec.hasRuins ? 0.45 : 0.2);
+    const cy = sampleTopY(cx, cz);
+    const hWorld = (spec.tier === 'hero' ? 11.5 : 6.8) * spec.voxelSize * 0.65;
+    appendCrystalCluster(solidPos, solidCol, crysPos, crysCol, new THREE.Vector3(cx, cy - 0.6, cz), palIdx, hWorld, 5, rng, false);
+
+    // Inverted crystal core spike glowing dramatically underneath the floating island
+    appendCrystalCluster(
+      solidPos,
+      solidCol,
+      crysPos,
+      crysCol,
+      tipPt.clone().add(new THREE.Vector3(0, worldDepth * 0.16, 0)),
+      (palIdx + 1) % CRYSTAL_PALETTES.length,
+      hWorld * 0.62,
+      3,
+      rng,
+      true
+    );
+  }
+
+  // --- Secondary Small Faceted Crystal Clusters & Accent Boulders ---
+  const smallClusterCount = spec.tier === 'hero' ? 4 : spec.tier === 'mid' ? 2 : 1;
+  for (let c = 0; c < smallClusterCount; c++) {
+    const a = rng() * Math.PI * 2;
+    const dist = worldR * range(rng, 0.32, 0.72);
+    const cx = Math.cos(a) * dist;
+    const cz = Math.sin(a) * dist;
+    if (spec.hasWaterfall && cx * wfDirX + cz * wfDirZ > worldR * 0.18) {
+      const perp = Math.abs(-cx * wfDirZ + cz * wfDirX);
+      if (perp < wfWidth * 0.72) continue;
+    }
+    const cy = sampleTopY(cx, cz);
+    appendCrystalCluster(
+      solidPos,
+      solidCol,
+      crysPos,
+      crysCol,
+      new THREE.Vector3(cx, cy - 0.4, cz),
+      Math.floor(rng() * CRYSTAL_PALETTES.length),
+      range(rng, 3.2, 5.8) * spec.voxelSize * 0.6,
+      3,
+      rng,
+      false
+    );
+  }
+
+  // Accent faceted granite boulders resting solidly on the plateau
+  const boulderCount = spec.tier === 'hero' ? 5 : spec.tier === 'mid' ? 2 : 0;
+  for (let b = 0; b < boulderCount; b++) {
+    const a = rng() * Math.PI * 2;
+    const dist = worldR * range(rng, 0.28, 0.78);
+    const bx = Math.cos(a) * dist;
+    const bz = Math.sin(a) * dist;
+    const by = sampleTopY(bx, bz);
+    const br = range(rng, 1.4, 3.2) * spec.voxelSize * 0.45;
+    const bG = new THREE.DodecahedronGeometry(br, 0);
+    const _m = new THREE.Matrix4().compose(
+      new THREE.Vector3(bx, by + br * 0.22, bz),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rng(), rng() * Math.PI, rng())),
+      new THREE.Vector3(range(rng, 0.9, 1.35), range(rng, 0.55, 0.9), range(rng, 0.9, 1.3))
+    );
+    appendNormalizedMesh(solidPos, solidCol, bG, pick(rng, ROCK_LOWER_COLORS), pick(rng, ROCK_UPPER_COLORS), _m, rng, 0.04);
+    bG.dispose();
+  }
+
+  // --- Low-Poly Alpine Pines, Sakura Blossoms & Golden Birch Trees ---
+  const treeCount = spec.treeCount ?? 0;
+  for (let t = 0; t < treeCount; t++) {
+    const a = rng() * Math.PI * 2;
+    const dist = worldR * range(rng, 0.24, 0.76);
+    const tx = Math.cos(a) * dist;
+    const tz = Math.sin(a) * dist;
+    // Keep clear of waterfall river channel & central ruins
+    if (spec.hasWaterfall && tx * wfDirX + tz * wfDirZ > worldR * 0.14) {
+      const perp = Math.abs(-tx * wfDirZ + tz * wfDirX);
+      if (perp < wfWidth * 0.65) continue;
+    }
+    if (spec.hasRuins && Math.hypot(tx + wfDirX * worldR * 0.16, tz + wfDirZ * worldR * 0.16) < 12) continue;
+
+    const ty = sampleTopY(tx, tz);
+    const rPick = rng();
+    const style: 'pine' | 'blossom' | 'birch' = rPick < 0.58 ? 'pine' : rPick < 0.82 ? 'blossom' : 'birch';
+    const treeScale = spec.voxelSize * range(rng, 0.34, 0.52);
+    appendLowPolyTree(solidPos, solidCol, new THREE.Vector3(tx, ty - 0.35, tz), treeScale, style, rng);
+  }
+
+  // Finalize flat-shaded low-poly BufferGeometries
+  const solidGeom = makeFlatColoredGeom(solidPos, solidCol);
+  solidGeom.computeBoundingSphere();
+  disposables.geoms.push(solidGeom);
+  const solidMesh = new THREE.Mesh(solidGeom, solidMat);
+  solidMesh.castShadow = spec.tier !== 'horizon';
+  solidMesh.receiveShadow = spec.tier !== 'horizon';
+  islandGroup.add(solidMesh);
+
+  if (crysPos.length > 0) {
+    const crysGeom = makeFlatColoredGeom(crysPos, crysCol);
+    crysGeom.computeBoundingSphere();
+    disposables.geoms.push(crysGeom);
+    islandGroup.add(new THREE.Mesh(crysGeom, crystalMat));
+  }
+
+  if (waterPos.length > 0) {
+    const wGeom = makeFlatColoredGeom(waterPos, waterCol);
+    wGeom.computeBoundingSphere();
+    disposables.geoms.push(wGeom);
+    islandGroup.add(new THREE.Mesh(wGeom, waterPoolMat));
+  }
+
   return {
     group: islandGroup,
     waterfallLipWorld,
-    waterfallWidth: spec.waterfallWidth ?? (spec.tier === 'hero' ? 14 : 9),
+    waterfallWidth: wfWidth,
     waterfallDrop: spec.waterfallDrop ?? 115,
   };
 }
 
 /**
- * Generates a free-floating faceted voxel crystal cluster spire (no island attached).
+ * Builds a sleek free-floating faceted crystal cluster spire anchored in a low-poly slate rock shard.
  */
 function buildFloatingCrystalSpire(
   paletteIdx: number,
@@ -501,99 +847,187 @@ function buildFloatingCrystalSpire(
 ): THREE.Group {
   const rng = createSeededRandom(seed);
   const g = new THREE.Group();
-  const rockGrid = new VoxelGrid();
-  const crysGrid = new VoxelGrid();
+  const rockPos: number[] = [];
+  const rockCol: number[] = [];
+  const crysPos: number[] = [];
+  const crysCol: number[] = [];
 
-  // Small hovering travertine sandstone root cradling the crystal
-  for (let x = -2; x <= 2; x++) {
-    for (let z = -2; z <= 2; z++) {
-      for (let y = -2; y <= 0; y++) {
-        if (Math.abs(x) + Math.abs(z) + Math.abs(y) <= 3) {
-          rockGrid.set(x, y, z, pick(rng, ROCK_COLORS));
-        }
-      }
-    }
-  }
-  stampCrystalCluster(rockGrid, crysGrid, 0, 0, 0, paletteIdx, height, 4, rng, false);
-  stampCrystalCluster(rockGrid, crysGrid, 0, -2, 0, (paletteIdx + 2) % CRYSTAL_PALETTES.length, Math.round(height * 0.55), 2, rng, true);
+  const hWorld = height * voxelSize * 0.72;
+  const rockR = hWorld * 0.34;
+  const rockG = new THREE.DodecahedronGeometry(rockR, 0);
+  const rockM = new THREE.Matrix4().compose(
+    new THREE.Vector3(0, -rockR * 0.35, 0),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rng(), rng() * Math.PI, rng())),
+    new THREE.Vector3(1.1, 0.75, 1.05)
+  );
+  appendNormalizedMesh(rockPos, rockCol, rockG, ROCK_LOWER_COLORS[0], ROCK_UPPER_COLORS[0], rockM, rng, 0.04);
+  rockG.dispose();
 
-  const rGeom = voxelDataToGeometry(rockGrid, voxelSize, false);
-  const cGeom = voxelDataToGeometry(crysGrid, voxelSize, true);
+  appendCrystalCluster(rockPos, rockCol, crysPos, crysCol, new THREE.Vector3(0, -0.4, 0), paletteIdx, hWorld, 4, rng, false);
+  appendCrystalCluster(
+    rockPos,
+    rockCol,
+    crysPos,
+    crysCol,
+    new THREE.Vector3(0, -rockR * 0.65, 0),
+    (paletteIdx + 2) % CRYSTAL_PALETTES.length,
+    hWorld * 0.56,
+    2,
+    rng,
+    true
+  );
+
+  const rGeom = makeFlatColoredGeom(rockPos, rockCol);
+  const cGeom = makeFlatColoredGeom(crysPos, crysCol);
+  rGeom.computeBoundingSphere();
+  cGeom.computeBoundingSphere();
   disposables.geoms.push(rGeom, cGeom);
 
-  const rm = new THREE.Mesh(rGeom, solidMat);
-  const cm = new THREE.Mesh(cGeom, crystalMat);
-  g.add(rm, cm);
+  g.add(new THREE.Mesh(rGeom, solidMat), new THREE.Mesh(cGeom, crystalMat));
   return g;
 }
 
 /**
- * Builds puffy flat-bottomed voxel cloud clusters using our culled voxel mesher.
+ * Builds puffy, flat-bottomed faceted low-poly clouds using organically clustered icosahedrons.
  */
-function buildVoxelCloud(
-  width: number,
-  depth: number,
-  height: number,
-  voxelSize: number,
+function buildLowPolyCloud(
+  widthWorld: number,
+  depthWorld: number,
+  heightWorld: number,
   seed: number,
   cloudMat: THREE.Material,
   disposables: { geoms: THREE.BufferGeometry[] }
 ): THREE.Mesh {
   const rng = createSeededRandom(seed);
-  const grid = new VoxelGrid();
-  for (let x = -width; x <= width; x++) {
-    for (let z = -depth; z <= depth; z++) {
-      const dist = Math.hypot(x / width, z / depth);
-      const n = fbm2D((x + seed) * 0.25, (z + seed) * 0.25, 2, seed);
-      if (dist > 0.78 + n * 0.35) continue;
-      const top = Math.max(0, Math.round((1 - dist * 0.75) * height * (0.65 + n * 0.6)));
-      for (let y = 0; y <= top; y++) {
-        const col = y === top ? 0xffffff : y === 0 ? 0xcbd5e8 : 0xe8eff8;
-        grid.set(x, y, z, col);
-      }
+  const posOut: number[] = [];
+  const colOut: number[] = [];
+  const puffCount = 5 + Math.floor(rng() * 4);
+  const _m = new THREE.Matrix4();
+  const _q = new THREE.Quaternion();
+
+  for (let i = 0; i < puffCount; i++) {
+    const isCore = i < 2;
+    const ox = isCore ? range(rng, -widthWorld * 0.22, widthWorld * 0.22) : range(rng, -widthWorld * 0.52, widthWorld * 0.52);
+    const oz = isCore ? range(rng, -depthWorld * 0.16, depthWorld * 0.16) : range(rng, -depthWorld * 0.36, depthWorld * 0.36);
+    const rx = isCore ? heightWorld * range(rng, 1.05, 1.4) : heightWorld * range(rng, 0.72, 1.15);
+    const ry = rx * range(rng, 0.56, 0.78);
+    const oy = isCore ? ry * 0.55 : ry * 0.32;
+
+    const g = new THREE.IcosahedronGeometry(1, 1);
+    const pAttr = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let v = 0; v < pAttr.count; v++) {
+      let x = pAttr.getX(v) * rx;
+      let y = pAttr.getY(v) * ry;
+      let z = pAttr.getZ(v) * rx * range(rng, 0.9, 1.08);
+      // Softly flatten underside of each billow for classic stylized sky-cloud silhouette
+      if (y < 0) y *= 0.35;
+      pAttr.setXYZ(v, x, y, z);
     }
+    pAttr.needsUpdate = true;
+    _q.setFromEuler(new THREE.Euler(0, rng() * Math.PI * 2, 0));
+    _m.compose(new THREE.Vector3(ox, oy, oz), _q, new THREE.Vector3(1, 1, 1));
+    appendNormalizedMesh(posOut, colOut, g, 0xbecbe0, 0xf8fbff, _m, rng, 0.015);
+    g.dispose();
   }
-  const data = meshVoxelGrid(grid, {
-    voxelSize,
-    enableAO: false,
-    colorJitter: 0,
-    unshaded: false,
-    greedy: true,
-  });
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
-  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
+
+  const geom = makeFlatColoredGeom(posOut, colOut);
   geom.computeBoundingSphere();
   disposables.geoms.push(geom);
   return new THREE.Mesh(geom, cloudMat);
 }
 
 /**
- * Builds the complete floating voxel archipelago around the 3.5 km sky race track.
+ * Builds a sweeping undulating faceted low-poly cloud ocean disc (replacing the blocky voxel grid sea).
+ */
+function buildLowPolyCloudSea(outerRadius: number, seed: number): THREE.BufferGeometry {
+  const rings = 20;
+  const segs = 36;
+  const posOut: number[] = [];
+  const colOut: number[] = [];
+
+  const sampleSea = (r: number, a: number): THREE.Vector3 => {
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    const n = fbm2D(x * 0.0022, z * 0.0022, 3, seed);
+    const billow = (n - 0.35) * 95 * WORLD_SCALE;
+    return new THREE.Vector3(x, billow, z);
+  };
+
+  const cTrough = new THREE.Color(0x9cb1cb);
+  const cMid = new THREE.Color(0xd2ddec);
+  const cCrest = new THREE.Color(0xf4f8ff);
+
+  const seaColor = (y: number): THREE.Color => {
+    const t = Math.max(0, Math.min(1, (y + 28 * WORLD_SCALE) / (86 * WORLD_SCALE)));
+    return t < 0.5 ? cTrough.clone().lerp(cMid, t * 2) : cMid.clone().lerp(cCrest, (t - 0.5) * 2);
+  };
+
+  const pts: THREE.Vector3[][] = [];
+  for (let rIdx = 1; rIdx <= rings; rIdx++) {
+    const rr = (rIdx / rings) * outerRadius;
+    const ring: THREE.Vector3[] = [];
+    for (let s = 0; s < segs; s++) {
+      const a = (s / segs) * Math.PI * 2;
+      ring.push(sampleSea(rr, a));
+    }
+    pts.push(ring);
+  }
+
+  const centerPt = sampleSea(0, 0);
+  const centerCol = seaColor(centerPt.y);
+
+  // Inner fan facing UP (+Y): (center, next, curr)
+  for (let s = 0; s < segs; s++) {
+    const ns = (s + 1) % segs;
+    pushTri(posOut, colOut, centerPt, pts[0][ns], pts[0][s], centerCol, seaColor(pts[0][ns].y), seaColor(pts[0][s].y));
+  }
+
+  // Concentric faceted rings facing UP (+Y)
+  for (let rIdx = 0; rIdx < rings - 1; rIdx++) {
+    const inner = pts[rIdx];
+    const outer = pts[rIdx + 1];
+    for (let s = 0; s < segs; s++) {
+      const ns = (s + 1) % segs;
+      pushTri(posOut, colOut, inner[s], outer[ns], outer[s], seaColor(inner[s].y), seaColor(outer[ns].y), seaColor(outer[s].y));
+      pushTri(posOut, colOut, inner[s], inner[ns], outer[ns], seaColor(inner[s].y), seaColor(inner[ns].y), seaColor(outer[ns].y));
+    }
+  }
+
+  const geom = makeFlatColoredGeom(posOut, colOut);
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Builds the complete faceted low-poly PBR sky archipelago around the 3.5 km race circuit.
  */
 export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBuildResult {
   const isMobile = Boolean(options?.isMobile);
   const S = WORLD_SCALE;
-  const VS = 1.42; // Slightly larger voxel scale so islands feel monumental beside the 3.5 km deck
+  const VS = 1.42;
   const group = new THREE.Group();
-  group.name = 'VoxelWorld';
+  group.name = 'LowPolyWorld';
   const rng = createSeededRandom(2026);
   const disposables = { geoms: [] as THREE.BufferGeometry[] };
   const materials: THREE.Material[] = [];
 
   const trackSamples: TrackFrame[] = sampleTrackArray(320);
 
-  // Shared lightweight Lambert voxel materials (baked vertex AO delivers crisp depth without PBR cost!)
-  const solidMat = new THREE.MeshLambertMaterial({
+  // Shared flat-shaded low-poly PBR materials (catch warm key light, cool sky fill & RoomEnvironment IBL)
+  const solidMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    flatShading: true,
+    roughness: 0.86,
+    metalness: 0.04,
   });
 
-  const crystalMat = new THREE.MeshLambertMaterial({
+  const crystalMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    flatShading: true,
+    roughness: 0.18,
+    metalness: 0.28,
   });
-  const crystalGlowUniform = { value: 0.85 };
+  const crystalGlowUniform = { value: 0.72 };
   crystalMat.onBeforeCompile = (shader) => {
     shader.uniforms.uGlowIntensity = crystalGlowUniform;
     shader.fragmentShader =
@@ -601,14 +1035,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += diffuseColor.rgb * uGlowIntensity;`
+        totalEmissiveRadiance += diffuseColor.rgb * uGlowIntensity * 0.72;`
       );
   };
 
-  const waterPoolMat = new THREE.MeshLambertMaterial({
+  const waterPoolMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    flatShading: true,
+    roughness: 0.14,
+    metalness: 0.2,
   });
-  const waterGlowUniform = { value: 0.72 };
+  const waterGlowUniform = { value: 0.5 };
   waterPoolMat.onBeforeCompile = (shader) => {
     shader.uniforms.uPoolGlow = waterGlowUniform;
     shader.fragmentShader =
@@ -616,13 +1053,16 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += diffuseColor.rgb * uPoolGlow;`
+        totalEmissiveRadiance += diffuseColor.rgb * uPoolGlow * 0.55;`
       );
   };
 
-  const cloudMat = new THREE.MeshLambertMaterial({
+  const cloudMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    color: 0xeed4e0,
+    flatShading: true,
+    color: 0xffffff,
+    roughness: 0.96,
+    metalness: 0.0,
   });
 
   const waterfallShaderMat = new THREE.ShaderMaterial({
@@ -630,8 +1070,8 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       uTime: { value: 0 },
       uGlow: { value: 1.05 },
       uDeepColor: { value: new THREE.Color(0x0284c7) },
-      uBrightColor: { value: new THREE.Color(0x38e8ff) },
-      uFoamColor: { value: new THREE.Color(0xe6fbff) },
+      uBrightColor: { value: new THREE.Color(0x38bdf8) },
+      uFoamColor: { value: new THREE.Color(0xf0f9ff) },
     },
     vertexShader: WATERFALL_VERT,
     fragmentShader: WATERFALL_FRAG,
@@ -640,11 +1080,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     depthWrite: false,
   });
 
-  // Feathered soft aura veil behind waterfalls (eliminates hard rectangular plane edges!)
   const glowVeilMat = new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: new THREE.Color(0x38e8ff) },
-      uOpacity: { value: 0.24 },
+      uColor: { value: new THREE.Color(0x38bdf8) },
+      uOpacity: { value: 0.2 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -673,9 +1112,8 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   materials.push(solidMat, crystalMat, waterPoolMat, cloudMat, waterfallShaderMat, glowVeilMat);
 
-  // --- 1. Hero Floating Islands (carefully framed vistas around the 3.5 km circuit!) ---
+  // --- 1. Hero Floating Islands (framed vistas around the 3.5 km circuit) ---
   const heroSpecs: IslandSpec[] = [
-    // Central towering Crystal Sanctum Island (dramatic centerpiece framed inside the circuit loop!)
     {
       x: -55 * S,
       y: 78 * S,
@@ -690,11 +1128,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       waterfallWidth: 16 * VS,
       hasRuins: true,
       hasGiantCrystal: true,
-      crystalPaletteIdx: 1, // amethyst spire
-      treeCount: 10,
+      crystalPaletteIdx: 1,
+      treeCount: 11,
       tier: 'hero',
     },
-    // East Twin Waterfall Island (dramatic cascade cleanly clear of Turn 1 sweep!)
     {
       x: 188 * S,
       y: 68 * S,
@@ -708,11 +1145,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       waterfallDrop: 175 * S,
       waterfallWidth: 15 * VS,
       hasGiantCrystal: true,
-      crystalPaletteIdx: 0, // electric cyan
-      treeCount: 9,
+      crystalPaletteIdx: 0,
+      treeCount: 10,
       tier: 'hero',
     },
-    // Southeast Foreground Cascade Island (dramatic vista beside start straight!)
     {
       x: 165 * S,
       y: 62 * S,
@@ -727,11 +1163,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       waterfallWidth: 13 * VS,
       hasRuins: true,
       hasGiantCrystal: true,
-      crystalPaletteIdx: 2, // coral rose
-      treeCount: 8,
+      crystalPaletteIdx: 2,
+      treeCount: 9,
       tier: 'hero',
     },
-    // North Ridge Crystal Cliff Island (towering next to the Crystal Tunnel!)
     {
       x: -115 * S,
       y: 96 * S,
@@ -745,11 +1180,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       waterfallDrop: 195 * S,
       waterfallWidth: 17 * VS,
       hasGiantCrystal: true,
-      crystalPaletteIdx: 4, // jade emerald
-      treeCount: 11,
+      crystalPaletteIdx: 4,
+      treeCount: 12,
       tier: 'hero',
     },
-    // West Sunset Island (framing the banked final slingshot!)
     {
       x: -332 * S,
       y: 66 * S,
@@ -764,11 +1198,10 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       waterfallWidth: 14 * VS,
       hasRuins: true,
       hasGiantCrystal: true,
-      crystalPaletteIdx: 3, // solar amber
+      crystalPaletteIdx: 3,
       treeCount: 10,
       tier: 'hero',
     },
-    // South Lower Basin Catch Island (below start straight waterfall!)
     {
       x: 92 * S,
       y: -52 * S,
@@ -783,12 +1216,11 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       waterfallWidth: 13 * VS,
       hasGiantCrystal: true,
       crystalPaletteIdx: 0,
-      treeCount: 7,
+      treeCount: 8,
       tier: 'hero',
     },
   ];
 
-  // Track waterfall splash particle anchors
   const waterfallLips: Array<{ pos: THREE.Vector3; width: number; drop: number }> = [];
 
   for (const spec of heroSpecs) {
@@ -811,7 +1243,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     }
   }
 
-  // --- 2. Mid-Ground Trackside Floating Islands (procedural with track clearance check!) ---
+  // --- 2. Mid-Ground Trackside Floating Islands (procedural with track clearance check) ---
   const midTargetCount = 20;
   let midPlaced = 0;
   let attempts = 0;
@@ -826,19 +1258,17 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     const iRadius = Math.round(range(rng, 6, 9));
     const worldRadius = iRadius * voxelSize;
 
-    // Guarantee generous clearance from every meter of track deck
     const clearance = minClearanceFromTrack(ix, iy, iz, trackSamples);
     if (clearance < worldRadius + 30) continue;
 
-    // Avoid crowding existing hero or mid islands
     const tooCloseHero = heroSpecs.some(
       (h) => Math.hypot(h.x - ix, h.z - iz) < h.radius * h.voxelSize + worldRadius + 24 * S && Math.abs(h.y - iy) < 55 * S
     );
     if (tooCloseHero) continue;
 
     const wfAngle = Math.atan2(-iz, -ix) + range(rng, -0.5, 0.5);
-    const lipX = ix + Math.cos(wfAngle) * iRadius * 0.76 * voxelSize;
-    const lipZ = iz + Math.sin(wfAngle) * iRadius * 0.76 * voxelSize;
+    const lipX = ix + Math.cos(wfAngle) * iRadius * 0.82 * voxelSize;
+    const lipZ = iz + Math.sin(wfAngle) * iRadius * 0.82 * voxelSize;
     let wfClear = true;
     for (let k = 0; k < trackSamples.length; k++) {
       const tp = trackSamples[k].position;
@@ -847,7 +1277,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         break;
       }
     }
-    const hasWf = midPlaced < 7 && wfClear; // extra glowing falls with guaranteed deck clearance
+    const hasWf = midPlaced < 7 && wfClear;
     const built = buildFloatingIsland(
       {
         x: ix,
@@ -863,7 +1293,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         waterfallWidth: range(rng, 7, 10) * VS,
         hasGiantCrystal: midPlaced % 2 === 0,
         crystalPaletteIdx: midPlaced % CRYSTAL_PALETTES.length,
-        treeCount: Math.round(range(rng, 2, 6)),
+        treeCount: Math.round(range(rng, 3, 7)),
         tier: 'mid',
       },
       solidMat,
@@ -884,7 +1314,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     midPlaced++;
   }
 
-  // --- 3. Distant Horizon Archipelago (epic depth & atmospheric scale!) ---
+  // --- 3. Distant Horizon Archipelago ---
   const horizonCount = 20;
   for (let i = 0; i < horizonCount; i++) {
     const angle = (i / horizonCount) * Math.PI * 2 + range(rng, -0.14, 0.14);
@@ -907,7 +1337,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         waterfallWidth: 16 * VS,
         hasGiantCrystal: i % 3 === 0,
         crystalPaletteIdx: i % CRYSTAL_PALETTES.length,
-        treeCount: 3,
+        treeCount: 4,
         tier: 'horizon',
       },
       solidMat,
@@ -920,11 +1350,11 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     group.add(built.group);
   }
 
-  // --- 4. Free-Floating Vibrant Crystal Spires Scattered Through the Sky ---
+  // --- 4. Free-Floating Faceted Crystal Spires ---
   const animatedSpires: Array<{ obj: THREE.Object3D; baseY: number; phase: number; speed: number; spin: number }> = [];
   let spireCount = 0;
   let spireAttempts = 0;
-  while (spireCount < 38 && spireAttempts < 420) {
+  while (spireCount < 36 && spireAttempts < 420) {
     spireAttempts++;
     const angle = rng() * Math.PI * 2;
     const rad = range(rng, 55 * S, 390 * S);
@@ -933,7 +1363,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     const sy = range(rng, -38 * S, 112 * S);
 
     const clearance = minClearanceFromTrack(sx, sy, sz, trackSamples);
-    if (clearance < 34) continue; // crisp visibility right alongside road, zero clipping!
+    if (clearance < 34) continue;
 
     const palIdx = spireCount % CRYSTAL_PALETTES.length;
     const h = Math.round(range(rng, 6, 12));
@@ -952,105 +1382,120 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     spireCount++;
   }
 
-  // --- 4b. Iconic Central Crystal Sanctum Citadel & Rotating Double Halo Rings ---
+  // --- 4b. Iconic Central Low-Poly Sky-Circuit Sanctum Monument & Rotating Halo Rings ---
   const sanctumGroup = new THREE.Group();
-  sanctumGroup.position.set(-55 * S, 78 * S + 6, -62 * S);
+  sanctumGroup.name = 'SkySanctumMonument';
+  sanctumGroup.position.set(-55 * S, 78 * S + 4, -62 * S);
   sanctumGroup.scale.setScalar(VS);
-  const sanctumStone = new VoxelGrid();
-  const sanctumGlow = new VoxelGrid();
-  // Tapered ivory marble & terracotta pedestal crowning the Central Sanctum Island
-  for (let y = -1; y <= 14; y++) {
-    const rad = y < 3 ? 4 : y < 8 ? 3 : y < 12 ? 2 : 1;
-    for (let dx = -rad; dx <= rad; dx++) {
-      for (let dz = -rad; dz <= rad; dz++) {
-        if (Math.abs(dx) === rad && Math.abs(dz) === rad && y % 2 === 0) continue;
-        if (Math.abs(dx) + Math.abs(dz) <= rad + 1) {
-          const stoneCol =
-            y <= 0
-              ? 0x9e8565
-              : y % 4 === 2
-                ? 0xba583e
-                : y % 4 === 0
-                  ? 0xe6d8bd
-                  : 0xcab796;
-          sanctumStone.set(dx, y, dz, stoneCol);
-        }
-      }
-    }
-    if (y >= 2 && y <= 12 && y % 2 === 0) {
-      sanctumGlow.set(rad, y, 0, 0xfbbf24);
-      sanctumGlow.set(-rad, y, 0, 0xfef08a);
-      sanctumGlow.set(0, y, rad, 0xfbbf24);
-      sanctumGlow.set(0, y, -rad, 0xfef08a);
-    }
-  }
-  // Soaring multifaceted floating solar-gold & aqua-tip obelisk hovering above the pedestal
-  for (let y = 17; y <= 34; y++) {
-    const f = (y - 17) / 17;
-    const rad = f < 0.18 ? 1 : f < 0.48 ? 2 : f < 0.78 ? 1 : 0;
-    const col = f < 0.25 ? 0xd97706 : f < 0.65 ? 0xfbbf24 : 0x67e8f9;
-    for (let dx = -rad; dx <= rad; dx++) {
-      for (let dz = -rad; dz <= rad; dz++) {
-        if (Math.abs(dx) + Math.abs(dz) <= rad) {
-          sanctumGlow.set(dx, y, dz, dx === 0 && dz === 0 ? 0xfef9c3 : col);
-        }
-      }
-    }
-  }
-  const sanStoneGeom = voxelDataToGeometry(sanctumStone, 2.2, false);
-  const sanGlowGeom = voxelDataToGeometry(sanctumGlow, 2.2, true);
-  disposables.geoms.push(sanStoneGeom, sanGlowGeom);
-  sanctumGroup.add(new THREE.Mesh(sanStoneGeom, solidMat), new THREE.Mesh(sanGlowGeom, crystalMat));
 
-  // Counter-rotating bronze & gold voxel halo rings encircling the floating obelisk
-  const ringAGrid = new VoxelGrid();
-  const ringBGrid = new VoxelGrid();
-  for (let i = 0; i < 36; i++) {
-    const a = (i / 36) * Math.PI * 2;
-    const xA = Math.round(Math.cos(a) * 11);
-    const zA = Math.round(Math.sin(a) * 11);
-    ringAGrid.set(xA, 0, zA, i % 3 === 0 ? 0xfbbf24 : 0x6b533b);
-    const xB = Math.round(Math.cos(a) * 15);
-    const zB = Math.round(Math.sin(a) * 15);
-    ringBGrid.set(xB, 0, zB, i % 6 === 0 ? 0x67e8f9 : i % 2 === 0 ? 0xfde68a : 0xe6d8bd);
+  const sanSolidPos: number[] = [];
+  const sanSolidCol: number[] = [];
+  const sanCrysPos: number[] = [];
+  const sanCrysCol: number[] = [];
+  const _tm = new THREE.Matrix4();
+
+  // Multi-tiered architectural octagonal steel/white/crimson pedestal
+  const tiers: Array<{ rTop: number; rBot: number; h: number; y: number; col: number; topCol?: number }> = [
+    { rTop: 9.8, rBot: 11.4, h: 4.5, y: 1.5, col: 0x333c4c, topCol: 0x4b5568 },
+    { rTop: 10.2, rBot: 10.2, h: 0.9, y: 4.2, col: 0xdf3a43 },
+    { rTop: 7.4, rBot: 8.8, h: 7.8, y: 8.5, col: 0xe2e8f0, topCol: 0xffffff },
+    { rTop: 6.4, rBot: 7.6, h: 1.1, y: 12.9, col: 0x262d3b },
+    { rTop: 4.4, rBot: 5.8, h: 11.2, y: 19.0, col: 0xeef2f7, topCol: 0xffffff },
+    { rTop: 4.9, rBot: 4.9, h: 0.95, y: 24.8, col: 0xdf3a43 },
+    { rTop: 2.2, rBot: 3.6, h: 6.4, y: 28.4, col: 0x262d3b, topCol: 0x475569 },
+  ];
+  for (const t of tiers) {
+    const g = new THREE.CylinderGeometry(t.rTop, t.rBot, t.h, 8);
+    _tm.makeTranslation(0, t.y, 0);
+    appendNormalizedMesh(sanSolidPos, sanSolidCol, g, t.col, t.topCol, _tm, rng, 0.01);
+    g.dispose();
   }
-  const ringAGeom = voxelDataToGeometry(ringAGrid, 1.85, true);
-  const ringBGeom = voxelDataToGeometry(ringBGrid, 1.55, true);
-  disposables.geoms.push(ringAGeom, ringBGeom);
-  const haloRingA = new THREE.Mesh(ringAGeom, crystalMat);
-  haloRingA.position.y = 54;
-  haloRingA.rotation.x = 0.28;
-  const haloRingB = new THREE.Mesh(ringBGeom, crystalMat);
-  haloRingB.position.y = 54;
-  haloRingB.rotation.z = -0.34;
+
+  // Soaring faceted glowing octahedral obelisk core hovering cleanly above pedestal
+  const upperSpireG = new THREE.ConeGeometry(4.8, 22, 6);
+  _tm.makeTranslation(0, 62, 0);
+  appendNormalizedMesh(sanCrysPos, sanCrysCol, upperSpireG, 0xf59e0b, 0x67e8f9, _tm, rng, 0.02);
+  upperSpireG.dispose();
+
+  const lowerSpireG = new THREE.ConeGeometry(4.8, 12, 6);
+  _tm.compose(
+    new THREE.Vector3(0, 45, 0),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI, 0, 0)),
+    new THREE.Vector3(1, 1, 1)
+  );
+  appendNormalizedMesh(sanCrysPos, sanCrysCol, lowerSpireG, 0xb45309, 0xfbbf24, _tm, rng, 0.02);
+  lowerSpireG.dispose();
+
+  // Accent vertical glowing strips on pedestal
+  const accentStripG = new THREE.BoxGeometry(0.9, 10.2, 0.9);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    _tm.makeTranslation(Math.cos(a) * 5.2, 19.0, Math.sin(a) * 5.2);
+    appendNormalizedMesh(sanCrysPos, sanCrysCol, accentStripG, 0x38bdf8, 0xfbbf24, _tm, rng, 0.01);
+  }
+  accentStripG.dispose();
+
+  const sanSolidGeom = makeFlatColoredGeom(sanSolidPos, sanSolidCol);
+  const sanCrysGeom = makeFlatColoredGeom(sanCrysPos, sanCrysCol);
+  sanSolidGeom.computeBoundingSphere();
+  sanCrysGeom.computeBoundingSphere();
+  disposables.geoms.push(sanSolidGeom, sanCrysGeom);
+  sanctumGroup.add(new THREE.Mesh(sanSolidGeom, solidMat), new THREE.Mesh(sanCrysGeom, crystalMat));
+
+  // Counter-rotating sleek faceted torus halo rings encircling the floating obelisk
+  const haloRingAGeom = normalizeLowPolyGeom(new THREE.TorusGeometry(20.5, 1.35, 6, 28), 0x262d3b, 0xdf3a43, undefined, 0.015, rng);
+  const haloRingBGeom = normalizeLowPolyGeom(new THREE.TorusGeometry(26.2, 0.95, 6, 32), 0xf59e0b, 0xfef3c7, undefined, 0.015, rng);
+  disposables.geoms.push(haloRingAGeom, haloRingBGeom);
+
+  const haloRingA = new THREE.Mesh(haloRingAGeom, solidMat);
+  haloRingA.position.y = 53;
+  haloRingA.rotation.x = Math.PI * 0.42;
+  const haloRingB = new THREE.Mesh(haloRingBGeom, crystalMat);
+  haloRingB.position.y = 53;
+  haloRingB.rotation.x = Math.PI * 0.56;
+  haloRingB.rotation.z = -0.32;
   sanctumGroup.add(haloRingA, haloRingB);
   group.add(sanctumGroup);
 
-  // --- 4c. Ancient Ruined Floating Stone Aqueduct Bridges ---
+  // --- 4c. Sleek Broken Low-Poly Viaduct Bridges ---
   const aqueductPairs: Array<[THREE.Vector3, THREE.Vector3]> = [
     [new THREE.Vector3(-115 * S, 92 * S, -305 * S), new THREE.Vector3(-255 * S, 86 * S, -240 * S)],
     [new THREE.Vector3(165 * S, 58 * S, 196 * S), new THREE.Vector3(92 * S, 48 * S, 178 * S)],
   ];
   for (const [pA, pB] of aqueductPairs) {
-    const aqGrid = new VoxelGrid();
+    const aqPos: number[] = [];
+    const aqCol: number[] = [];
     const dir = pB.clone().sub(pA);
     const dist = dir.length();
-    const steps = Math.floor(dist / (2.8 * S));
-    for (let i = 0; i < steps; i++) {
-      const f = i / steps;
-      // Intentional ancient broken gap in the middle
-      if (f > 0.44 && f < 0.56) continue;
-      const archY = Math.round(Math.sin(f * Math.PI) * 3.5);
-      aqGrid.set(i, archY, 0, i % 7 === 0 ? 0xba583e : i % 3 === 0 ? 0xe6d8bd : 0xd6c3a3);
-      aqGrid.set(i, archY, 1, 0xcab796);
-      aqGrid.set(i, archY - 1, 0, 0x9e8565);
-      if (i % 7 === 0) {
-        for (let py = archY - 1; py >= archY - 6; py--) {
-          aqGrid.set(i, py, 0, 0x8c7355);
-        }
+    const segCount = 12;
+    const segLen = dist / segCount;
+
+    for (let i = 0; i < segCount; i++) {
+      const f = (i + 0.5) / segCount;
+      // Clean intentional broken gap at midpoint
+      if (f > 0.41 && f < 0.59) continue;
+      const archY = Math.sin(f * Math.PI) * 9 * S;
+      const segDeck = new THREE.BoxGeometry(segLen * 0.94, 2.2 * S, 4.6 * S);
+      _tm.makeTranslation((i + 0.5) * segLen, archY, 0);
+      appendNormalizedMesh(aqPos, aqCol, segDeck, 0xd8dee9, 0xf1f5f9, _tm, rng, 0.015);
+      segDeck.dispose();
+
+      // Crimson racing rail trim accent
+      const trimG = new THREE.BoxGeometry(segLen * 0.96, 0.45 * S, 5.0 * S);
+      _tm.makeTranslation((i + 0.5) * segLen, archY + 1.2 * S, 0);
+      appendNormalizedMesh(aqPos, aqCol, trimG, 0x3b4456, undefined, _tm, rng, 0.01);
+      trimG.dispose();
+
+      if (i % 2 === 0) {
+        const pierH = 14 * S;
+        const pierG = new THREE.CylinderGeometry(0.95 * S, 1.35 * S, pierH, 6);
+        _tm.makeTranslation((i + 0.5) * segLen, archY - pierH * 0.5 - 0.8 * S, 0);
+        appendNormalizedMesh(aqPos, aqCol, pierG, 0x475569, 0x64748b, _tm, rng, 0.02);
+        pierG.dispose();
       }
     }
-    const aqGeom = voxelDataToGeometry(aqGrid, 2.4 * S, false);
+    const aqGeom = makeFlatColoredGeom(aqPos, aqCol);
+    aqGeom.computeBoundingSphere();
     disposables.geoms.push(aqGeom);
     const aqMesh = new THREE.Mesh(aqGeom, solidMat);
     aqMesh.position.copy(pA);
@@ -1058,11 +1503,11 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     group.add(aqMesh);
   }
 
-  // --- 4d. Localized Colored Point Lights (desktop only; skipped on mobile for fast per-pixel shading!) ---
+  // --- 4d. Localized Colored Point Lights (desktop only) ---
   const ptDefs: Array<{ x: number; y: number; z: number; color: number; intensity: number; dist: number }> = [
-    { x: -55 * S, y: 122 * S, z: -62 * S, color: 0xfbbf24, intensity: 1600 * S * S, dist: 230 * S }, // Central Sanctum gold
-    { x: 165 * S, y: 48 * S, z: -22 * S, color: 0x22d3ee, intensity: 1250 * S * S, dist: 195 * S },  // East Waterfall cyan
-    { x: -102 * S, y: 68 * S, z: -210 * S, color: 0xf59e0b, intensity: 1050 * S * S, dist: 180 * S }, // Crystal Tunnel warm amber
+    { x: -55 * S, y: 122 * S, z: -62 * S, color: 0xfbbf24, intensity: 1600 * S * S, dist: 230 * S },
+    { x: 165 * S, y: 48 * S, z: -22 * S, color: 0x38bdf8, intensity: 1250 * S * S, dist: 195 * S },
+    { x: -102 * S, y: 68 * S, z: -210 * S, color: 0xf59e0b, intensity: 1050 * S * S, dist: 180 * S },
   ];
   const pointLights: THREE.PointLight[] = [];
   if (!isMobile) {
@@ -1074,63 +1519,47 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     }
   }
 
-  // --- 5. Seamless Layered Voxel Cloud Sea Horizon + Upper Horizon Puffs ---
+  // --- 5. Sweeping Low-Poly Cloud Sea Ocean + Puffy Low-Poly Sky Clouds ---
   const cloudEntries: Array<{ mesh: THREE.Mesh; baseX: number; speed: number }> = [];
-  // Lightweight Lambert cloud sea floor (zero PMREM/specular cost) with greedy meshing (jitter=0)
-  const seaMat = new THREE.MeshLambertMaterial({
+  const seaMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    color: 0xe6d2e0,
+    flatShading: true,
+    color: 0xffffff,
+    roughness: 0.96,
+    metalness: 0.0,
   });
   materials.push(seaMat);
 
-  const seaGrid = new VoxelGrid();
-  const seaSpan = 40;
-  for (let gx = -seaSpan; gx <= seaSpan; gx++) {
-    for (let gz = -seaSpan; gz <= seaSpan; gz++) {
-      if (Math.hypot(gx, gz) > seaSpan + 1) continue;
-      const n = fbm2D(gx * 0.14, gz * 0.14, 3, 9101);
-      // Soft rolling cloud billows with subtle trough-to-crest shading
-      const h = Math.round(n * 2.8);
-      seaGrid.set(gx, h, gz, h >= 2 ? 0xf7f9ff : h === 1 ? 0xdde4f4 : 0xbac7e0);
-    }
-  }
-  const seaData = meshVoxelGrid(seaGrid, { voxelSize: 40 * S, enableAO: false, colorJitter: 0, greedy: true });
-  const seaGeom = new THREE.BufferGeometry();
-  seaGeom.setAttribute('position', new THREE.BufferAttribute(seaData.positions, 3));
-  seaGeom.setAttribute('normal', new THREE.BufferAttribute(seaData.normals, 3));
-  seaGeom.setAttribute('color', new THREE.BufferAttribute(seaData.colors, 3));
-  seaGeom.setIndex(new THREE.BufferAttribute(seaData.indices, 1));
-  seaGeom.computeBoundingSphere();
+  const seaGeom = buildLowPolyCloudSea(1680 * S, 9101);
   disposables.geoms.push(seaGeom);
   const seaMesh = new THREE.Mesh(seaGeom, seaMat);
-  seaMesh.position.set(0, -156 * S, -20 * S);
+  seaMesh.position.set(0, -158 * S, -20 * S);
   seaMesh.name = 'CloudSeaFloor';
   group.add(seaMesh);
 
-  for (let i = 0; i < 42; i++) {
-    const isLowerSea = i < 24;
+  for (let i = 0; i < 40; i++) {
+    const isLowerSea = i < 22;
     const angle = rng() * Math.PI * 2;
-    const dist = isLowerSea ? range(rng, 25 * S, 680 * S) : range(rng, 320 * S, 760 * S);
+    const dist = isLowerSea ? range(rng, 45 * S, 680 * S) : range(rng, 320 * S, 760 * S);
     const cx = Math.cos(angle) * dist;
     const cz = Math.sin(angle) * dist - 20 * S;
-    const cy = isLowerSea ? range(rng, -118 * S, -76 * S) : range(rng, 60 * S, 160 * S);
-    const cw = Math.round(range(rng, isLowerSea ? 8 : 6, isLowerSea ? 13 : 10));
-    const cd = Math.round(range(rng, isLowerSea ? 6 : 4, isLowerSea ? 9 : 7));
-    const ch = Math.round(range(rng, 2, 4));
-    const vs = (isLowerSea ? range(rng, 6.2, 9.4) : range(rng, 3.8, 5.8)) * VS;
+    const cy = isLowerSea ? range(rng, -118 * S, -74 * S) : range(rng, 68 * S, 165 * S);
+    const cw = (isLowerSea ? range(rng, 70, 120) : range(rng, 36, 68)) * S;
+    const cd = cw * range(rng, 0.58, 0.85);
+    const ch = (isLowerSea ? range(rng, 18, 28) : range(rng, 11, 18)) * S;
 
-    const cloud = buildVoxelCloud(cw, cd, ch, vs, 5000 + i * 29, cloudMat, disposables);
+    const cloud = buildLowPolyCloud(cw, cd, ch, 5000 + i * 29, cloudMat, disposables);
     cloud.position.set(cx, cy, cz);
     cloud.rotation.y = rng() * Math.PI * 2;
     group.add(cloud);
-    cloudEntries.push({ mesh: cloud, baseX: cx, speed: range(rng, 1.0, 2.8) });
+    cloudEntries.push({ mesh: cloud, baseX: cx, speed: range(rng, 1.0, 2.4) });
   }
 
-  // --- 5b. Subtle Feathered Volumetric Diagonal Sunbeams near Hero Sanctum & Falls ---
+  // --- 5b. Subtle Feathered Volumetric Diagonal Sunbeams ---
   const beamMat = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0xffe1c4) },
-      uOpacity: { value: 0.085 },
+      uOpacity: { value: 0.075 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -1170,15 +1599,15 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     group.add(bm);
   }
 
-  // --- 6. Animated Waterfall Splash Droplets + Billowy Base Mist Cushions ---
-  const splashPerFall = 16;
+  // --- 6. Animated Low-Poly Waterfall Splash Droplets + Puffy Mist Billows ---
+  const splashPerFall = 14;
   const splashCount = waterfallLips.length * splashPerFall;
-  const splashGeom = new THREE.BoxGeometry(1.75, 1.75, 1.75);
+  const splashGeom = new THREE.OctahedronGeometry(1.15, 0);
   disposables.geoms.push(splashGeom);
   const splashMat = new THREE.MeshBasicMaterial({
     color: 0xe6fcff,
     transparent: true,
-    opacity: 0.8,
+    opacity: 0.78,
   });
   materials.push(splashMat);
   const splashMesh = new THREE.InstancedMesh(splashGeom, splashMat, Math.max(1, splashCount));
@@ -1186,12 +1615,12 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   const mistPerFall = 6;
   const mistCount = waterfallLips.length * mistPerFall;
-  const mistGeom = new THREE.BoxGeometry(6.8, 4.6, 6.8);
+  const mistGeom = new THREE.IcosahedronGeometry(4.6, 0);
   disposables.geoms.push(mistGeom);
   const mistMat = new THREE.MeshBasicMaterial({
-    color: 0xdff9ff,
+    color: 0xe8f7ff,
     transparent: true,
-    opacity: 0.48,
+    opacity: 0.42,
     depthWrite: false,
   });
   materials.push(mistMat);
@@ -1231,7 +1660,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         ox: Math.cos(a) * wf.width * 0.45,
         oz: Math.sin(a) * wf.width * 0.45,
         phase: rng() * Math.PI * 2,
-        scale: range(rng, 0.85, 1.55),
+        scale: range(rng, 0.9, 1.6),
       });
     }
   }
@@ -1239,9 +1668,11 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     group.add(splashMesh, mistMesh);
   }
 
-  // --- 6b. Flocks of Crisp Animated Voxel Sky-Birds ---
+  // --- 6b. Flocks of Sleek Tapered Low-Poly Sky-Birds ---
   const birdCount = 24;
-  const birdWingGeom = new THREE.BoxGeometry(2.6, 0.38, 1.1);
+  const birdWingGeom = new THREE.ConeGeometry(0.95, 3.1, 4);
+  birdWingGeom.rotateZ(-Math.PI * 0.5);
+  birdWingGeom.scale(1, 0.24, 0.65);
   disposables.geoms.push(birdWingGeom);
   const birdMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
   materials.push(birdMat);
@@ -1258,25 +1689,25 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   }));
   group.add(birdMesh);
 
-  // --- 7. Ambient Glowing Crystal Firefly Motes + Warm Drifting Sky Lanterns ---
-  const moteCount = 220;
-  const moteGeom = new THREE.BoxGeometry(0.95, 0.95, 0.95);
+  // --- 7. Sparkling Diamond Motes + Hexagonal Drifting Sky Lanterns ---
+  const moteCount = 200;
+  const moteGeom = new THREE.OctahedronGeometry(0.65, 0);
   disposables.geoms.push(moteGeom);
   const moteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   materials.push(moteMat);
   const moteMesh = new THREE.InstancedMesh(moteGeom, moteMat, moteCount);
   moteMesh.frustumCulled = false;
 
-  const lanternCount = 44;
-  const lanternGeom = new THREE.BoxGeometry(1.15, 1.5, 1.15);
+  const lanternCount = 42;
+  const lanternGeom = new THREE.CylinderGeometry(0.66, 0.42, 1.38, 6);
   disposables.geoms.push(lanternGeom);
   const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffdca0 });
   materials.push(lanternMat);
   const lanternMesh = new THREE.InstancedMesh(lanternGeom, lanternMat, lanternCount);
   lanternMesh.frustumCulled = false;
   const camAvoid = [
-    new THREE.Vector3(148 * S, 52 * S, 54 * S), // overpassCamPos
-    new THREE.Vector3(78 * S, 38 * S, 62 * S),  // waterfallCamPos
+    new THREE.Vector3(148 * S, 52 * S, 54 * S),
+    new THREE.Vector3(78 * S, 38 * S, 62 * S),
   ];
   const lanterns: Array<{ x: number; baseY: number; z: number; speed: number; phase: number }> = [];
   for (let tries = 0; tries < 240 && lanterns.length < lanternCount; tries++) {
@@ -1334,7 +1765,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   if (moteMesh.instanceColor) moteMesh.instanceColor.needsUpdate = true;
   group.add(moteMesh);
 
-  // Pre-allocated scratch helpers (zero GC in render loop!)
+  // Pre-allocated scratch helpers (zero GC in render loop)
   const _mat4 = new THREE.Matrix4();
   const _pos = new THREE.Vector3();
   const _quat = new THREE.Quaternion();
@@ -1344,25 +1775,20 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const update = (time: number) => {
     waterfallShaderMat.uniforms.uTime.value = time;
 
-    // Rotate Central Crystal Sanctum double halo rings gracefully
     haloRingA.rotation.y = time * 0.24;
     haloRingB.rotation.y = -time * 0.18;
-    haloRingB.rotation.x = Math.sin(time * 0.2) * 0.18;
+    haloRingB.rotation.x = Math.PI * 0.56 + Math.sin(time * 0.2) * 0.12;
 
-    // Gentle levitation bob & slow rotation for floating crystal spires
     for (let i = 0; i < animatedSpires.length; i++) {
       const s = animatedSpires[i];
       s.obj.position.y = s.baseY + Math.sin(time * s.speed + s.phase) * 2.2;
-      s.obj.rotation.y += s.spin * 0.008;
     }
 
-    // Subtle slow cloud band sway along X axis (no teleport wrap on batched bands)
     for (let i = 0; i < cloudEntries.length; i++) {
       const c = cloudEntries[i];
       c.mesh.position.x = Math.sin(time * 0.045 * c.speed + i * 2.1) * 28;
     }
 
-    // Falling voxel splash droplets & billowing base mist cushions
     if (splashParticles.length > 0) {
       for (let i = 0; i < splashParticles.length; i++) {
         const p = splashParticles[i];
@@ -1373,7 +1799,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
           p.lip.z + p.outward + t * 2.5
         );
         const s = p.scale * (1 - t * 0.5);
-        _scale.set(s, s, s);
+        _scale.set(s, s * 1.4, s);
         _quat.identity();
         _mat4.compose(_pos, _quat, _scale);
         splashMesh.setMatrixAt(i, _mat4);
@@ -1385,7 +1811,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         const bob = Math.sin(time * 1.1 + md.phase);
         _pos.set(md.base.x + md.ox, md.base.y + bob * 2.8, md.base.z + md.oz);
         const s = md.scale * (0.9 + 0.16 * bob);
-        _scale.set(s, s * 0.8, s);
+        _scale.set(s * 1.15, s * 0.65, s * 1.15);
         _quat.identity();
         _mat4.compose(_pos, _quat, _scale);
         mistMesh.setMatrixAt(i, _mat4);
@@ -1393,7 +1819,6 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       mistMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Flapping voxel sky-birds gliding in lazy loops
     for (let i = 0; i < birds.length; i++) {
       const b = birds[i];
       const angle = b.phase + time * b.speed;
@@ -1401,13 +1826,13 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
       const bz = b.cz + Math.sin(angle) * b.radius;
       const by = b.cy + Math.sin(time * 1.2 + b.phase) * 4;
       const heading = angle + (b.speed > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
-      const flap = Math.sin(time * b.flapSpeed + b.phase) * 0.58;
+      const flap = Math.sin(time * b.flapSpeed + b.phase) * 0.55;
 
       for (let w = 0; w < 2; w++) {
         const side = w === 0 ? -1 : 1;
-        _euler.set(0, -heading, side * flap, 'YXZ');
+        _euler.set(0, -heading + (side > 0 ? 0 : Math.PI), side * flap, 'YXZ');
         _quat.setFromEuler(_euler);
-        _pos.set(bx + Math.cos(heading) * side * 1.15, by, bz + Math.sin(heading) * side * 1.15);
+        _pos.set(bx + Math.cos(heading) * side * 1.1, by, bz + Math.sin(heading) * side * 1.1);
         _scale.set(1, 1, 1);
         _mat4.compose(_pos, _quat, _scale);
         birdMesh.setMatrixAt(i * 2 + w, _mat4);
@@ -1415,7 +1840,6 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     }
     birdMesh.instanceMatrix.needsUpdate = true;
 
-    // Warm drifting sky lanterns rising gently
     _quat.identity();
     for (let i = 0; i < lanterns.length; i++) {
       const ln = lanterns[i];
@@ -1428,7 +1852,6 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     }
     lanternMesh.instanceMatrix.needsUpdate = true;
 
-    // Ambient swirling glowing motes
     for (let i = 0; i < motes.length; i++) {
       const m = motes[i];
       _pos.set(
@@ -1436,7 +1859,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         m.cy + Math.sin(time * m.speed * 1.4 + m.phase) * 4.5,
         m.cz + Math.sin(time * m.speed + m.phase) * m.radius
       );
-      const pulse = 0.7 + 0.35 * Math.sin(time * 2.5 + m.phase);
+      const pulse = 0.72 + 0.32 * Math.sin(time * 2.5 + m.phase);
       const s = m.scale * pulse;
       _scale.set(s, s, s);
       _mat4.compose(_pos, _quat, _scale);
@@ -1447,35 +1870,34 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
 
   const applyMood = (mood: LightingMood) => {
     const cfg = LIGHTING_MOODS[mood];
-    const isRain = mood === 'rainforest';
+    const isMist = mood === 'rainforest';
     cloudMat.color.setHex(cfg.cloudTint);
-    seaMat.color.setHex(cfg.cloudTint).multiplyScalar(mood === 'daybreak' ? 0.94 : isRain ? 0.72 : 0.86);
+    seaMat.color.setHex(cfg.cloudTint).multiplyScalar(mood === 'daybreak' ? 0.96 : isMist ? 0.88 : 0.84);
     crystalGlowUniform.value = cfg.crystalEmissive;
     waterfallShaderMat.uniforms.uGlow.value = cfg.waterfallGlow;
     glowVeilMat.uniforms.uOpacity.value =
-      mood === 'daybreak' ? 0.14 : mood === 'starlight' ? 0.36 : isRain ? 0.3 : 0.24;
-    waterGlowUniform.value = cfg.waterfallGlow * (isRain ? 0.78 : 0.68);
+      mood === 'daybreak' ? 0.14 : mood === 'starlight' ? 0.32 : isMist ? 0.2 : 0.22;
+    waterGlowUniform.value = cfg.waterfallGlow * (isMist ? 0.46 : 0.54);
     beamMat.uniforms.uColor.value.setHex(
       mood === 'daybreak'
         ? 0xfff0d0
         : mood === 'starlight'
           ? 0x4cc9ff
-          : isRain
-            ? 0x7ef2c2
+          : isMist
+            ? 0xd6ebff
             : 0xffccb0
     );
     beamMat.uniforms.uOpacity.value =
-      mood === 'daybreak' ? 0.065 : mood === 'starlight' ? 0.075 : isRain ? 0.11 : 0.095;
-    lanternMat.visible = true;
-    lanternMat.color.setHex(mood === 'daybreak' ? 0xffe0a8 : isRain ? 0xb4ff9f : 0xffca68);
-    birdMat.color.setHex(mood === 'starlight' ? 0xc2e6ff : isRain ? 0xd8fff0 : 0xffffff);
-    const ptMul = mood === 'daybreak' ? 0.45 : mood === 'starlight' ? 1.35 : isRain ? 1.2 : 1.0;
+      mood === 'daybreak' ? 0.06 : mood === 'starlight' ? 0.075 : isMist ? 0.07 : 0.085;
+    lanternMat.color.setHex(mood === 'daybreak' ? 0xffe0a8 : isMist ? 0xffe3b3 : 0xffca68);
+    birdMat.color.setHex(mood === 'starlight' ? 0xc2e6ff : 0xf8fafc);
+    const ptMul = mood === 'daybreak' ? 0.45 : mood === 'starlight' ? 1.35 : isMist ? 0.85 : 1.0;
     for (let i = 0; i < pointLights.length; i++) {
       pointLights[i].intensity = ptDefs[i].intensity * ptMul;
     }
   };
 
-  // --- 8. Merge Static Voxel Meshes by Material + Batch Clouds/Spires/Waterfalls (~162 -> ~20 draw calls!) ---
+  // --- 8. Merge Static Meshes into Quadrant Batches (fast culling & minimal draw calls) ---
   const skipSet = new Set<THREE.Object3D>([haloRingA, haloRingB, seaMesh]);
   for (const s of animatedSpires) {
     s.obj.traverse((child) => skipSet.add(child));
@@ -1488,8 +1910,6 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const _centerTmp = new THREE.Vector3();
   const _boxTmp = new THREE.Box3();
 
-  // Merge static meshes by material into 4 spatial quadrants (NW/NE/SW/SE) so Three.js
-  // frustum-culls ~60-70% of unseen island triangles behind the camera during Drive mode!
   const batchStaticByMat = (
     name: string,
     mat: THREE.Material,
@@ -1549,7 +1969,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   batchStaticByMat('WorldWaterfallsBatch', waterfallShaderMat, false);
   batchStaticByMat('WorldWaterfallVeilsBatch', glowVeilMat, false);
 
-  // Batch 42 clouds into 3 gentle drift bands (42 -> 3 draw calls!)
+  // Batch 40 clouds into 3 gentle drift bands
   const cloudBands: Array<{ geoms: THREE.BufferGeometry[]; meshes: THREE.Mesh[]; speed: number }> = [
     { geoms: [], meshes: [], speed: 1.15 },
     { geoms: [], meshes: [], speed: 1.8 },
@@ -1578,7 +1998,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     cloudEntries.push({ mesh, baseX: 0, speed: band.speed });
   }
 
-  // Batch 30 floating crystal spires into 3 gentle levitation groups (60 -> 6 draw calls!)
+  // Batch floating crystal spires into 3 gentle levitation groups
   const spireBands: Array<{
     rockGeoms: THREE.BufferGeometry[];
     crysGeoms: THREE.BufferGeometry[];
@@ -1629,14 +2049,11 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     animatedSpires.push({ obj: bGroup, baseY: 0, phase: band.phase, speed: band.speed, spin: 0 });
   }
 
-  // Run one initial tick so instanced matrices are placed before first render
   update(0);
 
-  // Sample exact track spline frames for clean symmetrical Crystal Arch vista
   const archEntry = sampleTrackAt(0.546);
   const archMid = sampleTrackAt(0.584);
 
-  // Hand-picked scenic camera anchor points derived from actual hero islands & track frames
   const anchors: ScenicAnchors = {
     sanctumPos: new THREE.Vector3(-55 * S, 78 * S, -62 * S),
     waterfallCamPos: new THREE.Vector3(78 * S, 38 * S, 62 * S),

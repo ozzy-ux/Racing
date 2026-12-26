@@ -32,99 +32,99 @@ interface MoodConfig {
 export const LIGHTING_MOODS: Record<LightingMood, MoodConfig> = {
   twilight: {
     label: 'Twilight',
-    zenithColor: 0x162452,
-    midSkyColor: 0x3b427d,
-    horizonColor: 0xd99ab0,
-    nadirColor: 0x2b3663,
-    sunColor: 0xffd7b0,
-    sunDir: [-0.58, 0.26, -0.77],
-    sunSize: 0.052,
+    zenithColor: 0x13204a,
+    midSkyColor: 0x383e78,
+    horizonColor: 0xdc9fb2,
+    nadirColor: 0x243059,
+    sunColor: 0xffdab5,
+    sunDir: [-0.58, 0.28, -0.77],
+    sunSize: 0.048,
     starIntensity: 0.65,
-    fogColor: 0x6f6899,
-    fogDensity: 0.00095 / WORLD_SCALE,
-    keyColor: 0xffd2a8,
-    keyIntensity: 2.75,
-    hemiSky: 0xc8daff,
-    hemiGround: 0x9b8ec8,
-    hemiIntensity: 2.45,
+    fogColor: 0x6f6896,
+    fogDensity: 0.00078 / WORLD_SCALE,
+    keyColor: 0xffd5ad,
+    keyIntensity: 2.85,
+    hemiSky: 0xccdcff,
+    hemiGround: 0x6c6591,
+    hemiIntensity: 2.35,
     rimColor: 0x7ce8ff,
-    rimIntensity: 1.35,
-    exposure: 1.24,
+    rimIntensity: 1.4,
+    exposure: 1.2,
     cloudTint: 0xf4dde8,
-    crystalEmissive: 0.88,
+    crystalEmissive: 0.85,
     waterfallGlow: 1.05,
   },
   daybreak: {
     label: 'Daybreak',
-    zenithColor: 0x1653a6,
-    midSkyColor: 0x459be0,
-    horizonColor: 0xffd19c,
-    nadirColor: 0x7cb8db,
-    sunColor: 0xfff0c4,
+    zenithColor: 0x1552a8,
+    midSkyColor: 0x4b9fe3,
+    horizonColor: 0xffd8ab,
+    nadirColor: 0x7eb8dc,
+    sunColor: 0xfff2cc,
     sunDir: [0.55, 0.36, -0.75],
-    sunSize: 0.05,
+    sunSize: 0.046,
     starIntensity: 0.0,
-    fogColor: 0xaad3ed,
-    fogDensity: 0.00084 / WORLD_SCALE,
-    keyColor: 0xffefc6,
-    keyIntensity: 3.1,
-    hemiSky: 0xd0eaff,
-    hemiGround: 0x96b6d2,
-    hemiIntensity: 2.35,
-    rimColor: 0x7ce8ff,
+    fogColor: 0xb2d8ef,
+    fogDensity: 0.00072 / WORLD_SCALE,
+    keyColor: 0xfff1cc,
+    keyIntensity: 3.15,
+    hemiSky: 0xd8eeff,
+    hemiGround: 0x8eaac4,
+    hemiIntensity: 2.25,
+    rimColor: 0x8be9ff,
     rimIntensity: 1.05,
     exposure: 1.12,
-    cloudTint: 0xecf3fc,
-    crystalEmissive: 0.72,
-    waterfallGlow: 0.95,
+    cloudTint: 0xf2f7fd,
+    crystalEmissive: 0.7,
+    waterfallGlow: 0.92,
   },
   starlight: {
     label: 'Starlight',
-    zenithColor: 0x071026,
-    midSkyColor: 0x11244d,
-    horizonColor: 0x23557a,
-    nadirColor: 0x0d1c36,
-    sunColor: 0xcbeeff,
+    zenithColor: 0x060f24,
+    midSkyColor: 0x10244d,
+    horizonColor: 0x265980,
+    nadirColor: 0x0b1a33,
+    sunColor: 0xd4f0ff,
     sunDir: [-0.48, 0.46, -0.74],
-    sunSize: 0.042,
+    sunSize: 0.04,
     starIntensity: 1.0,
-    fogColor: 0x173252,
-    fogDensity: 0.00105 / WORLD_SCALE,
-    keyColor: 0xabd6ff,
-    keyIntensity: 1.95,
-    hemiSky: 0x86adeb,
-    hemiGround: 0x526e99,
-    hemiIntensity: 2.1,
+    fogColor: 0x183454,
+    fogDensity: 0.00086 / WORLD_SCALE,
+    keyColor: 0xb4dcff,
+    keyIntensity: 2.05,
+    hemiSky: 0x8cb4f0,
+    hemiGround: 0x3b537a,
+    hemiIntensity: 2.15,
     rimColor: 0x4beeff,
-    rimIntensity: 1.45,
-    exposure: 1.28,
-    cloudTint: 0x6280ab,
-    crystalEmissive: 1.15,
-    waterfallGlow: 1.28,
+    rimIntensity: 1.5,
+    exposure: 1.24,
+    cloudTint: 0x6b89b5,
+    crystalEmissive: 1.12,
+    waterfallGlow: 1.24,
   },
   rainforest: {
-    label: 'Rainforest',
-    zenithColor: 0x0c2b27,
-    midSkyColor: 0x1d4f46,
-    horizonColor: 0x6ea891,
-    nadirColor: 0x14332b,
-    sunColor: 0xdffce0,
-    sunDir: [-0.36, 0.42, -0.83],
-    sunSize: 0.06,
+    label: 'Alpine Mist',
+    zenithColor: 0x163454,
+    midSkyColor: 0x356480,
+    horizonColor: 0xa6c4cc,
+    nadirColor: 0x1e384d,
+    sunColor: 0xf0f7ff,
+    sunDir: [-0.42, 0.44, -0.79],
+    sunSize: 0.052,
     starIntensity: 0.0,
-    fogColor: 0x38695a,
-    fogDensity: 0.00128 / WORLD_SCALE,
-    keyColor: 0xdff7d6,
-    keyIntensity: 2.35,
-    hemiSky: 0x91dbbe,
-    hemiGround: 0x264d36,
-    hemiIntensity: 2.4,
-    rimColor: 0x5ef2c8,
-    rimIntensity: 1.55,
-    exposure: 1.18,
-    cloudTint: 0x8fb5a6,
-    crystalEmissive: 1.08,
-    waterfallGlow: 1.32,
+    fogColor: 0x7394a6,
+    fogDensity: 0.00082 / WORLD_SCALE,
+    keyColor: 0xf2f7ff,
+    keyIntensity: 2.75,
+    hemiSky: 0xc2e2f2,
+    hemiGround: 0x455869,
+    hemiIntensity: 2.35,
+    rimColor: 0x80e0ff,
+    rimIntensity: 1.35,
+    exposure: 1.16,
+    cloudTint: 0xd8e4ed,
+    crystalEmissive: 0.92,
+    waterfallGlow: 1.12,
   },
 };
 
@@ -171,7 +171,7 @@ const SKY_FRAG = `
     vec3 d = normalize(vWorldDir);
     float y = d.y;
 
-    // Multi-stop sky gradient
+    // Smooth multi-stop atmospheric sky gradient
     vec3 col;
     if (y >= 0.0) {
       float tMid = smoothstep(0.0, 0.28, y);
@@ -183,34 +183,39 @@ const SKY_FRAG = `
       col = mix(uHorizon, uNadir, tNad);
     }
 
-    // Subtle atmospheric horizon glow halo around the sun azimuth
+    // Soft atmospheric horizon glow halo around the sun azimuth
     vec3 sd = normalize(uSunDir);
     float sunDot = max(0.0, dot(d, sd));
-    float halo = pow(sunDot, 10.0) * 0.42 + pow(sunDot, 64.0) * 0.35;
+    float halo = pow(sunDot, 9.0) * 0.36 + pow(sunDot, 56.0) * 0.34;
     col += uSunColor * halo;
 
-    // Crisp voxel-pixelated sun/moon disc for stylistic cohesion
-    vec3 qDir = floor(d * 95.0) / 95.0;
-    float discDist = length(normalize(qDir) - sd);
-    float disc = 1.0 - smoothstep(uSunSize * 0.88, uSunSize * 1.02, discDist);
-    col = mix(col, uSunColor * 1.35, disc);
+    // Crisp smooth solar / lunar disc with gentle corona edge
+    float discDist = length(d - sd);
+    float disc = 1.0 - smoothstep(uSunSize * 0.82, uSunSize * 1.06, discDist);
+    float corona = exp(-discDist * 16.0) * 0.32;
+    col += uSunColor * corona;
+    col = mix(col, uSunColor * 1.38, disc);
 
-    // Subtle voxel stars in upper sky (twilight & starlight)
+    // Delicate round pinpoint stars in upper sky (twilight & starlight)
     if (uStars > 0.01 && y > 0.04) {
-      vec3 cell = floor(d * 180.0);
+      vec3 scaled = d * 145.0;
+      vec3 cell = floor(scaled);
+      vec3 f = fract(scaled) - 0.5;
       float rnd = hash31(cell);
-      if (rnd > 0.992) {
-        float twinkle = 0.65 + 0.35 * sin(uTime * 2.1 + rnd * 120.0);
-        float horizonFade = smoothstep(0.04, 0.35, y);
-        col += vec3(0.88, 0.94, 1.0) * uStars * horizonFade * twinkle * 0.85;
+      if (rnd > 0.991) {
+        float starDist = length(f);
+        float spot = 1.0 - smoothstep(0.08, 0.32, starDist);
+        float twinkle = 0.72 + 0.28 * sin(uTime * 2.1 + rnd * 120.0);
+        float horizonFade = smoothstep(0.04, 0.32, y);
+        col += vec3(0.92, 0.96, 1.0) * spot * uStars * horizonFade * twinkle * 0.95;
       }
     }
 
-    // Gentle aurora ribbon hint at high night elevation
+    // Subtle aurora ribbon hint at high night elevation
     if (uStars > 0.8 && y > 0.08 && y < 0.55) {
       float wave = sin(d.x * 5.0 + uTime * 0.12) * 0.12 + sin(d.z * 7.0 - uTime * 0.08) * 0.08;
       float band = smoothstep(0.18, 0.0, abs(y - 0.30 + wave));
-      col += mix(vec3(0.06, 0.65, 0.72), vec3(0.45, 0.25, 0.82), 0.5 + 0.5 * sin(d.x * 3.0)) * band * 0.22;
+      col += mix(vec3(0.06, 0.65, 0.72), vec3(0.45, 0.25, 0.82), 0.5 + 0.5 * sin(d.x * 3.0)) * band * 0.2;
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -266,12 +271,12 @@ export function createSkyAndLighting(
   rimLight.position.set(-m.sunDir[0] * 360, 140, -m.sunDir[2] * 360);
   scene.add(rimLight);
 
-  // Lightweight procedural studio IBL so metallic rims, trim, and windows on drift vehicles reflect brightly
+  // Lightweight procedural studio IBL so metallic rims, trim, steel rails, and glossy paint pop crisply
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   const roomEnv = new RoomEnvironment();
   const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
   scene.environment = envTarget.texture;
-  scene.environmentIntensity = 0.52;
+  scene.environmentIntensity = 0.62;
   roomEnv.dispose();
   pmremGenerator.dispose();
 

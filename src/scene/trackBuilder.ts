@@ -13,7 +13,6 @@ import {
   WORLD_SCALE,
   getTrackMetadata,
 } from './trackMath';
-import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
 import { ProceduralTextureSet } from './textures';
 import { LightingMood } from './skyAndLighting';
 
@@ -24,22 +23,6 @@ export interface TrackBuildResult {
   applyMood: (mood: LightingMood) => void;
   update: (time: number) => void;
   dispose: () => void;
-}
-
-function buildVoxelGeometry(grid: VoxelGrid, voxelSize: number, unshaded = false): THREE.BufferGeometry {
-  const data = meshVoxelGrid(grid, {
-    voxelSize,
-    enableAO: !unshaded,
-    colorJitter: unshaded ? 0 : 0.045,
-    unshaded,
-  });
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
-  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geom.computeBoundingSphere();
-  return geom;
 }
 
 function frameToMatrix(frame: TrackFrame, out = new THREE.Matrix4()): THREE.Matrix4 {
@@ -100,28 +83,6 @@ const BOOST_PAD_FRAG = `
     #include <colorspace_fragment>
   }
 `;
-
-/**
- * Creates a vibrant emissive PBR material whose glow multiplies by per-vertex color
- * instead of washing everything out to flat white.
- */
-function createGlowingVoxelMaterial(initialIntensity: number): THREE.MeshLambertMaterial {
-  const mat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-  });
-  mat.userData.glowIntensity = { value: initialIntensity };
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uGlowIntensity = mat.userData.glowIntensity;
-    shader.fragmentShader =
-      'uniform float uGlowIntensity;\n' +
-      shader.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += diffuseColor.rgb * uGlowIntensity;`
-      );
-  };
-  return mat;
-}
 
 /**
  * Builds the 3.5 km floating voxel race track: road surface, structural girder underside,
@@ -199,14 +160,17 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   roadGeom.computeVertexNormals();
   geometries.push(roadGeom);
 
-  const roadMat = new THREE.MeshLambertMaterial({
+  const roadMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, // Never darken mapped albedo texture
     map: textures.roadAlbedo,
     bumpMap: textures.roadBump,
-    bumpScale: 0.18,
-    emissive: 0xd9c3a3,
+    bumpScale: 0.16,
+    roughnessMap: textures.roadRoughness,
+    roughness: 1.0,
+    metalness: 0.08,
+    emissive: 0x1e2430,
     emissiveMap: textures.roadAlbedo,
-    emissiveIntensity: 0.24,
+    emissiveIntensity: 0.16,
   });
   materials.push(roadMat);
 
@@ -314,12 +278,14 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   deckGeom.computeVertexNormals();
   geometries.push(deckGeom);
 
-  const deckMat = new THREE.MeshLambertMaterial({
+  const deckMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.deckSideAlbedo,
-    emissive: 0x9b8060,
+    roughness: 0.78,
+    metalness: 0.14,
+    emissive: 0x18202c,
     emissiveMap: textures.deckSideAlbedo,
-    emissiveIntensity: 0.25,
+    emissiveIntensity: 0.18,
   });
   materials.push(deckMat);
 
@@ -327,12 +293,62 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   deckMesh.name = 'TrackDeckBody';
   group.add(deckMesh);
 
-  // --- 3. Continuous Extruded Glowing Side Energy Guardrails (animated scrolling pulses!) ---
+  // --- Shared Low-Poly PBR Motorsport Hardware Materials ---
+  const gantrySteelMat = new THREE.MeshStandardMaterial({
+    color: 0x262d3b,
+    roughness: 0.34,
+    metalness: 0.72,
+  });
+  const brushedRailMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b5,
+    roughness: 0.32,
+    metalness: 0.78,
+  });
+  const gantryWhiteMat = new THREE.MeshStandardMaterial({
+    color: 0xedeff4,
+    roughness: 0.36,
+    metalness: 0.08,
+  });
+  const gantryRedMat = new THREE.MeshStandardMaterial({
+    color: 0xdf3a43,
+    roughness: 0.32,
+    metalness: 0.14,
+  });
+  const gantrySlateMat = new THREE.MeshStandardMaterial({
+    color: 0x3a4252,
+    roughness: 0.78,
+    metalness: 0.12,
+  });
+  const gantryGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    roughness: 0.14,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 0.52,
+  });
+  const gantryLedRedMat = new THREE.MeshBasicMaterial({ color: 0xff3b47 });
+  const gantryLedWarmMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const gantryLightBarMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+  const poleLampMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+  materials.push(
+    gantrySteelMat,
+    brushedRailMat,
+    gantryWhiteMat,
+    gantryRedMat,
+    gantrySlateMat,
+    gantryGlassMat,
+    gantryLedRedMat,
+    gantryLedWarmMat,
+    gantryLightBarMat,
+    poleLampMat
+  );
+
+  // --- 3. Sleek Low-Profile Brushed-Steel Edge Barrier + Bolted Stanchions + Look-Ahead LED Strip ---
   const railTimeUniform = { value: 0 };
   const cyanRailMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
   });
-  cyanRailMat.userData.glowIntensity = { value: 0.9 };
+  cyanRailMat.userData.glowIntensity = { value: 0.85 };
   cyanRailMat.onBeforeCompile = (shader) => {
     shader.uniforms.uGlowIntensity = cyanRailMat.userData.glowIntensity;
     shader.uniforms.uTime = railTimeUniform;
@@ -348,29 +364,51 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       shader.fragmentShader.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        float railWave = pow(0.5 + 0.5 * sin(vRailDist * 0.42 - uTime * 6.5), 4.0);
-        float railPulse = 0.62 + 0.95 * railWave;
+        float railWave = pow(0.5 + 0.5 * sin(vRailDist * 0.42 - uTime * 6.0), 4.0);
+        float railPulse = 0.65 + 0.65 * railWave;
         totalEmissiveRadiance += diffuseColor.rgb * uGlowIntensity * railPulse;`
       );
   };
   materials.push(cyanRailMat);
   emissiveMaterials.push(cyanRailMat);
 
-  const amberRailMat = new THREE.MeshLambertMaterial({
-    color: 0xfbbf24,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 1.25,
-  });
-  materials.push(amberRailMat);
-  emissiveMaterials.push(amberRailMat);
-
   const railPosArr: number[] = [];
   const railColArr: number[] = [];
   const railUvArr: number[] = [];
   const railIdxArr: number[] = [];
-  const railColCyan = new THREE.Color(0xfbbf24);
-  const railColCoral = new THREE.Color(0xf97316);
-  const railColApex = new THREE.Color(0xff3b5c);
+  const steelPosArr: number[] = [];
+  const steelIdxArr: number[] = [];
+  const fasciaPosArr: number[] = [];
+  const fasciaIdxArr: number[] = [];
+
+  const railColCruise = new THREE.Color(0xdbe4f0);
+  const railColWarn = new THREE.Color(0xf59e0b);
+  const railColApex = new THREE.Color(0xef4444);
+
+  const addSimpleQuadStrip = (
+    posOut: number[],
+    idxOut: number[],
+    samplePair: (f: TrackFrame) => [THREE.Vector3, THREE.Vector3],
+    flipWinding: boolean
+  ) => {
+    const startVert = posOut.length / 3;
+    for (let i = 0; i <= SEGMENTS; i++) {
+      const f = frames[i % SEGMENTS];
+      const [a, b] = samplePair(f);
+      posOut.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      if (i < SEGMENTS && !isGapSeg(i)) {
+        const i0 = startVert + i * 2;
+        const i1 = i0 + 1;
+        const i2 = i0 + 2;
+        const i3 = i0 + 3;
+        if (flipWinding) {
+          idxOut.push(i0, i2, i1, i1, i2, i3);
+        } else {
+          idxOut.push(i0, i1, i2, i1, i3, i2);
+        }
+      }
+    }
+  };
 
   const addColoredQuadStrip = (
     posOut: number[],
@@ -411,43 +449,103 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     }
   };
 
-  const railHalf = 0.14;
-  const railYBot = -0.22;
-  const railYTop = 0.02;
-  // 3-tier look-ahead edge sightlines (0 extra draw calls):
-  // gold = cruise, orange = upcoming curve / blind crest (~45-100m ahead), crimson = tight hairpin apex
+  // 3-tier look-ahead edge sightlines recessed on top of the low-profile steel curb barrier:
+  // cool silver-white = cruise, amber = upcoming curve / blind crest, crimson = tight hairpin apex / ramp
   const railColorFn = (f: TrackFrame, i: number) => {
     const absCurv = Math.abs(f.curvature);
     if (absCurv > 0.0165 / WORLD_SCALE) return railColApex;
     if (f.t >= TRACK_GAP_JUMP.rampStartT && f.t <= TRACK_GAP_JUMP.gapStartT) return railColApex;
-    if (absCurv > 0.012 / WORLD_SCALE) return railColCoral;
+    if (absCurv > 0.012 / WORLD_SCALE) return railColWarn;
     for (let look = 10; look <= 30; look += 5) {
       const fAhead = frames[(i + look) % SEGMENTS];
       const crestDrop = f.tangent.y - fAhead.tangent.y;
       if (Math.abs(fAhead.curvature) > 0.0145 / WORLD_SCALE || crestDrop > 0.075) {
-        return railColCoral;
+        return railColWarn;
       }
     }
-    return railColCyan;
+    return railColCruise;
   };
 
+  // Low-profile beveled brushed-steel edge rail (~0.34m high so honest cliff fall-off still reads cleanly)
   for (const side of [-1, 1]) {
-    // Top cap flush with flat road surface (+normal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => {
-      const cx = side * (f.width * 0.5 + 0.08);
-      return [makePt(f, cx - railHalf, railYTop), makePt(f, cx + railHalf, railYTop)];
-    }, railColorFn, false, undefined, railUvArr);
-    // Left face (-binormal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => {
-      const cx = side * (f.width * 0.5 + 0.08);
-      return [makePt(f, cx - railHalf, railYTop), makePt(f, cx - railHalf, railYBot)];
-    }, railColorFn, true, undefined, railUvArr);
-    // Right face (+binormal)
-    addColoredQuadStrip(railPosArr, railColArr, railIdxArr, (f) => {
-      const cx = side * (f.width * 0.5 + 0.08);
-      return [makePt(f, cx + railHalf, railYBot), makePt(f, cx + railHalf, railYTop)];
-    }, railColorFn, true, undefined, railUvArr);
+    const innerOf = (f: TrackFrame) => side * (f.width * 0.5 + 0.04);
+    const outerOf = (f: TrackFrame) => side * (f.width * 0.5 + 0.48);
+    const fasciaBotOf = (f: TrackFrame) => side * (f.width * 0.5 - 0.16);
+    const sgn = side > 0;
+
+    // Dark slate base backing / deck-edge collar wrapping flush from y = -0.68 to +0.16
+    addSimpleQuadStrip(fasciaPosArr, fasciaIdxArr, (f) => {
+      const o = outerOf(f) + side * 0.06;
+      return [makePt(f, o, -0.68), makePt(f, o, 0.18)];
+    }, sgn ? true : false);
+    addSimpleQuadStrip(fasciaPosArr, fasciaIdxArr, (f) => {
+      const o = outerOf(f) + side * 0.06;
+      return [makePt(f, fasciaBotOf(f), -0.68), makePt(f, o, -0.68)];
+    }, sgn ? true : false);
+
+    // Sculpted brushed-steel top cap (y = 0.18..0.34, slightly recessed inward for crisp metallic bevel)
+    addSimpleQuadStrip(steelPosArr, steelIdxArr, (f) => {
+      const xIn = innerOf(f) + side * 0.08;
+      const xOut = outerOf(f) + side * 0.06;
+      return [makePt(f, xIn, 0.34), makePt(f, xOut, 0.28)];
+    }, sgn ? false : true);
+    // Inner face of steel rail (facing road surface)
+    addSimpleQuadStrip(steelPosArr, steelIdxArr, (f) => {
+      const xIn = innerOf(f);
+      return [makePt(f, xIn, 0.0), makePt(f, xIn + side * 0.08, 0.34)];
+    }, sgn ? false : true);
+    // Outer face of steel rail
+    addSimpleQuadStrip(steelPosArr, steelIdxArr, (f) => {
+      const xOut = outerOf(f) + side * 0.06;
+      return [makePt(f, xOut, 0.18), makePt(f, xOut, 0.28)];
+    }, sgn ? true : false);
+
+    // Slim recessed look-ahead LED sightline strip seated along inner-top bevel (0 extra draw calls)
+    addColoredQuadStrip(
+      railPosArr,
+      railColArr,
+      railIdxArr,
+      (f) => {
+        const cx = innerOf(f) + side * 0.11;
+        return [makePt(f, cx - 0.06, 0.365), makePt(f, cx + 0.06, 0.365)];
+      },
+      railColorFn,
+      false,
+      undefined,
+      railUvArr
+    );
+    addColoredQuadStrip(
+      railPosArr,
+      railColArr,
+      railIdxArr,
+      (f) => {
+        const cx = innerOf(f) + side * 0.05;
+        return [makePt(f, cx, 0.22), makePt(f, cx + side * 0.01, 0.365)];
+      },
+      railColorFn,
+      sgn ? false : true,
+      undefined,
+      railUvArr
+    );
   }
+
+  const fasciaGeom = new THREE.BufferGeometry();
+  fasciaGeom.setAttribute('position', new THREE.Float32BufferAttribute(fasciaPosArr, 3));
+  fasciaGeom.setIndex(fasciaIdxArr);
+  fasciaGeom.computeVertexNormals();
+  geometries.push(fasciaGeom);
+  const fasciaMesh = new THREE.Mesh(fasciaGeom, gantrySteelMat);
+  fasciaMesh.name = 'TrackEdgeFascia';
+  group.add(fasciaMesh);
+
+  const steelRailGeom = new THREE.BufferGeometry();
+  steelRailGeom.setAttribute('position', new THREE.Float32BufferAttribute(steelPosArr, 3));
+  steelRailGeom.setIndex(steelIdxArr);
+  steelRailGeom.computeVertexNormals();
+  geometries.push(steelRailGeom);
+  const steelRailMesh = new THREE.Mesh(steelRailGeom, brushedRailMat);
+  steelRailMesh.name = 'TrackSteelGuardrail';
+  group.add(steelRailMesh);
 
   const railRibbonGeom = new THREE.BufferGeometry();
   railRibbonGeom.setAttribute('position', new THREE.Float32BufferAttribute(railPosArr, 3));
@@ -460,34 +558,84 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   railsMesh.name = 'TrackGuardrailEnergy';
   group.add(railsMesh);
 
-  // --- 4. Instanced Trackside Crystal Lanterns (clean floating deck underside, open cliff edges!) ---
-  const lanternTopGeom = new THREE.BoxGeometry(1.35, 1.1, 1.35);
-  geometries.push(lanternTopGeom);
-
-  const darkStoneMat = new THREE.MeshLambertMaterial({
-    color: 0x6b533b, // antique bronze lantern posts & jump beacon pylons
-  });
-  materials.push(darkStoneMat);
-
-  const lampStride = 26;
-  const lampCount = Math.ceil(SEGMENTS / lampStride) * 2;
-  const lampPostsMesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.9, 5.2, 0.9),
-    darkStoneMat,
-    lampCount
+  // Instanced bolted steel stanchion brackets along the outer edge fascia every ~13m
+  const stanchionStride = 4;
+  const stanchionMax = Math.ceil(SEGMENTS / stanchionStride) * 2;
+  const stanchionGeom = new THREE.BoxGeometry(0.28, 1.05, 0.34);
+  const stanchionCapGeom = new THREE.BoxGeometry(0.32, 0.14, 0.42);
+  geometries.push(stanchionGeom, stanchionCapGeom);
+  const stanchionsMesh = new THREE.InstancedMesh(stanchionGeom, gantrySlateMat, stanchionMax);
+  const stanchionCapsMesh = new THREE.InstancedMesh(stanchionCapGeom, brushedRailMat, stanchionMax);
+  stanchionsMesh.name = 'TrackRailStanchions';
+  stanchionCapsMesh.name = 'TrackRailStanchionCaps';
+  // --- 4. Instanced Modern Low-Poly Motorsport Floodlight Poles ---
+  const poleBaseGeom = new THREE.BoxGeometry(0.95, 0.72, 0.95);
+  const poleCollarGeom = new THREE.BoxGeometry(0.72, 0.24, 0.72);
+  const poleMastGeom = new THREE.CylinderGeometry(0.15, 0.26, 7.6, 6);
+  const poleArmGeom = new THREE.BoxGeometry(2.2, 0.24, 0.34);
+  const poleHoodGeom = new THREE.BoxGeometry(1.75, 0.28, 0.72);
+  const poleLedGeom = new THREE.BoxGeometry(1.5, 0.08, 0.44);
+  geometries.push(
+    poleBaseGeom,
+    poleCollarGeom,
+    poleMastGeom,
+    poleArmGeom,
+    poleHoodGeom,
+    poleLedGeom
   );
-  geometries.push(lampPostsMesh.geometry);
-  const lampHeadsMesh = new THREE.InstancedMesh(lanternTopGeom, amberRailMat, lampCount);
+
+  const lampStride = 22;
+  const lampCount = Math.ceil(SEGMENTS / lampStride) * 2;
+  const poleBasesMesh = new THREE.InstancedMesh(poleBaseGeom, gantrySlateMat, lampCount);
+  const poleCollarsMesh = new THREE.InstancedMesh(poleCollarGeom, gantryRedMat, lampCount);
+  const poleMastsMesh = new THREE.InstancedMesh(poleMastGeom, gantrySteelMat, lampCount);
+  const poleArmsMesh = new THREE.InstancedMesh(poleArmGeom, brushedRailMat, lampCount);
+  const poleHoodsMesh = new THREE.InstancedMesh(poleHoodGeom, gantrySteelMat, lampCount);
+  const poleLedsMesh = new THREE.InstancedMesh(poleLedGeom, poleLampMat, lampCount);
+  poleBasesMesh.name = 'TrackPoleBases';
+  poleCollarsMesh.name = 'TrackPoleCollars';
+  poleMastsMesh.name = 'TrackPoleMasts';
+  poleArmsMesh.name = 'TrackPoleArms';
+  poleHoodsMesh.name = 'TrackPoleHoods';
+  poleLedsMesh.name = 'TrackPoleLeds';
 
   const railMat4 = new THREE.Matrix4();
-  const railScale = new THREE.Vector3();
+  const railScale = new THREE.Vector3(1, 1, 1);
   const railQuat = new THREE.Quaternion();
+  const localQuat = new THREE.Quaternion();
+  const composedQuat = new THREE.Quaternion();
   const railPos = new THREE.Vector3();
   const rightV = new THREE.Vector3();
   const upV = new THREE.Vector3();
   const fwdV = new THREE.Vector3();
   const basisM = new THREE.Matrix4();
+  const zAxis = new THREE.Vector3(0, 0, 1);
 
+  const placeOnFrame = (
+    mesh: THREE.InstancedMesh,
+    idx: number,
+    f: TrackFrame,
+    ox: number,
+    oy: number,
+    oz: number,
+    tiltZ = 0
+  ) => {
+    railPos.set(
+      f.position.x + f.binormal.x * ox + f.normal.x * oy + f.tangent.x * oz,
+      f.position.y + f.binormal.y * ox + f.normal.y * oy + f.tangent.y * oz,
+      f.position.z + f.binormal.z * ox + f.normal.z * oy + f.tangent.z * oz
+    );
+    if (tiltZ !== 0) {
+      localQuat.setFromAxisAngle(zAxis, tiltZ);
+      composedQuat.copy(railQuat).multiply(localQuat);
+    } else {
+      composedQuat.copy(railQuat);
+    }
+    railMat4.compose(railPos, composedQuat, railScale);
+    mesh.setMatrixAt(idx, railMat4);
+  };
+
+  let stIdx = 0;
   let li = 0;
   for (let i = 0; i < SEGMENTS; i++) {
     const f = frames[i];
@@ -500,38 +648,61 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     basisM.makeBasis(rightV, upV, fwdV);
     railQuat.setFromRotationMatrix(basisM);
 
-    if (i % lampStride === 0 && li + 1 < lampCount) {
-      const tint = new THREE.Color(i % (lampStride * 2) === 0 ? 0xfbbf24 : 0xfde68a);
+    // Bolted steel stanchion brackets along the outer fascia rail
+    if (i % stanchionStride === 0 && stIdx + 1 < stanchionMax) {
       for (const side of [-1, 1]) {
-        const ox = side * (localHalfW + 0.42);
-        railPos.set(
-          f.position.x + f.binormal.x * ox + f.normal.x * (2.4 + rampY),
-          f.position.y + f.binormal.y * ox + f.normal.y * (2.4 + rampY),
-          f.position.z + f.binormal.z * ox + f.normal.z * (2.4 + rampY)
-        );
-        railMat4.compose(railPos, railQuat, new THREE.Vector3(1, 1, 1));
-        lampPostsMesh.setMatrixAt(li, railMat4);
+        const sx = side * (localHalfW + 0.56);
+        placeOnFrame(stanchionsMesh, stIdx, f, sx, -0.26 + rampY, 0);
+        placeOnFrame(stanchionCapsMesh, stIdx, f, sx, 0.28 + rampY, 0);
+        stIdx++;
+      }
+    }
 
-        railPos.set(
-          f.position.x + f.binormal.x * ox + f.normal.x * (5.3 + rampY),
-          f.position.y + f.binormal.y * ox + f.normal.y * (5.3 + rampY),
-          f.position.z + f.binormal.z * ox + f.normal.z * (5.3 + rampY)
-        );
-        railMat4.compose(railPos, railQuat, new THREE.Vector3(1, 1, 1));
-        lampHeadsMesh.setMatrixAt(li, railMat4);
-        lampHeadsMesh.setColorAt(li, tint);
+    // Modern cantilevered motorsport floodlight poles (skip gantry & flanking grandstands to avoid clipping)
+    if (i % lampStride === 0 && li + 1 < lampCount) {
+      if (Math.abs(f.t - 0.04) < 0.005) continue;
+      for (const side of [-1, 1]) {
+        if (side < 0 && f.t > 0.017 && f.t < 0.032) continue;
+        if (side > 0 && f.t > 0.049 && f.t < 0.064) continue;
+        const baseX = side * (localHalfW + 0.86);
+        const inward = -side;
+
+        // Concrete base plinth & crimson collar seated flush beside the brushed-steel curb
+        placeOnFrame(poleBasesMesh, li, f, baseX, 0.06 + rampY, 0);
+        placeOnFrame(poleCollarsMesh, li, f, baseX, 0.54 + rampY, 0);
+        // Slightly inward-angled tapered steel mast
+        placeOnFrame(poleMastsMesh, li, f, baseX + inward * 0.36, 4.18 + rampY, 0, side * 0.09);
+        // Cantilevered brushed-steel arm reaching inward over road shoulder
+        placeOnFrame(poleArmsMesh, li, f, baseX + inward * 1.48, 7.98 + rampY, 0, side * -0.14);
+        // Sleek dark aluminum luminaire hood + downward-facing LED strip
+        placeOnFrame(poleHoodsMesh, li, f, baseX + inward * 2.26, 8.05 + rampY, 0, side * -0.1);
+        placeOnFrame(poleLedsMesh, li, f, baseX + inward * 2.26, 7.89 + rampY, 0, side * -0.1);
         li++;
       }
     }
   }
-  lampPostsMesh.count = li;
-  lampHeadsMesh.count = li;
-  lampPostsMesh.instanceMatrix.needsUpdate = true;
-  lampHeadsMesh.instanceMatrix.needsUpdate = true;
-  if (lampHeadsMesh.instanceColor) lampHeadsMesh.instanceColor.needsUpdate = true;
-  lampPostsMesh.computeBoundingSphere();
-  lampHeadsMesh.computeBoundingSphere();
-  group.add(lampPostsMesh, lampHeadsMesh);
+
+  stanchionsMesh.count = stIdx;
+  stanchionCapsMesh.count = stIdx;
+  stanchionsMesh.instanceMatrix.needsUpdate = true;
+  stanchionCapsMesh.instanceMatrix.needsUpdate = true;
+  stanchionsMesh.computeBoundingSphere();
+  stanchionCapsMesh.computeBoundingSphere();
+  group.add(stanchionsMesh, stanchionCapsMesh);
+
+  for (const m of [
+    poleBasesMesh,
+    poleCollarsMesh,
+    poleMastsMesh,
+    poleArmsMesh,
+    poleHoodsMesh,
+    poleLedsMesh,
+  ]) {
+    m.count = li;
+    m.instanceMatrix.needsUpdate = true;
+    m.computeBoundingSphere();
+    group.add(m);
+  }
 
   // --- 5. Start / Finish Line Road Decal (curved flush onto the spline to eliminate clipping/Z-fighting) ---
   const startFrame = sampleTrackAt(0.04);
@@ -580,201 +751,169 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   decalMesh.renderOrder = 2;
   group.add(decalMesh);
 
-  // --- 6. Grand Multi-Tier Voxel Start / Finish Citadel Arch ---
+  // --- 6. Sleek Low-Poly PBR Motorsport Start / Finish Gantry ---
   const archGroup = new THREE.Group();
-  const gateVoxelSize = 1.6;
-  const gateGrid = new VoxelGrid();
-  const gateGlowGrid = new VoxelGrid();
 
-  // Build towering twin stepped citadel pillars flanking the 22m wide road with buttresses
+  const trackHalfW = startFrame.width * 0.5;
+  const towerX = trackHalfW + 3.2;
+
+  const addGantryBox = (
+    parent: THREE.Object3D,
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ) => {
+    const geom = new THREE.BoxGeometry(w, h, d);
+    geometries.push(geom);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(x, y, z);
+    if (rx || ry || rz) mesh.rotation.set(rx, ry, rz);
+    parent.add(mesh);
+    return mesh;
+  };
+
+  // Flanking angled steel A-frame towers with racing-white fairings & concrete plinths
   for (const side of [-1, 1]) {
-    const px = side * 10; // ±16m from center
-    for (let y = -6; y <= 18; y++) {
-      const taper =
-        y < -1
-          ? Math.max(1, 3 + Math.floor(y * 0.35))
-          : y > 15
-          ? 1
-          : y > 11
-          ? 2
-          : y <= 2
-          ? 3
-          : 2;
-      for (let dx = -taper; dx <= taper; dx++) {
-        for (let dz = -taper; dz <= taper; dz++) {
-          if (Math.abs(dx) === taper && Math.abs(dz) === taper && y % 2 === 0) continue;
-          const col =
-            y === 1 || y === 11 || y === 15
-              ? 0xba583e // terracotta frieze trim
-              : y < -1
-              ? 0x9e8565 // shaded travertine footing
-              : y % 4 === 0
-              ? 0xc9b492 // warm sandstone band
-              : 0xe6d8bd; // sunlit ivory marble
-          gateGrid.set(px + dx, y, dz, col);
-        }
-      }
-      // Accent glowing gold & warm amber crystal veins on inner & front pillar faces
-      if (y >= 2 && y <= 11 && y % 2 === 0) {
-        const innerCol = y % 4 === 0 ? 0xfef08a : 0xfbbf24;
-        gateGlowGrid.set(px - side * 2, y, 0, innerCol);
-        gateGlowGrid.set(px, y, 2, y % 4 === 0 ? 0xf59e0b : 0xfbbf24);
-        gateGlowGrid.set(px, y, -2, y % 4 === 0 ? 0xf59e0b : 0xfbbf24);
-      }
-    }
-    // Outer flying buttress wing extending further outward
-    for (let y = 0; y <= 11; y++) {
-      const reach = Math.round(side * (12 + Math.max(0, (11 - y) * 0.25)));
-      gateGrid.set(reach, y, 0, y === 11 ? 0xba583e : 0xd6c3a3);
-      if (y < 7) {
-        gateGrid.set(reach + side, y, 0, 0xa88f6c);
-      }
-    }
-    // Glowing solar-gold crown finials & soft aqua sky-magic bottom anchor crystal
-    for (let cy = 19; cy <= 22; cy++) {
-      gateGlowGrid.set(px, cy, 0, cy >= 21 ? 0xfef08a : 0xf59e0b);
-    }
-    gateGlowGrid.set(px - 1, 19, 0, 0xd97706);
-    gateGlowGrid.set(px + 1, 19, 0, 0xd97706);
-    gateGlowGrid.set(px, -7, 0, 0x22d3ee);
-    gateGlowGrid.set(px, -8, 0, 0x67e8f9);
-    gateGlowGrid.set(px, -9, 0, 0xa5f3fc);
+    const sx = side * towerX;
+    // Grounded slate concrete base plinth extending cleanly beneath road edge
+    addGantryBox(archGroup, 4.6, 5.2, 6.8, sx, -2.5, 0, gantrySlateMat);
+    // Thin crimson base collar
+    addGantryBox(archGroup, 4.9, 0.45, 7.1, sx, 0.22, 0, gantryRedMat);
+
+    // Twin inclined dark steel main legs
+    addGantryBox(archGroup, 1.35, 16.5, 1.35, sx - side * 0.35, 8.2, 2.0, gantrySteelMat, 0, 0, side * 0.08);
+    addGantryBox(archGroup, 1.35, 16.5, 1.35, sx - side * 0.35, 8.2, -2.0, gantrySteelMat, 0, 0, side * 0.08);
+
+    // Sleek racing-white outer aerodynamic pillar fairing
+    addGantryBox(archGroup, 1.6, 15.8, 4.9, sx + side * 0.45, 8.4, 0, gantryWhiteMat, 0, 0, side * 0.06);
+    // Vertical rally-crimson accent racing stripe on outer face
+    addGantryBox(archGroup, 0.28, 15.4, 1.8, sx + side * 1.28, 8.4, 0, gantryRedMat, 0, 0, side * 0.06);
+    // Inner diagonal knee brace up to overhead bridge
+    addGantryBox(archGroup, 0.85, 5.4, 0.85, sx - side * 1.9, 13.0, 0, gantrySteelMat, 0, 0, side * 0.68);
+    // Small roof pylon fin & beacon light
+    addGantryBox(archGroup, 1.1, 2.6, 3.2, sx + side * 0.1, 17.5, 0, gantryWhiteMat);
+    addGantryBox(archGroup, 1.2, 0.36, 3.4, sx + side * 0.1, 18.85, 0, gantryRedMat);
+    addGantryBox(archGroup, 0.55, 0.45, 2.2, sx + side * 0.1, 19.22, 0, gantryLedWarmMat);
   }
 
-  // Multi-tiered overhead marble & terracotta temple bridge span
-  for (let x = -11; x <= 11; x++) {
-    for (let dz = -2; dz <= 2; dz++) {
-      gateGrid.set(x, 11, dz, Math.abs(dz) === 2 ? 0xba583e : 0xa88f6c);
-      if (Math.abs(dz) <= 2) {
-        gateGrid.set(x, 12, dz, Math.abs(dz) === 2 ? 0xe6d8bd : 0xcab796);
-      }
-      if (Math.abs(x) <= 8 && Math.abs(dz) <= 1) {
-        gateGrid.set(x, 13, dz, 0xefe4ce);
-      }
-      if (Math.abs(x) <= 5 && dz === 0) {
-        gateGrid.set(x, 14, 0, 0xba583e);
-      }
-    }
-    if (x % 2 === 0 && Math.abs(x) <= 8) {
-      gateGlowGrid.set(x, 10, -2, x % 4 === 0 ? 0xfef08a : 0xfbbf24);
-      gateGlowGrid.set(x, 10, 2, x % 4 === 0 ? 0xfef08a : 0xfbbf24);
+  // Overhead sleek box-bridge canopy & exposed truss underside
+  const bridgeSpan = towerX * 2 + 2.8;
+  addGantryBox(archGroup, bridgeSpan, 3.6, 4.8, 0, 15.2, 0, gantrySteelMat);
+  // Crisp racing-white upper fascia cap
+  addGantryBox(archGroup, bridgeSpan + 1.2, 0.85, 5.4, 0, 17.25, 0, gantryWhiteMat);
+  // Continuous rally-crimson roof trim line
+  addGantryBox(archGroup, bridgeSpan + 1.5, 0.38, 5.6, 0, 17.85, 0, gantryRedMat);
+  // Under-bridge slim white LED light strip illuminating the finish line
+  addGantryBox(archGroup, startFrame.width - 1.5, 0.18, 0.65, 0, 13.34, 0, gantryLightBarMat);
+
+  // Diagonal steel truss members visible underneath the front/rear bridge beam
+  for (let tx = -10; tx <= 10; tx += 4) {
+    addGantryBox(archGroup, 0.32, 2.4, 0.32, tx, 13.8, 1.95, gantrySlateMat, 0, 0, tx % 8 === 0 ? 0.55 : -0.55);
+    addGantryBox(archGroup, 0.32, 2.4, 0.32, tx, 13.8, -1.95, gantrySlateMat, 0, 0, tx % 8 === 0 ? -0.55 : 0.55);
+  }
+
+  // 5 F1-style suspended start-light pods (front & rear readable)
+  for (let p = -2; p <= 2; p++) {
+    const lx = p * 2.15;
+    addGantryBox(archGroup, 0.92, 1.85, 0.72, lx, 12.15, 2.25, gantrySteelMat);
+    addGantryBox(archGroup, 0.92, 1.85, 0.72, lx, 12.15, -2.25, gantrySteelMat);
+    const lensGeom = new THREE.CylinderGeometry(0.24, 0.24, 0.12, 10);
+    lensGeom.rotateX(Math.PI / 2);
+    geometries.push(lensGeom);
+    for (const ly of [12.55, 11.75]) {
+      const lFront = new THREE.Mesh(lensGeom, gantryLedRedMat);
+      lFront.position.set(lx, ly, 2.63);
+      const lBack = new THREE.Mesh(lensGeom, gantryLedRedMat);
+      lBack.position.set(lx, ly, -2.63);
+      archGroup.add(lFront, lBack);
     }
   }
-  // Central temple spire crown with glowing solar-gold crystal core
-  for (let y = 14; y <= 19; y++) {
-    gateGrid.set(0, y, 0, y % 2 === 0 ? 0xe6d8bd : 0xcab796);
-    if (y <= 16) {
-      gateGrid.set(-1, y, 0, 0xba583e);
-      gateGrid.set(1, y, 0, 0xba583e);
-    }
-  }
-  gateGlowGrid.set(0, 20, 0, 0xf59e0b);
-  gateGlowGrid.set(0, 21, 0, 0xfbbf24);
-  gateGlowGrid.set(0, 22, 0, 0xfef08a);
 
-  const gateStoneGeom = buildVoxelGeometry(gateGrid, gateVoxelSize, false);
-  const gateGlowGeom = buildVoxelGeometry(gateGlowGrid, gateVoxelSize, true);
-  geometries.push(gateStoneGeom, gateGlowGeom);
-
-  const voxVertexMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-  });
-  const voxGlowMat = createGlowingVoxelMaterial(0.85);
-  materials.push(voxVertexMat, voxGlowMat);
-  emissiveMaterials.push(voxGlowMat);
-
-  const gateMesh = new THREE.Mesh(gateStoneGeom, voxVertexMat);
-  const gateGlowMesh = new THREE.Mesh(gateGlowGeom, voxGlowMat);
-  archGroup.add(gateMesh, gateGlowMesh);
-
-  // Checkered voxel banner plane spanning front & back faces of the gate
-  const bannerGeom = new THREE.PlaneGeometry(startFrame.width + 2.5, 4.6);
+  // Checkered motorsport banner panels spanning front & back faces of the gantry
+  const bannerGeom = new THREE.PlaneGeometry(startFrame.width + 1.8, 4.4);
   geometries.push(bannerGeom);
-  const bannerMat = new THREE.MeshLambertMaterial({
+  const bannerMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.finishBanner,
+    roughness: 0.42,
+    metalness: 0.08,
     emissive: 0xffffff,
     emissiveMap: textures.finishBanner,
-    emissiveIntensity: 0.25,
+    emissiveIntensity: 0.28,
     side: THREE.DoubleSide,
   });
   materials.push(bannerMat);
   const bannerFront = new THREE.Mesh(bannerGeom, bannerMat);
-  bannerFront.position.set(0, 14.5, 3.6);
+  bannerFront.position.set(0, 15.2, 2.52);
   const bannerBack = new THREE.Mesh(bannerGeom, bannerMat);
-  bannerBack.position.set(0, 14.5, -2.0);
+  bannerBack.position.set(0, 15.2, -2.52);
+  bannerBack.rotation.y = Math.PI;
   archGroup.add(bannerFront, bannerBack);
 
   archGroup.applyMatrix4(frameToMatrix(startFrame));
   archGroup.name = 'StartFinishGate';
   group.add(archGroup);
 
-  // --- 6b. Flanking Voxel Spectator / Pit Grandstand Pavilions along Start Straight ---
-  const standStoneGrid = new VoxelGrid();
-  const standGlowGrid = new VoxelGrid();
-  // Stepped cantilevered pit deck with tiered seating, awnings, and crystal braziers
-  for (let z = -10; z <= 10; z++) {
-    for (let x = 0; x <= 6; x++) {
-      // Base platform extending slightly under road shoulder
-      standStoneGrid.set(x, -1, z, x % 2 === 0 ? 0xb69e7a : 0x9e8565);
-      standStoneGrid.set(x, 0, z, 0xe6d8bd);
-      // Tapered floating travertine rock support underside
-      if (x >= 1 && x <= 5 && Math.abs(z) <= 8) {
-        const drop = 2 + Math.round((3 - Math.abs(x - 3)) * 0.9 + (8 - Math.abs(z)) * 0.25);
-        for (let y = -2; y >= -drop; y--) {
-          standStoneGrid.set(x, y, z, y % 2 === 0 ? 0x8c7355 : 0xa88f6c);
-        }
-      }
-      // Tiered marble voxel bleachers stepping upward away from track
-      if (x >= 2 && x <= 5 && Math.abs(z) <= 8) {
-        const seatH = x - 1;
-        for (let y = 1; y <= seatH; y++) {
-          standStoneGrid.set(x, y, z, y === seatH ? 0xefe4ce : 0xcab796);
-        }
-      }
-    }
-    // Terracotta overhanging temple roof awning supported on sandstone pillars
-    if (Math.abs(z) <= 9) {
-      for (let x = 2; x <= 6; x++) {
-        standStoneGrid.set(x, 8, z, x === 2 ? 0xba583e : 0x9c4530);
-      }
-      if (z % 3 === 0) {
-        standGlowGrid.set(2, 7, z, z % 6 === 0 ? 0xfef08a : 0xfbbf24);
-      }
-    }
-    // Front railing golden brazier lights
-    if (z % 4 === 0 && Math.abs(z) <= 8) {
-      standGlowGrid.set(0, 1, z, 0xfbbf24);
-    }
-  }
-  // Support roof pillars & bottom aqua sky-magic anchor crystal
-  for (const pz of [-8, 0, 8]) {
-    for (let y = 1; y <= 7; y++) {
-      standStoneGrid.set(5, y, pz, 0xd6c3a3);
-    }
-  }
-  standGlowGrid.set(3, -8, 0, 0x22d3ee);
-  standGlowGrid.set(3, -9, 0, 0xa5f3fc);
+  // --- 6b. Flanking Modern Low-Poly Pit Grandstand Pavilions along Start Straight ---
+  const buildGrandstandUnit = (): THREE.Group => {
+    const unit = new THREE.Group();
+    const len = 34;
 
-  const standStoneGeom = buildVoxelGeometry(standStoneGrid, 1.5, false);
-  const standGlowGeom = buildVoxelGeometry(standGlowGrid, 1.5, true);
-  geometries.push(standStoneGeom, standGlowGeom);
+    // Grounded cantilevered dark slate base slab
+    addGantryBox(unit, 11.5, 2.2, len, 5.8, -1.1, 0, gantrySlateMat);
+    // Steel fascia beam & rally-crimson trackside barrier wall along front edge
+    addGantryBox(unit, 0.85, 1.35, len, 0.42, 0.68, 0, gantryWhiteMat);
+    addGantryBox(unit, 0.92, 0.34, len + 0.1, 0.42, 1.25, 0, gantryRedMat);
+
+    // 4 clean tiered bleacher rows stepping away from the track
+    for (let r = 0; r < 4; r++) {
+      const rx = 2.6 + r * 1.9;
+      const ry = 0.6 + r * 1.05;
+      addGantryBox(unit, 1.85, ry, len - 1.2, rx, ry * 0.5, 0, gantrySlateMat);
+      // Alternating crisp white / rally-crimson spectator bench seats
+      const seatMat = r % 2 === 0 ? gantryRedMat : gantryWhiteMat;
+      addGantryBox(unit, 1.05, 0.28, len - 2.0, rx + 0.1, ry + 0.14, 0, seatMat);
+    }
+
+    // Sleek tinted glass VIP commentary booth perched along the upper back row
+    addGantryBox(unit, 2.8, 3.2, len - 14, 9.6, 5.8, 0, gantrySteelMat);
+    addGantryBox(unit, 0.22, 2.1, len - 15.6, 8.15, 6.0, 0, gantryGlassMat);
+    addGantryBox(unit, 3.1, 0.38, len - 13.6, 9.6, 7.5, 0, gantryRedMat);
+
+    // Slender angled structural steel canopy columns
+    for (const pz of [-14, -4.6, 4.6, 14]) {
+      addGantryBox(unit, 0.72, 10.6, 0.72, 9.8, 5.2, pz, gantrySteelMat, 0, 0, 0.08);
+      addGantryBox(unit, 0.5, 6.2, 0.5, 8.2, 9.2, pz, gantrySteelMat, 0, 0, 0.92);
+    }
+
+    // Cantilevered aerodynamic white stadium roof canopy with crimson front trim
+    const roof = addGantryBox(unit, 12.6, 0.62, len + 1.4, 5.4, 10.6, 0, gantryWhiteMat, 0, 0, -0.09);
+    roof.name = 'GrandstandCanopy';
+    addGantryBox(unit, 0.55, 0.72, len + 1.6, -0.75, 10.05, 0, gantryRedMat, 0, 0, -0.09);
+    // Dark soffit underside + recessed linear light strip
+    addGantryBox(unit, 11.4, 0.18, len, 5.4, 10.22, 0, gantrySteelMat, 0, 0, -0.09);
+    addGantryBox(unit, 0.42, 0.14, len - 2.4, 1.2, 9.75, 0, gantryLightBarMat, 0, 0, -0.09);
+
+    return unit;
+  };
 
   for (const side of [-1, 1]) {
     const sf = sampleTrackAt(side < 0 ? 0.024 : 0.056);
-    const sGroup = new THREE.Group();
-    const sm = new THREE.Mesh(standStoneGeom, voxVertexMat);
-    sm.castShadow = true;
-    sm.receiveShadow = true;
-    const gm = new THREE.Mesh(standGlowGeom, voxGlowMat);
-    sGroup.add(sm, gm);
+    const sGroup = buildGrandstandUnit();
     if (side < 0) {
       sGroup.scale.x = -1; // mirror toward left side of deck
     }
     sGroup.applyMatrix4(frameToMatrix(sf));
     sGroup.position.addScaledVector(
       new THREE.Vector3(sf.binormal.x, sf.binormal.y, sf.binormal.z),
-      side * (sf.width * 0.5 + 1.8)
+      side * (sf.width * 0.5 + 1.4)
     );
     group.add(sGroup);
   }
@@ -811,13 +950,14 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(cable);
   }
 
-  // --- 6e. Skybridge Gap Jump Launch & Landing Glowing Energy Beacons ---
+  // --- 6e. Skybridge Gap Jump Launch & Landing Sleek Steel Beacons ---
   const jumpTakeoffF = sampleTrackAt(TRACK_GAP_JUMP.gapStartT);
   const jumpLandF = sampleTrackAt(TRACK_GAP_JUMP.gapEndT);
   const launchStripGeom = new THREE.BoxGeometry(jumpTakeoffF.width - 1.2, 0.45, 2.2);
-  const beaconPillarGeom = new THREE.BoxGeometry(1.15, 7.6, 1.15);
-  const beaconCapGeom = new THREE.BoxGeometry(1.7, 1.7, 1.7);
-  geometries.push(launchStripGeom, beaconPillarGeom, beaconCapGeom);
+  const beaconPillarGeom = new THREE.CylinderGeometry(0.42, 0.62, 7.6, 6);
+  const beaconCollarGeom = new THREE.CylinderGeometry(0.68, 0.72, 0.45, 6);
+  const beaconCapGeom = new THREE.OctahedronGeometry(0.95, 0);
+  geometries.push(launchStripGeom, beaconPillarGeom, beaconCollarGeom, beaconCapGeom);
 
   const launchMat = new THREE.MeshBasicMaterial({ color: 0x38e8ff });
   const landMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
@@ -833,7 +973,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   takeoffBar.quaternion.setFromRotationMatrix(frameToMatrix(jumpTakeoffF));
   group.add(takeoffBar);
 
-  // Twin takeoff & landing beacon pylons flanking the chasm so the jump reads unmistakably
+  // Twin sleek steel takeoff & landing beacon pylons flanking the chasm
   const jumpPylonPairs: Array<{ f: TrackFrame; mat: THREE.Material; yLift: number }> = [
     { f: jumpTakeoffF, mat: launchMat, yLift: TRACK_GAP_JUMP.rampHeightMeters },
     { f: jumpLandF, mat: landMat, yLift: 0 },
@@ -842,7 +982,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const q = new THREE.Quaternion().setFromRotationMatrix(frameToMatrix(jp.f));
     for (const side of [-1, 1]) {
       const lat = side * (jp.f.width * 0.5 + 0.85);
-      const pillar = new THREE.Mesh(beaconPillarGeom, darkStoneMat);
+      const pillar = new THREE.Mesh(beaconPillarGeom, gantrySteelMat);
       pillar.position.set(
         jp.f.position.x + jp.f.binormal.x * lat + jp.f.normal.x * (jp.yLift + 3.4),
         jp.f.position.y + jp.f.binormal.y * lat + jp.f.normal.y * (jp.yLift + 3.4),
@@ -851,11 +991,20 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       pillar.quaternion.copy(q);
       group.add(pillar);
 
+      const collar = new THREE.Mesh(beaconCollarGeom, gantryRedMat);
+      collar.position.set(
+        jp.f.position.x + jp.f.binormal.x * lat + jp.f.normal.x * (jp.yLift + 0.6),
+        jp.f.position.y + jp.f.binormal.y * lat + jp.f.normal.y * (jp.yLift + 0.6),
+        jp.f.position.z + jp.f.binormal.z * lat + jp.f.normal.z * (jp.yLift + 0.6)
+      );
+      collar.quaternion.copy(q);
+      group.add(collar);
+
       const capAnchor = new THREE.Group();
       capAnchor.position.set(
-        jp.f.position.x + jp.f.binormal.x * lat + jp.f.normal.x * (jp.yLift + 7.9),
-        jp.f.position.y + jp.f.binormal.y * lat + jp.f.normal.y * (jp.yLift + 7.9),
-        jp.f.position.z + jp.f.binormal.z * lat + jp.f.normal.z * (jp.yLift + 7.9)
+        jp.f.position.x + jp.f.binormal.x * lat + jp.f.normal.x * (jp.yLift + 8.1),
+        jp.f.position.y + jp.f.binormal.y * lat + jp.f.normal.y * (jp.yLift + 8.1),
+        jp.f.position.z + jp.f.binormal.z * lat + jp.f.normal.z * (jp.yLift + 8.1)
       );
       capAnchor.quaternion.copy(q);
       const cap = new THREE.Mesh(beaconCapGeom, jp.mat);
@@ -918,51 +1067,33 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   rampChevMesh.renderOrder = 3;
   group.add(rampChevMesh);
 
-  // --- 7. Cathedral-Scale Crystal Tunnel Arches along High Scenic Ridge (t = 0.56 .. 0.675) ---
-  const archStoneGrid = new VoxelGrid();
-  const archCrystalGrid = new VoxelGrid();
-  const archVS = 1.45;
-  const crystalColors = [0x22d3ee, 0xc084fc, 0xf43f5e, 0x34d399, 0xfbbf24];
+  // --- 7. Sleek Low-Poly PBR Motorsport Crystal Tunnel Arches (t = 0.562 .. 0.678) ---
+  const archCrystalColors = [0x22d3ee, 0xa855f7, 0xf43f5e, 0x34d399, 0xfbbf24];
+  const archGlowMats = archCrystalColors.map((hex) => {
+    const m = new THREE.MeshBasicMaterial({ color: hex });
+    materials.push(m);
+    return m;
+  });
 
-  // Build reusable solid, continuous stepped voxel vaulted rib seated snug on road shoulders
-  const archSpanX = 9.0; // ±13.05m from centerline (just outside 11m road half-width)
-  const archHeightY = 11.4;
-  for (let angleIdx = 0; angleIdx <= 60; angleIdx++) {
-    const a = (angleIdx / 60) * Math.PI;
-    const rx = Math.round(Math.cos(a) * archSpanX);
-    const ry = Math.round(Math.sin(a) * archHeightY) + 2;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        // Taper top thickness slightly for a refined gothic arch profile
-        if (Math.abs(dz) === 1 && ry > archHeightY && Math.abs(dx) === 1) continue;
-        archStoneGrid.set(rx + dx, ry, dz, (rx + ry) % 2 === 0 ? 0xcab796 : 0xe6d8bd);
-      }
-    }
-    if (angleIdx >= 9 && angleIdx <= 51 && angleIdx % 6 === 0) {
-      const cHex = crystalColors[(angleIdx / 6) % crystalColors.length];
-      const inX = Math.round(Math.cos(a) * (archSpanX - 1.6));
-      const inY = Math.round(Math.sin(a) * (archHeightY - 1.6)) + 2;
-      archCrystalGrid.set(inX, inY, 0, cHex);
-      archCrystalGrid.set(inX, inY - 1, 0, cHex);
-      if (angleIdx % 12 === 0) {
-        archCrystalGrid.set(inX, inY - 2, 0, cHex);
-        archCrystalGrid.set(inX + (rx > 0 ? -1 : 1), inY - 1, 0, cHex);
-      }
-    }
+  const archSpanX = 12.6;
+  const archHeightY = 14.5;
+  const archPts: THREE.Vector3[] = [];
+  const archSamples = 18;
+  for (let s = 0; s <= archSamples; s++) {
+    const a = (s / archSamples) * Math.PI;
+    archPts.push(new THREE.Vector3(Math.cos(a) * archSpanX, Math.sin(a) * archHeightY + 1.2, 0));
   }
-  // Compact anchor base pedestals flush with deck shoulders
-  for (const s of [-1, 1]) {
-    for (let y = -2; y <= 3; y++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          archStoneGrid.set(Math.round(s * archSpanX) + dx, y, dz, y <= 0 ? 0x9e8565 : y === 3 ? 0xba583e : 0xd6c3a3);
-        }
-      }
-    }
-  }
-  const ribStoneGeom = buildVoxelGeometry(archStoneGrid, archVS, false);
-  const ribCrysGeom = buildVoxelGeometry(archCrystalGrid, archVS, true);
-  geometries.push(ribStoneGeom, ribCrysGeom);
+  const archCurve = new THREE.CatmullRomCurve3(archPts);
+  const ribSteelGeom = new THREE.TubeGeometry(archCurve, 18, 0.92, 6, false);
+  const ribTrimCurve = new THREE.CatmullRomCurve3(
+    archPts.map((p) => new THREE.Vector3(p.x * 1.055, p.y + 0.55, 0))
+  );
+  const ribWhiteGeom = new THREE.TubeGeometry(ribTrimCurve, 18, 0.42, 6, false);
+  const ribFootGeom = new THREE.BoxGeometry(2.6, 4.4, 3.2);
+  const ribCollarGeom = new THREE.BoxGeometry(2.9, 0.52, 3.5);
+  const ribCrystalGeom = new THREE.OctahedronGeometry(0.95, 0);
+  ribCrystalGeom.scale(0.85, 1.45, 0.85);
+  geometries.push(ribSteelGeom, ribWhiteGeom, ribFootGeom, ribCollarGeom, ribCrystalGeom);
 
   const tunnelStart = 0.562;
   const tunnelEnd = 0.678;
@@ -971,59 +1102,71 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const t = tunnelStart + (i / (ribCountTunnel - 1)) * (tunnelEnd - tunnelStart);
     const f = sampleTrackAt(t);
     const rGroup = new THREE.Group();
-    const sm = new THREE.Mesh(ribStoneGeom, voxVertexMat);
-    sm.castShadow = true;
-    sm.receiveShadow = true;
-    const cm = new THREE.Mesh(ribCrysGeom, voxGlowMat);
-    rGroup.add(sm, cm);
+    const sm = new THREE.Mesh(ribSteelGeom, gantrySteelMat);
+    const wm = new THREE.Mesh(ribWhiteGeom, i % 2 === 0 ? gantryWhiteMat : gantryRedMat);
+    rGroup.add(sm, wm);
+
+    for (const s of [-1, 1]) {
+      const foot = new THREE.Mesh(ribFootGeom, gantrySlateMat);
+      foot.position.set(s * archSpanX, 0.6, 0);
+      const collar = new THREE.Mesh(ribCollarGeom, gantryRedMat);
+      collar.position.set(s * archSpanX, 2.55, 0);
+      rGroup.add(foot, collar);
+    }
+
+    // Faceted glowing crystal nodes mounted cleanly along the inner arch rib
+    for (let k = 1; k <= 5; k++) {
+      const a = (k / 6) * Math.PI;
+      const cx = Math.cos(a) * (archSpanX - 1.25);
+      const cy = Math.sin(a) * (archHeightY - 1.15) + 1.2;
+      const cMat = archGlowMats[(i + k) % archGlowMats.length];
+      const gem = new THREE.Mesh(ribCrystalGeom, cMat);
+      gem.position.set(cx, cy, 0);
+      gem.rotation.z = a - Math.PI * 0.5;
+      rGroup.add(gem);
+    }
+
     rGroup.applyMatrix4(frameToMatrix(f));
-    const archFitScale = (f.width * 0.5 + 1.45) / (archSpanX * archVS);
+    const archFitScale = (f.width * 0.5 + 1.55) / archSpanX;
     rGroup.scale.set(archFitScale, 1, 1);
     group.add(rGroup);
   }
 
-  // --- 8. Floating Under-Deck Anchor Pylons with Inverted Crystal Cores ---
-  const pylonStoneGrid = new VoxelGrid();
-  const pylonGlowGrid = new VoxelGrid();
-  for (let y = 0; y >= -12; y--) {
-    const r = y > -3 ? 2 : y > -8 ? 1 : 0;
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dz = -r; dz <= r; dz++) {
-        if (Math.abs(dx) === r && Math.abs(dz) === r && r >= 2) continue;
-        pylonStoneGrid.set(dx, y, dz, y % 3 === 0 ? 0xcab796 : 0x8c7355);
-      }
-    }
-  }
-  // Glowing inverted crystal thruster spike beneath each pylon
-  pylonGlowGrid.set(0, -13, 0, 0x22d3ee);
-  pylonGlowGrid.set(0, -14, 0, 0x67e8f9);
-  pylonGlowGrid.set(0, -15, 0, 0xa5f3fc);
-  pylonGlowGrid.set(1, -12, 0, 0x06b6d4);
-  pylonGlowGrid.set(-1, -12, 0, 0x06b6d4);
-  pylonGlowGrid.set(0, -12, 1, 0x06b6d4);
-  pylonGlowGrid.set(0, -12, -1, 0x06b6d4);
-
-  const pylonStoneGeom = buildVoxelGeometry(pylonStoneGrid, 2.0, false);
-  const pylonGlowGeom = buildVoxelGeometry(pylonGlowGrid, 2.0, true);
-  geometries.push(pylonStoneGeom, pylonGlowGeom);
+  // --- 8. Sleek Tapered Low-Poly Under-Deck Thruster Anchor Pylons ---
+  const pylonBodyGeom = new THREE.CylinderGeometry(4.4, 1.35, 22, 6);
+  const pylonCollarGeom = new THREE.CylinderGeometry(4.9, 4.9, 1.4, 6);
+  const pylonTrimGeom = new THREE.CylinderGeometry(3.3, 3.6, 0.9, 6);
+  const pylonCoreGeom = new THREE.OctahedronGeometry(2.35, 0);
+  pylonCoreGeom.scale(0.85, 2.2, 0.85);
+  const pylonCoreMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  geometries.push(pylonBodyGeom, pylonCollarGeom, pylonTrimGeom, pylonCoreGeom);
+  materials.push(pylonCoreMat);
 
   const pylonTValues = [0.08, 0.16, 0.24, 0.32, 0.42, 0.5, 0.71, 0.78, 0.85, 0.92];
   for (const t of pylonTValues) {
     const f = sampleTrackAt(t);
     const pGroup = new THREE.Group();
-    const pm = new THREE.Mesh(pylonStoneGeom, voxVertexMat);
-    const gm = new THREE.Mesh(pylonGlowGeom, voxGlowMat);
-    pGroup.add(pm, gm);
+    const pm = new THREE.Mesh(pylonBodyGeom, gantrySteelMat);
+    pm.position.y = -11;
+    const pc = new THREE.Mesh(pylonCollarGeom, gantrySlateMat);
+    pc.position.y = -0.8;
+    const pt = new THREE.Mesh(pylonTrimGeom, gantryRedMat);
+    pt.position.y = -8.2;
+    const gmAnchor = new THREE.Group();
+    gmAnchor.position.y = -25.4;
+    const gm = new THREE.Mesh(pylonCoreGeom, pylonCoreMat);
+    gmAnchor.add(gm);
+    pGroup.add(pm, pc, pt, gmAnchor);
     pGroup.position.set(
-      f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.5),
-      f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.5),
-      f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.5)
+      f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.2),
+      f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.2),
+      f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.2)
     );
     animatedCrystals.push(gm);
     group.add(pGroup);
   }
 
-  // --- 9. Sculpted Floating 3D Double-Chevron Corner Guides (no chunky flat boards!) ---
+  // --- 9. Modern Low-Poly Motorsport Corner Chevron Sign Boards ---
   const createChevronBlade = (scaleXY: number, depth: number) => {
     const shape = new THREE.Shape();
     shape.moveTo(0.84 * scaleXY, 0);
@@ -1036,22 +1179,22 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const geom = new THREE.ExtrudeGeometry(shape, {
       depth,
       bevelEnabled: true,
-      bevelThickness: 0.055,
-      bevelSize: 0.05,
+      bevelThickness: 0.04,
+      bevelSize: 0.04,
       bevelSegments: 1,
       curveSegments: 1,
     });
     geom.translate(0, 0, -depth * 0.5);
     return geom;
   };
-  const chevLeadBase = createChevronBlade(1.0, 0.24);
-  const chevTrailBase = createChevronBlade(0.82, 0.2);
+  const chevLeadBase = createChevronBlade(0.88, 0.14);
+  const chevTrailBase = createChevronBlade(0.76, 0.12);
   geometries.push(chevLeadBase, chevTrailBase);
 
   const chevTimeUniform = { value: 0 };
   const chevGlowUniform = { value: 1.0 };
-  const chevBaseColor = { value: new THREE.Color(0x00d9b8) };
-  const chevPulseColor = { value: new THREE.Color(0xd9ff6b) };
+  const chevBaseColor = { value: new THREE.Color(0xef4444) };
+  const chevPulseColor = { value: new THREE.Color(0xffffff) };
 
   const chevMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -1066,12 +1209,10 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       varying float vPhase;
       varying float vTip;
       varying vec3 vObjNormal;
-      varying float vHeight;
       void main() {
         vPhase = aPhase;
         vTip = aTip;
         vObjNormal = normal;
-        vHeight = uv.y;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
@@ -1083,13 +1224,12 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       varying float vPhase;
       varying float vTip;
       varying vec3 vObjNormal;
-      varying float vHeight;
       void main() {
-        float wave = pow(0.5 + 0.5 * sin(uTime * 6.4 - vPhase * 1.15), 2.8);
+        float wave = pow(0.5 + 0.5 * sin(uTime * 5.8 - vPhase * 1.15), 2.4);
         float tipGrad = smoothstep(0.0, 1.0, vTip);
-        vec3 col = mix(uBaseColor, uPulseColor, clamp(tipGrad * 0.45 + wave * 0.72, 0.0, 1.0));
-        float rim = 0.78 + 0.34 * abs(dot(normalize(vObjNormal), vec3(0.0, 0.55, 0.83)));
-        float energy = (0.85 + 0.95 * wave + 0.25 * tipGrad) * rim * max(0.7, uGlow * 0.95);
+        vec3 col = mix(uBaseColor, uPulseColor, clamp(tipGrad * 0.25 + wave * 0.85, 0.0, 1.0));
+        float rim = 0.85 + 0.25 * abs(dot(normalize(vObjNormal), vec3(0.0, 0.45, 0.89)));
+        float energy = (0.88 + 0.62 * wave + 0.16 * tipGrad) * rim * max(0.75, uGlow * 0.88);
         gl_FragColor = vec4(col * energy, 1.0);
       }
     `,
@@ -1100,6 +1240,8 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
 
   const chevGeoms: THREE.BufferGeometry[] = [];
   const chevPostGeoms: THREE.BufferGeometry[] = [];
+  const chevBoardGeoms: THREE.BufferGeometry[] = [];
+  const chevTrimGeoms: THREE.BufferGeometry[] = [];
   const chevPos = new THREE.Vector3();
   const chevDummy = new THREE.Object3D();
   const postMat4 = new THREE.Matrix4();
@@ -1107,10 +1249,11 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   const postQuat = new THREE.Quaternion();
   const postScale = new THREE.Vector3();
   const chevDirVec = new THREE.Vector3();
-  const postBaseGeom = new THREE.BoxGeometry(0.32, 1.0, 0.38);
-  const footBaseGeom = new THREE.BoxGeometry(0.86, 0.38, 0.86);
-  const crossBarGeom = new THREE.BoxGeometry(1.72, 0.2, 0.22);
-  geometries.push(postBaseGeom, footBaseGeom, crossBarGeom);
+  const postBaseGeom = new THREE.BoxGeometry(0.24, 1.0, 0.24);
+  const footBaseGeom = new THREE.BoxGeometry(0.95, 0.48, 0.95);
+  const boardBackGeom = new THREE.BoxGeometry(3.25, 2.35, 0.22);
+  const boardTrimGeom = new THREE.BoxGeometry(3.32, 0.18, 0.28);
+  geometries.push(postBaseGeom, footBaseGeom, boardBackGeom, boardTrimGeom);
 
   const stampChevronBlade = (
     src: THREE.BufferGeometry,
@@ -1161,9 +1304,9 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     const fAhead = frames[(i + 12) % SEGMENTS];
     const crestDrop = Math.max(0, f.tangent.y - fAhead.tangent.y);
     const climbLead = Math.max(0, f.tangent.y);
-    const signHeight = 2.95 + Math.min(1.65, crestDrop * 9.0 + climbLead * 5.5);
+    const signHeight = 2.85 + Math.min(1.5, crestDrop * 8.5 + climbLead * 5.0);
     if (isInTrackGap(f.t)) continue;
-    const latOffset = outsideSign * (f.width * 0.5 + 1.95);
+    const latOffset = outsideSign * (f.width * 0.5 + 2.05);
 
     chevPos.set(
       f.position.x + f.binormal.x * latOffset + f.normal.x * signHeight,
@@ -1179,53 +1322,65 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     chevDummy.lookAt(lookTarget);
     chevDummy.updateMatrix();
 
-    // Trailing smaller blade & leading bold blade offset along local +X (into the curve!)
+    // Crisp double-chevron illuminated blades mounted flush on the front of the dark aluminum board
     const trailMat = new THREE.Matrix4().multiplyMatrices(
       chevDummy.matrix,
-      new THREE.Matrix4().makeTranslation(-0.76, 0, 0)
+      new THREE.Matrix4().makeTranslation(-0.68, 0, 0.14)
     );
     const leadMat = new THREE.Matrix4().multiplyMatrices(
       chevDummy.matrix,
-      new THREE.Matrix4().makeTranslation(0.62, 0, 0.08)
+      new THREE.Matrix4().makeTranslation(0.62, 0, 0.16)
     );
     stampChevronBlade(chevTrailBase, trailMat, chevSeq, mirrorX);
     stampChevronBlade(chevLeadBase, leadMat, chevSeq + 0.36, mirrorX);
     chevSeq++;
 
-    // Sleek dark obsidian pylon + flared deck foot + rear horizontal bridge bar
-    const postH = Math.max(0.9, signHeight - 0.55);
-    postPos.set(
-      f.position.x + f.binormal.x * latOffset + f.normal.x * (postH * 0.5 - 0.72),
-      f.position.y + f.binormal.y * latOffset + f.normal.y * (postH * 0.5 - 0.72),
-      f.position.z + f.binormal.z * latOffset + f.normal.z * (postH * 0.5 - 0.72)
-    );
+    // Twin brushed-steel vertical struts + grounded slate anchor plinths
     postQuat.copy(chevDummy.quaternion);
-    postScale.set(1, postH, 1);
-    postMat4.compose(postPos, postQuat, postScale);
-    const pg = postBaseGeom.clone();
-    pg.applyMatrix4(postMat4);
-    chevPostGeoms.push(pg);
+    const postH = Math.max(1.1, signHeight - 0.55);
+    for (const sx of [-0.92, 0.92]) {
+      const strutOff = new THREE.Vector3(sx, 0, -0.08).applyQuaternion(postQuat);
+      postPos.set(
+        f.position.x + f.binormal.x * latOffset + f.normal.x * (postH * 0.5 - 0.65) + strutOff.x,
+        f.position.y + f.binormal.y * latOffset + f.normal.y * (postH * 0.5 - 0.65) + strutOff.y,
+        f.position.z + f.binormal.z * latOffset + f.normal.z * (postH * 0.5 - 0.65) + strutOff.z
+      );
+      postScale.set(1, postH, 1);
+      postMat4.compose(postPos, postQuat, postScale);
+      const pg = postBaseGeom.clone();
+      pg.applyMatrix4(postMat4);
+      chevPostGeoms.push(pg);
+    }
 
-    // Flared anchor foot seated flush on the curb outer edge
+    // Grounded concrete slate plinth centered under the twin struts
     postPos.set(
       f.position.x + f.binormal.x * latOffset + f.normal.x * -0.45,
       f.position.y + f.binormal.y * latOffset + f.normal.y * -0.45,
       f.position.z + f.binormal.z * latOffset + f.normal.z * -0.45
     );
-    postScale.set(1, 1, 1);
+    postScale.set(2.5, 1, 1);
     postMat4.compose(postPos, postQuat, postScale);
     const fg = footBaseGeom.clone();
     fg.applyMatrix4(postMat4);
     chevPostGeoms.push(fg);
 
-    // Rear spine bar tying the two hovering chevron blades together cleanly (positive scale avoids flipped normals)
-    const barLocalOffset = new THREE.Vector3(mirrorX ? 0.12 : -0.12, 0, -0.22).applyQuaternion(postQuat);
-    postPos.copy(chevPos).add(barLocalOffset);
+    // Dark charcoal aluminum sign backplate
+    postPos.copy(chevPos).add(new THREE.Vector3(0, 0, -0.06).applyQuaternion(postQuat));
     postScale.set(1, 1, 1);
     postMat4.compose(postPos, postQuat, postScale);
-    const bg = crossBarGeom.clone();
-    bg.applyMatrix4(postMat4);
-    chevPostGeoms.push(bg);
+    const bk = boardBackGeom.clone();
+    bk.applyMatrix4(postMat4);
+    chevBoardGeoms.push(bk);
+
+    // Crisp rally-crimson top & bottom border trims tying directly to the gantry and curbs
+    for (const ty of [1.14, -1.14]) {
+      postPos.copy(chevPos).add(new THREE.Vector3(0, ty, -0.04).applyQuaternion(postQuat));
+      postScale.set(1, 1, 1);
+      postMat4.compose(postPos, postQuat, postScale);
+      const tr = boardTrimGeom.clone();
+      tr.applyMatrix4(postMat4);
+      chevTrimGeoms.push(tr);
+    }
   }
   if (chevGeoms.length > 0) {
     const mergedChev = mergeGeometries(chevGeoms, false);
@@ -1238,15 +1393,35 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       group.add(chevBatch);
     }
   }
+  if (chevBoardGeoms.length > 0) {
+    const mergedBoards = mergeGeometries(chevBoardGeoms, false);
+    chevBoardGeoms.forEach((g) => g.dispose());
+    if (mergedBoards) {
+      mergedBoards.computeBoundingSphere();
+      geometries.push(mergedBoards);
+      const boardBatch = new THREE.Mesh(mergedBoards, gantrySteelMat);
+      boardBatch.name = 'TrackChevronBoardsBatch';
+      group.add(boardBatch);
+    }
+  }
+  if (chevTrimGeoms.length > 0) {
+    const mergedTrims = mergeGeometries(chevTrimGeoms, false);
+    chevTrimGeoms.forEach((g) => g.dispose());
+    if (mergedTrims) {
+      mergedTrims.computeBoundingSphere();
+      geometries.push(mergedTrims);
+      const trimBatch = new THREE.Mesh(mergedTrims, gantryRedMat);
+      trimBatch.name = 'TrackChevronTrimsBatch';
+      group.add(trimBatch);
+    }
+  }
   if (chevPostGeoms.length > 0) {
     const mergedPosts = mergeGeometries(chevPostGeoms, false);
     chevPostGeoms.forEach((g) => g.dispose());
     if (mergedPosts) {
       mergedPosts.computeBoundingSphere();
       geometries.push(mergedPosts);
-      const postMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-      materials.push(postMat);
-      const postBatch = new THREE.Mesh(mergedPosts, postMat);
+      const postBatch = new THREE.Mesh(mergedPosts, brushedRailMat);
       postBatch.name = 'TrackChevronPostsBatch';
       group.add(postBatch);
     }
@@ -1309,8 +1484,13 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   boostPadsMesh.renderOrder = 3;
   group.add(boostPadsMesh);
 
-  // Merge static voxel track props & tethers to collapse ~40 draw calls to 3!
-  const trackSkip = new Set<THREE.Object3D>(animatedCrystals);
+  // Merge static track props, gantry, tunnel arches, pylons & tethers to slash ~340 draw calls down to ~35!
+  const trackSkip = new Set<THREE.Object3D>([
+    ...animatedCrystals,
+    fasciaMesh,
+    steelRailMesh,
+    railsMesh,
+  ]);
   group.updateMatrixWorld(true);
   const mergeTrackBatch = (name: string, mat: THREE.Material, castShadow: boolean, receiveShadow: boolean) => {
     const geoms: THREE.BufferGeometry[] = [];
@@ -1320,9 +1500,12 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
       if (trackSkip.has(obj) || obj.material !== mat) return;
       // Avoid flipping winding on mirrored left grandstand (scale.x = -1)
       if (obj.matrixWorld.determinant() < 0) return;
-      const g = obj.geometry.clone();
-      g.applyMatrix4(obj.matrixWorld);
-      geoms.push(g);
+      const raw = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+      raw.applyMatrix4(obj.matrixWorld);
+      if (raw.getAttribute('uv')) raw.deleteAttribute('uv');
+      if (raw.getAttribute('tangent')) raw.deleteAttribute('tangent');
+      if (!raw.getAttribute('normal')) raw.computeVertexNormals();
+      geoms.push(raw);
       toRemove.push(obj);
     });
     if (geoms.length < 2) {
@@ -1341,106 +1524,59 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     mesh.receiveShadow = receiveShadow;
     group.add(mesh);
   };
-  mergeTrackBatch('TrackPropsStoneBatch', voxVertexMat, true, true);
-  mergeTrackBatch('TrackPropsGlowBatch', voxGlowMat, false, false);
+  mergeTrackBatch('TrackSteelBatch', gantrySteelMat, false, false);
+  mergeTrackBatch('TrackWhiteBatch', gantryWhiteMat, false, false);
+  mergeTrackBatch('TrackRedBatch', gantryRedMat, false, false);
+  mergeTrackBatch('TrackSlateBatch', gantrySlateMat, false, false);
+  mergeTrackBatch('TrackLedRedBatch', gantryLedRedMat, false, false);
+  mergeTrackBatch('TrackLightBarBatch', gantryLightBarMat, false, false);
   mergeTrackBatch('TrackTethersBatch', tetherMat, false, false);
+  archGlowMats.forEach((gm, idx) => mergeTrackBatch(`TrackTunnelGemBatch_${idx}`, gm, false, false));
 
-  // --- 11. Rainforest Decor Overlay (low roadside mossy ferns; clean underside with no hanging bars) ---
+  // --- 11. Rainforest Decor Overlay (cleared so blocky green ferns never clash with the dark slate road) ---
   const rainforestGroup = new THREE.Group();
   rainforestGroup.name = 'RainforestTrackDecor';
-  const fernGeom = new THREE.BoxGeometry(1.85, 0.9, 1.85);
-  geometries.push(fernGeom);
-
-  const fernMat = new THREE.MeshLambertMaterial({ color: 0x3b8f50 });
-  materials.push(fernMat);
-
-  const rfStride = 10;
-  const maxFernCount = Math.ceil(SEGMENTS / rfStride) * 2;
-  const fernsMesh = new THREE.InstancedMesh(fernGeom, fernMat, maxFernCount);
-  const rfMat4 = new THREE.Matrix4();
-  const rfPos = new THREE.Vector3();
-  const rfScale = new THREE.Vector3();
-  const rfQuat = new THREE.Quaternion();
-  const rfUp = new THREE.Vector3(0, 1, 0);
-  const rfLeafTint = new THREE.Color();
-  const rfPalette = [0x2c7840, 0x3b8f50, 0x226334, 0x4ca35d];
-  let fi = 0;
-
-  for (let i = 0; i < SEGMENTS; i += rfStride) {
-    const f = frames[i];
-    if (isInTrackGap(f.t)) continue;
-    const rampY = getTrackRampOffsetAt(f.t);
-    const localHalfW = f.width * 0.5;
-    for (const side of [-1, 1]) {
-      const hHash = Math.abs(Math.sin(i * 12.9898 + side * 78.233) * 43758.5453) % 1;
-      // Low mossy fern tufts tucked tightly outside deck edge (never block road sightlines)
-      const fx = localHalfW + 1.05;
-      rfPos.set(
-        f.position.x + f.binormal.x * (side * fx) + f.normal.x * (rampY - 0.15),
-        f.position.y + f.binormal.y * (side * fx) + f.normal.y * (rampY - 0.15),
-        f.position.z + f.binormal.z * (side * fx) + f.normal.z * (rampY - 0.15)
-      );
-      rfQuat.setFromAxisAngle(rfUp, hHash * Math.PI);
-      rfScale.set(0.8 + hHash * 0.9, 0.65 + hHash * 0.8, 0.8 + hHash * 0.9);
-      rfMat4.compose(rfPos, rfQuat, rfScale);
-      fernsMesh.setMatrixAt(fi, rfMat4);
-      rfLeafTint.setHex(rfPalette[(i * 3 + (side > 0 ? 2 : 0)) % rfPalette.length]);
-      fernsMesh.setColorAt(fi, rfLeafTint);
-      fi++;
-    }
-  }
-  fernsMesh.count = fi;
-  fernsMesh.instanceMatrix.needsUpdate = true;
-  if (fernsMesh.instanceColor) fernsMesh.instanceColor.needsUpdate = true;
-  fernsMesh.computeBoundingSphere();
-  rainforestGroup.add(fernsMesh);
   rainforestGroup.visible = false;
   group.add(rainforestGroup);
 
   const applyMood = (mood: LightingMood) => {
     const isRain = mood === 'rainforest';
     rainforestGroup.visible = isRain;
-    if (isRain) {
-      roadMat.map = textures.rainforestRoadAlbedo;
-      roadMat.bumpMap = textures.rainforestRoadBump;
-      roadMat.bumpScale = 0.28;
-      roadMat.emissive.setHex(0x3a6e64);
-      roadMat.emissiveMap = textures.rainforestRoadAlbedo;
-      roadMat.emissiveIntensity = 0.34;
+    // Keep the sleek dark slate flagstone road on every mood for crisp drift-vehicle contrast
+    roadMat.map = textures.roadAlbedo;
+    roadMat.bumpMap = textures.roadBump;
+    roadMat.roughnessMap = textures.roadRoughness;
+    roadMat.bumpScale = isRain ? 0.2 : 0.16;
+    roadMat.emissive.setHex(
+      mood === 'starlight' ? 0x1f2e47 : mood === 'twilight' ? 0x2b2438 : mood === 'daybreak' ? 0x2d2924 : 0x1c252f
+    );
+    roadMat.emissiveMap = textures.roadAlbedo;
+    roadMat.emissiveIntensity = mood === 'starlight' ? 0.24 : 0.16;
 
-      deckMat.map = textures.rainforestDeckSideAlbedo;
-      deckMat.emissive.setHex(0x1f4034);
-      deckMat.emissiveMap = textures.rainforestDeckSideAlbedo;
-      deckMat.emissiveIntensity = 0.26;
-    } else {
-      roadMat.map = textures.roadAlbedo;
-      roadMat.bumpMap = textures.roadBump;
-      roadMat.bumpScale = 0.18;
-      roadMat.emissive.setHex(0xd9c3a3);
-      roadMat.emissiveMap = textures.roadAlbedo;
-      roadMat.emissiveIntensity = 0.24;
-
-      deckMat.map = textures.deckSideAlbedo;
-      deckMat.emissive.setHex(0x9b8060);
-      deckMat.emissiveMap = textures.deckSideAlbedo;
-      deckMat.emissiveIntensity = 0.25;
-    }
+    deckMat.map = textures.deckSideAlbedo;
+    deckMat.emissive.setHex(mood === 'starlight' ? 0x192336 : 0x18202c);
+    deckMat.emissiveMap = textures.deckSideAlbedo;
+    deckMat.emissiveIntensity = 0.18;
     if (mood === 'rainforest') {
-      chevBaseColor.value.setHex(0x00d9b8);
-      chevPulseColor.value.setHex(0xd9ff6b);
-      chevGlowUniform.value = 1.08;
+      chevBaseColor.value.setHex(0xef4444);
+      chevPulseColor.value.setHex(0xffffff);
+      chevGlowUniform.value = 1.0;
+      poleLampMat.color.setHex(0xf1f5f9);
     } else if (mood === 'daybreak') {
-      chevBaseColor.value.setHex(0xff6b35);
-      chevPulseColor.value.setHex(0xfff4c2);
-      chevGlowUniform.value = 0.85;
+      chevBaseColor.value.setHex(0xf97316);
+      chevPulseColor.value.setHex(0xfff7ed);
+      chevGlowUniform.value = 0.88;
+      poleLampMat.color.setHex(0xfff7ed);
     } else if (mood === 'starlight') {
       chevBaseColor.value.setHex(0x38bdf8);
-      chevPulseColor.value.setHex(0xe0f2fe);
-      chevGlowUniform.value = 1.25;
+      chevPulseColor.value.setHex(0xf0f9ff);
+      chevGlowUniform.value = 1.2;
+      poleLampMat.color.setHex(0xe0f2fe);
     } else {
-      chevBaseColor.value.setHex(0xf59e0b);
-      chevPulseColor.value.setHex(0xfff1a8);
+      chevBaseColor.value.setHex(0xf43f5e);
+      chevPulseColor.value.setHex(0xfef3c7);
       chevGlowUniform.value = 1.0;
+      poleLampMat.color.setHex(0xfef3c7);
     }
     roadMat.needsUpdate = true;
     deckMat.needsUpdate = true;
