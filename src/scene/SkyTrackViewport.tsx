@@ -512,6 +512,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     let lastJumpLaunchCounter = 0;
     let lastJumpLandCounter = 0;
     let bumpCooldown = 0;
+    let playerBumpLatVel = 0;
+    let playerBumpHeading = 0;
+    const getVehicleMass = (id: string): number => {
+      const meta = DRIFT_VEHICLES.find((v) => v.id === id);
+      if (!meta) return 0.9;
+      return meta.vehicleClass === 'heavy' ? 1.32 : meta.vehicleClass === 'medium' ? 1.0 : 0.86;
+    };
     let prevBoosting = false;
     let lastLap = driveState.lap;
     let lapTimerActive = false;
@@ -902,6 +909,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       lastJumpLaunchCounter = 0;
       lastJumpLandCounter = 0;
       bumpCooldown = 0;
+      playerBumpLatVel = 0;
+      playerBumpHeading = 0;
       prevBoosting = false;
       lastLap = driveState.lap;
       lapTimerActive = false;
@@ -1201,6 +1210,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             playerShieldTimer = Math.max(playerShieldTimer, 1.45);
             playerSpinTimer = 0;
             playerStunTimer = 0;
+            playerBumpLatVel = 0;
+            playerBumpHeading = 0;
             _burstPos.set(
               respawnFrame.position.x + respawnFrame.normal.x * 9.0,
               respawnFrame.position.y + respawnFrame.normal.y * 9.0,
@@ -1337,56 +1348,207 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           }
         }
 
-        // Tactile elastic kart-to-kart bumping (player vs AIs, AI vs AI)
+        // Apply & smoothly damp residual player lateral knockback & heading wobble from car slams
+        if (fallTimer === 0) {
+          if (Math.abs(playerBumpLatVel) > 0.02) {
+            const pBoundsNow = getLateralBounds(sampleTrackAt(driveState.t).width);
+            const nextLat = Math.max(
+              -pBoundsNow.fallOffLateral + 0.15,
+              Math.min(pBoundsNow.fallOffLateral - 0.15, driveState.lateral + playerBumpLatVel * dt)
+            );
+            driveState = { ...driveState, lateral: nextLat };
+            playerBumpLatVel *= Math.exp(-6.2 * dt);
+            if (Math.abs(playerBumpLatVel) < 0.05) playerBumpLatVel = 0;
+          } else {
+            playerBumpLatVel = 0;
+          }
+          if (Math.abs(playerBumpHeading) > 0.001) {
+            playerBumpHeading *= Math.exp(-7.2 * dt);
+          } else {
+            playerBumpHeading = 0;
+          }
+        }
+
+        // Blur-style rectangular car-to-car collision & momentum impulse transfer (player vs AIs, AI vs AI)
         if (bumpCooldown > 0) bumpCooldown = Math.max(0, bumpCooldown - dt);
+        const CAR_HALF_W = 1.12;
+        const CAR_HALF_L = 2.32;
+        const CAR_WIDTH = CAR_HALF_W * 2;
+        const CAR_LENGTH = CAR_HALF_L * 2;
+        const CAR_CLEARANCE_Y = 1.95;
+        const pMass = getVehicleMass(stateRef.current.driverId);
+        const pY = driveState.airHeight ?? 0;
+        const pLatVelEst =
+          playerBumpLatVel +
+          Math.sin(driveState.headingOffset) * driveState.speed * 0.65 +
+          driveInput.steer * (Math.abs(driveState.speed) > 12 ? 3.5 : 0);
+
         for (let i = 0; i < aiEntities.length; i++) {
           const ai = aiEntities[i].state;
-          const ds = wrappedDeltaT(driveState.t, ai.t) * totalLen;
-          const dl = ai.lateral - driveState.lateral;
-          const dist = Math.hypot(ds, dl);
-          if (fallTimer === 0 && dist < 2.9 && dist > 0.01) {
-            const overlap = (2.9 - dist) * 0.55;
-            const nLat = dl / dist;
-            const speedScrub = Math.abs(driveState.speed) > 15 ? 0.992 : 1;
-            driveState = {
-              ...driveState,
-              lateral: Math.max(-13.5, Math.min(13.5, driveState.lateral - nLat * overlap)),
-              speed: driveState.speed * speedScrub,
-              wallHitTimer: Math.max(driveState.wallHitTimer, 0.09),
-            };
-            const bumpAiMax = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
-            ai.lateral = Math.max(-bumpAiMax, Math.min(bumpAiMax, ai.lateral + nLat * overlap * 1.15));
-            ai.speed = ai.speed * 0.992;
+          const aiMass = getVehicleMass(ai.driverId);
+          const ds = wrappedDeltaT(driveState.t, ai.t) * totalLen; // >0 means AI is ahead of player
+          const dl = ai.lateral - driveState.lateral; // >0 means AI is right of player
+          const dy = Math.abs((ai.airHeight ?? 0) - pY);
 
-            if (bumpCooldown <= 0 && Math.abs(driveState.speed) > 12) {
-              bumpCooldown = 0.22;
-              const midT = driveState.t;
-              const midLat = (driveState.lateral + ai.lateral) * 0.5;
-              const bf = sampleTrackAt(midT);
-              _desiredTarget.set(
-                bf.position.x + bf.binormal.x * midLat + bf.normal.x * 0.75,
-                bf.position.y + bf.binormal.y * midLat + bf.normal.y * 0.75,
-                bf.position.z + bf.binormal.z * midLat + bf.normal.z * 0.75
+          const overlapS = CAR_LENGTH - Math.abs(ds);
+          const overlapL = CAR_WIDTH - Math.abs(dl);
+          if (fallTimer === 0 && overlapS > 0 && overlapL > 0 && dy < CAR_CLEARANCE_Y) {
+            const invSum = 1 / (pMass + aiMass);
+            const pShare = aiMass * invSum; // lighter player moves more when hitting heavy rival
+            const aiShare = pMass * invSum;
+            const pBounds = getLateralBounds(sampleTrackAt(driveState.t).width);
+            const aiMaxLat = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
+            const pBoost = driveState.boostTimer > 0;
+            const aiBoost = ai.boostTimer > 0;
+            let impactMag = 0;
+            let rollSign = 0;
+
+            if (overlapS < overlapL) {
+              // Longitudinal bumper-to-bumper collision (rear-ending / brake-checking)
+              const dirS = ds >= 0 ? 1 : -1; // +1 = AI is ahead
+              const sep = overlapS + 0.04;
+              const pDT = (-dirS * sep * pShare) / totalLen;
+              const aiDT = (dirS * sep * aiShare) / totalLen;
+              driveState = {
+                ...driveState,
+                t: ((driveState.t + pDT) % 1 + 1) % 1,
+                wallHitTimer: Math.max(driveState.wallHitTimer, 0.14),
+              };
+              ai.t = ((ai.t + aiDT) % 1 + 1) % 1;
+              ai.wallHitTimer = Math.max(ai.wallHitTimer, 0.18);
+
+              // Relative closing speed along track tangent (>0 means cars are crashing together)
+              const closingS = dirS > 0 ? driveState.speed - ai.speed : ai.speed - driveState.speed;
+              const boostBonus = (dirS > 0 && pBoost ? 9.0 : 0) + (dirS < 0 && aiBoost ? 9.0 : 0);
+              const impulseS = Math.max(0, closingS * 0.72 + boostBonus);
+              impactMag = Math.min(28, impulseS + 3.5);
+
+              if (impulseS > 0.2) {
+                const nextPSpeed = driveState.speed - dirS * impulseS * pShare * 0.78;
+                driveState = {
+                  ...driveState,
+                  speed: Math.max(-10, Math.min(92, nextPSpeed)),
+                };
+                ai.speed = Math.max(6, Math.min(90, ai.speed + dirS * impulseS * aiShare * 1.12));
+              } else {
+                // Gentle bumper push keeps momentum snappy without sticking
+                driveState = { ...driveState, speed: driveState.speed * 0.99 };
+              }
+
+              // Slight off-center rear tap kicks the front car sideways like a PIT maneuver
+              if (Math.abs(dl) > 0.35 && impulseS > 4.0) {
+                const pitSign = dl >= 0 ? 1 : -1;
+                const pitKick = Math.min(8.5, impulseS * 0.34);
+                if (dirS > 0) {
+                  ai.bumpLatVel = (ai.bumpLatVel ?? 0) + pitSign * pitKick * aiShare;
+                  ai.headingKick = (ai.headingKick ?? 0) - pitSign * Math.min(0.24, impulseS * 0.011);
+                  ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.32);
+                } else {
+                  playerBumpLatVel -= pitSign * pitKick * pShare;
+                  playerBumpHeading += pitSign * Math.min(0.16, impulseS * 0.008);
+                  rollSign = -pitSign;
+                }
+              }
+            } else {
+              // Side-to-side door slam / paint trading
+              const dirL = dl >= 0 ? 1 : -1; // +1 = AI is to player's right
+              const sep = overlapL + 0.03;
+              const nextPLat = Math.max(
+                -pBounds.fallOffLateral + 0.2,
+                Math.min(pBounds.fallOffLateral - 0.2, driveState.lateral - dirL * sep * pShare)
               );
-              kartEffects.burstAt(_desiredTarget, 0xfbbf24, 9, 6.5);
-              hitShakeTimer = Math.max(hitShakeTimer, 0.13);
-              triggerHaptic(14);
+              ai.lateral = Math.max(-aiMaxLat, Math.min(aiMaxLat, ai.lateral + dirL * sep * aiShare));
+
+              const aiLatVelEst = ai.bumpLatVel ?? 0;
+              const closingL = Math.max(0, dirL > 0 ? pLatVelEst - aiLatVelEst : aiLatVelEst - pLatVelEst);
+              const boostShove = (pBoost ? 5.5 : 0) + (aiBoost ? 4.5 : 0);
+              const latImpulse = Math.max(4.8, Math.min(18.5, closingL * 0.95 + 4.4 + boostShove));
+              impactMag = Math.min(26, latImpulse * 1.15);
+              rollSign = -dirL;
+
+              // Transfer real lateral knockback velocity + brief steering stagger & yaw wobble
+              playerBumpLatVel -= dirL * latImpulse * pShare * 0.85;
+              ai.bumpLatVel = (ai.bumpLatVel ?? 0) + dirL * latImpulse * aiShare * 1.35;
+              ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.26 + Math.min(0.32, latImpulse * 0.02));
+              ai.headingKick = (ai.headingKick ?? 0) + dirL * Math.min(0.24, latImpulse * 0.013);
+              playerBumpHeading -= dirL * Math.min(0.14, latImpulse * 0.008);
+
+              // Subtle friction speed scrub proportional to hit hardness (never kills arcade flow)
+              const scrub = Math.max(0.955, 1 - latImpulse * 0.0018);
+              driveState = {
+                ...driveState,
+                lateral: nextPLat,
+                speed: driveState.speed * scrub,
+                wallHitTimer: Math.max(driveState.wallHitTimer, 0.14),
+              };
+              ai.speed *= scrub;
+              ai.wallHitTimer = Math.max(ai.wallHitTimer, 0.2);
+            }
+
+            // Directional spark burst at the exact contact edge between the two cars + juicy camera kick
+            if (bumpCooldown <= 0 && (Math.abs(driveState.speed) > 8 || impactMag > 6)) {
+              bumpCooldown = impactMag > 14 ? 0.14 : 0.22;
+              const contactT = ((driveState.t + (ds * 0.5) / totalLen) % 1 + 1) % 1;
+              const contactLat = (driveState.lateral + ai.lateral) * 0.5;
+              const bf = sampleTrackAt(contactT);
+              _desiredTarget.set(
+                bf.position.x + bf.binormal.x * contactLat + bf.normal.x * (0.78 + pY),
+                bf.position.y + bf.binormal.y * contactLat + bf.normal.y * (0.78 + pY),
+                bf.position.z + bf.binormal.z * contactLat + bf.normal.z * (0.78 + pY)
+              );
+              const sparkCount = impactMag > 15 ? 18 : impactMag > 9 ? 12 : 7;
+              kartEffects.burstAt(_desiredTarget, impactMag > 15 ? 0xf97316 : 0xfbbf24, sparkCount, 6 + impactMag * 0.2);
+              hitShakeTimer = Math.max(hitShakeTimer, Math.min(0.36, 0.09 + impactMag * 0.011));
+              if (rollSign !== 0) {
+                hitRollKick += rollSign * Math.min(0.11, impactMag * 0.0042);
+              }
+              if (impactMag > 14) {
+                hitFovKick = Math.max(hitFovKick, 3.8);
+                camPunchDip = Math.max(camPunchDip, 0.26);
+                triggerHaptic([18, 12, 24]);
+              } else {
+                triggerHaptic(12);
+              }
               audio.playWallScrape();
             }
           }
 
+          // AI vs AI rectangular collisions so rivals visibly elbow & trade paint in the pack
           for (let j = i + 1; j < aiEntities.length; j++) {
             const b = aiEntities[j].state;
+            const dy2 = Math.abs((b.airHeight ?? 0) - (ai.airHeight ?? 0));
+            if (dy2 >= CAR_CLEARANCE_Y) continue;
             const ds2 = wrappedDeltaT(ai.t, b.t) * totalLen;
             const dl2 = b.lateral - ai.lateral;
-            const d2 = Math.hypot(ds2, dl2);
-            if (d2 < 2.8 && d2 > 0.01) {
-              const ov2 = (2.8 - d2) * 0.45;
-              const nLat2 = dl2 / d2;
-              const aMax = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
-              const bMax = Math.max(2.5, sampleTrackAt(b.t).width * 0.5 - 1.9);
-              ai.lateral = Math.max(-aMax, Math.min(aMax, ai.lateral - nLat2 * ov2));
-              b.lateral = Math.max(-bMax, Math.min(bMax, b.lateral + nLat2 * ov2));
+            const ovS2 = CAR_LENGTH - Math.abs(ds2);
+            const ovL2 = CAR_WIDTH - Math.abs(dl2);
+            if (ovS2 > 0 && ovL2 > 0) {
+              const bMass = getVehicleMass(b.driverId);
+              const invSum2 = 1 / (aiMass + bMass);
+              const aShare2 = bMass * invSum2;
+              const bShare2 = aiMass * invSum2;
+              if (ovS2 < ovL2) {
+                const dirS2 = ds2 >= 0 ? 1 : -1;
+                ai.t = ((ai.t - (dirS2 * (ovS2 + 0.03) * aShare2) / totalLen) % 1 + 1) % 1;
+                b.t = ((b.t + (dirS2 * (ovS2 + 0.03) * bShare2) / totalLen) % 1 + 1) % 1;
+                const closeS2 = dirS2 > 0 ? ai.speed - b.speed : b.speed - ai.speed;
+                if (closeS2 > 0.2) {
+                  ai.speed = Math.max(8, ai.speed - dirS2 * closeS2 * 0.65 * aShare2);
+                  b.speed = Math.min(90, b.speed + dirS2 * closeS2 * 0.9 * bShare2);
+                }
+              } else {
+                const dirL2 = dl2 >= 0 ? 1 : -1;
+                const aMax = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
+                const bMax = Math.max(2.5, sampleTrackAt(b.t).width * 0.5 - 1.9);
+                ai.lateral = Math.max(-aMax, Math.min(aMax, ai.lateral - dirL2 * (ovL2 + 0.02) * aShare2));
+                b.lateral = Math.max(-bMax, Math.min(bMax, b.lateral + dirL2 * (ovL2 + 0.02) * bShare2));
+                ai.bumpLatVel = (ai.bumpLatVel ?? 0) - dirL2 * 4.5 * aShare2;
+                b.bumpLatVel = (b.bumpLatVel ?? 0) + dirL2 * 4.5 * bShare2;
+                ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.2);
+                b.bumpRecoveryTimer = Math.max(b.bumpRecoveryTimer ?? 0, 0.2);
+                ai.headingKick = (ai.headingKick ?? 0) - dirL2 * 0.08;
+                b.headingKick = (b.headingKick ?? 0) + dirL2 * 0.08;
+              }
             }
           }
         }
@@ -1726,7 +1888,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       const travelYaw = driveState.headingOffset;
       const cosT = Math.cos(travelYaw);
       const sinT = Math.sin(travelYaw);
-      const chassisYaw = travelYaw + visualSlip;
+      const chassisYaw = travelYaw + visualSlip + playerBumpHeading;
       const cosV = Math.cos(chassisYaw);
       const sinV = Math.sin(chassisYaw);
 

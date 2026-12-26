@@ -154,6 +154,9 @@ export interface AiRacerState {
   airHeight?: number;
   airVelY?: number;
   airborne?: boolean;
+  bumpLatVel?: number; // m/s lateral knockback velocity from car-to-car slams
+  bumpRecoveryTimer?: number; // brief steering stagger so AI can't snap back immediately
+  headingKick?: number; // transient yaw wobble from side slams or PIT taps
 }
 
 export interface AiRacerDef {
@@ -206,6 +209,9 @@ export function createAiRacers(
       airHeight: 0,
       airVelY: 0,
       airborne: false,
+      bumpLatVel: 0,
+      bumpRecoveryTimer: 0,
+      headingKick: 0,
     };
   });
 }
@@ -277,6 +283,9 @@ export function stepAiRacer(
   if (ai.wallHitTimer > 0) ai.wallHitTimer = Math.max(0, ai.wallHitTimer - dt);
   if (ai.fireCooldown > 0) ai.fireCooldown = Math.max(0, ai.fireCooldown - dt);
   if (ai.padCooldown > 0) ai.padCooldown = Math.max(0, ai.padCooldown - dt);
+  if ((ai.bumpRecoveryTimer ?? 0) > 0) {
+    ai.bumpRecoveryTimer = Math.max(0, (ai.bumpRecoveryTimer ?? 0) - dt);
+  }
   ai.laneTimer -= dt;
 
   const frame = sampleTrackAt(ai.t);
@@ -361,12 +370,39 @@ export function stepAiRacer(
   ai.targetLateral = Math.max(-maxLat, Math.min(maxLat, ai.targetLateral));
 
   const latDiff = ai.targetLateral - ai.lateral;
-  const latVel = Math.max(-10.5, Math.min(10.5, latDiff * 2.7));
-  ai.lateral = Math.max(-maxLat, Math.min(maxLat, ai.lateral + latVel * dt));
+  // Temporarily weaken AI steering authority right after a heavy slam so knockbacks feel real
+  const recovery = ai.bumpRecoveryTimer ?? 0;
+  const steerScale = recovery > 0 ? Math.max(0.22, 1 - recovery * 1.9) : 1.0;
+  const steerLatVel = Math.max(-10.5, Math.min(10.5, latDiff * 2.7)) * steerScale;
+  let bumpLatVel = ai.bumpLatVel ?? 0;
+  if (Math.abs(bumpLatVel) > 0.01) {
+    bumpLatVel *= Math.exp(-5.6 * dt);
+    if (Math.abs(bumpLatVel) < 0.04) bumpLatVel = 0;
+  } else {
+    bumpLatVel = 0;
+  }
+  ai.bumpLatVel = bumpLatVel;
+  const totalLatVel = steerLatVel + bumpLatVel;
+  ai.lateral = Math.max(-maxLat, Math.min(maxLat, ai.lateral + totalLatVel * dt));
+
+  // If shoved solidly against the track wall, bounce off slightly & scrub speed
+  if ((ai.lateral === maxLat && bumpLatVel > 2.5) || (ai.lateral === -maxLat && bumpLatVel < -2.5)) {
+    ai.bumpLatVel = -bumpLatVel * 0.35;
+    ai.speed *= 0.96;
+    ai.wallHitTimer = Math.max(ai.wallHitTimer, 0.16);
+  }
+
+  let headingKick = ai.headingKick ?? 0;
+  if (Math.abs(headingKick) > 0.001) {
+    headingKick *= Math.exp(-6.5 * dt);
+  } else {
+    headingKick = 0;
+  }
+  ai.headingKick = headingKick;
 
   const targetSteer = Math.max(-0.45, Math.min(0.45, latDiff * 0.08 + frame.curvature * 18));
   ai.steerAngle += (targetSteer - ai.steerAngle) * Math.min(1, dt * 8);
-  ai.headingOffset = Math.max(-0.32, Math.min(0.32, latVel * 0.032));
+  ai.headingOffset = Math.max(-0.42, Math.min(0.42, steerLatVel * 0.032 + headingKick));
   const wasDrifting = ai.driftDir !== 0;
   ai.driftDir =
     !ai.airborne && Math.abs(frame.curvature) > 0.008 && ai.speed > 34
