@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SkyTrackViewport, DriveTelemetry, PowerUpActions, CameraMode } from './scene/SkyTrackViewport';
-import { LightingMood } from './scene/skyAndLighting';
 import { getTrackMetadata } from './scene/trackMath';
 import { DriveInput } from './scene/drivePhysics';
 import { ControlDock } from './components/ControlDock';
@@ -23,15 +22,6 @@ function readInitialCamera(): CameraMode {
     return param;
   }
   return 'drive';
-}
-
-function readInitialMood(): LightingMood {
-  if (typeof window === 'undefined') return 'rainforest';
-  const param = new URLSearchParams(window.location.search).get('mood');
-  if (param === 'twilight' || param === 'daybreak' || param === 'starlight' || param === 'rainforest') {
-    return param;
-  }
-  return 'rainforest';
 }
 
 function readInitialDriver(): string {
@@ -97,7 +87,6 @@ const INITIAL_TELEMETRY: DriveTelemetry = {
 export default function App() {
   const trackMeta = useMemo(() => getTrackMetadata(), []);
   const [cameraMode, setCameraMode] = useState<CameraMode>(readInitialCamera);
-  const [lightingMood, setLightingMood] = useState<LightingMood>(readInitialMood);
   const [driverId, setDriverId] = useState<string>(readInitialDriver);
   const [paintByVehicle, setPaintByVehicle] = useState<Record<string, string>>(readInitialPaints);
   const [garageOpen, setGarageOpen] = useState(false);
@@ -178,10 +167,9 @@ export default function App() {
   // Sync key state attributes to body for accessible/automated state checks
   useEffect(() => {
     document.body.dataset.cameraMode = cameraMode;
-    document.body.dataset.lighting = lightingMood;
     document.body.dataset.driver = driverId;
     document.body.dataset.trackLength = String(Math.round(trackMeta.totalLengthMeters));
-  }, [cameraMode, lightingMood, driverId, trackMeta.totalLengthMeters]);
+  }, [cameraMode, driverId, trackMeta.totalLengthMeters]);
 
   const handleReset = useCallback(() => {
     setResetCounter((c) => c + 1);
@@ -278,7 +266,6 @@ export default function App() {
       {/* Isolated Full-Viewport 3D WebGL Canvas */}
       <SkyTrackViewport
         cameraMode={cameraMode}
-        lightingMood={lightingMood}
         driverId={driverId}
         paintColor={paintByVehicle[driverId]}
         garageOpen={garageOpen}
@@ -302,7 +289,7 @@ export default function App() {
         <p className="hud-text-shadow mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-100/95 sm:gap-2 sm:text-xs">
           <span className="font-mono-tabular">{kmLabel} km</span>
           <span aria-hidden="true">·</span>
-          <span>Voxel Sky Track</span>
+          <span>Low-Poly Sky Circuit</span>
           <span aria-hidden="true">·</span>
           <span className="font-mono-tabular">{elevLabel}m elevation</span>
         </p>
@@ -333,7 +320,6 @@ export default function App() {
       {/* Unified Collapsible Bottom Control Dock */}
       <ControlDock
         cameraMode={cameraMode}
-        lightingMood={lightingMood}
         isPlaying={isPlaying}
         autoTour={autoTour}
         progressT={progressT}
@@ -341,7 +327,6 @@ export default function App() {
         totalLengthMeters={trackMeta.totalLengthMeters}
         collapsed={dockCollapsed}
         onCameraModeChange={handleCameraModeChange}
-        onLightingMoodChange={setLightingMood}
         onTogglePlay={handleTogglePlay}
         onToggleAutoTour={handleToggleAutoTour}
         onOpenGarage={handleOpenGarage}

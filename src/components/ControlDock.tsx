@@ -1,11 +1,9 @@
 import { memo } from 'react';
 import { ChevronDown, ChevronUp, Compass, Pause, Play, Warehouse } from 'lucide-react';
 import { CameraMode } from '../scene/SkyTrackViewport';
-import { LIGHTING_MOODS, LightingMood } from '../scene/skyAndLighting';
 
 interface ControlDockProps {
   cameraMode: CameraMode;
-  lightingMood: LightingMood;
   isPlaying: boolean;
   autoTour: boolean;
   progressT: number;
@@ -13,7 +11,6 @@ interface ControlDockProps {
   totalLengthMeters: number;
   collapsed: boolean;
   onCameraModeChange: (mode: CameraMode) => void;
-  onLightingMoodChange: (mood: LightingMood) => void;
   onTogglePlay: () => void;
   onToggleAutoTour: () => void;
   onOpenGarage: () => void;
@@ -26,15 +23,12 @@ const CAMERA_ITEMS: Array<{ id: CameraMode; label: string }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'flythrough', label: 'Flythrough' },
   { id: 'overpass', label: 'Overpass' },
-  { id: 'arch', label: 'Crystal Arch' },
+  { id: 'arch', label: 'Arch' },
   { id: 'waterfall', label: 'Waterfall' },
 ];
 
-const MOOD_ITEMS: LightingMood[] = ['rainforest', 'twilight', 'daybreak', 'starlight'];
-
 export const ControlDock = memo(function ControlDock({
   cameraMode,
-  lightingMood,
   isPlaying,
   autoTour,
   progressT,
@@ -42,7 +36,6 @@ export const ControlDock = memo(function ControlDock({
   totalLengthMeters,
   collapsed,
   onCameraModeChange,
-  onLightingMoodChange,
   onTogglePlay,
   onToggleAutoTour,
   onOpenGarage,
@@ -57,7 +50,6 @@ export const ControlDock = memo(function ControlDock({
         collapsed ? 'bottom-0 translate-y-[calc(100%-30px)]' : 'bottom-4 translate-y-0'
       }`}
     >
-      {/* Attached Cinema / Hide Controls Toggle */}
       <button
         type="button"
         onClick={onToggleCollapsed}
@@ -78,14 +70,12 @@ export const ControlDock = memo(function ControlDock({
         )}
       </button>
 
-      {/* Main Unified Control Dock (solid/rgba surface — no backdrop-blur over WebGL) */}
       <div
         role="toolbar"
-        aria-label="Scene camera and lighting controls"
+        aria-label="Scene camera controls"
         className="pointer-events-auto flex w-full flex-col gap-2.5 rounded-xl border border-white/14 bg-[#0b1224]/90 px-3.5 py-2.5 shadow-2xl shadow-black/50"
       >
         <div className="flex flex-nowrap items-center justify-between gap-x-3 overflow-x-auto">
-          {/* Camera View Switcher */}
           <div
             role="group"
             aria-label="Camera views"
@@ -111,38 +101,7 @@ export const ControlDock = memo(function ControlDock({
             })}
           </div>
 
-          {/* Hairline vertical divider on wider viewports */}
-          <div className="hidden h-5 w-px bg-white/14 md:block" aria-hidden="true" />
-
-          {/* Lighting Mood Switcher + Auto Tour */}
           <div className="flex items-center gap-2">
-            <div
-              role="group"
-              aria-label="Lighting mood"
-              className="flex items-center gap-1"
-            >
-              {MOOD_ITEMS.map((m) => {
-                const active = lightingMood === m;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onLightingMoodChange(m)}
-                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400 ${
-                      active
-                        ? 'bg-white/18 text-white'
-                        : 'text-slate-400 hover:bg-white/8 hover:text-slate-100'
-                    }`}
-                  >
-                    {LIGHTING_MOODS[m].label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="hidden h-4 w-px bg-white/14 sm:block" aria-hidden="true" />
-
             <button
               type="button"
               aria-pressed={autoTour}
@@ -170,7 +129,6 @@ export const ControlDock = memo(function ControlDock({
           </div>
         </div>
 
-        {/* Track Flythrough Scrubber Bar (appears cleanly when riding the circuit) */}
         {showScrubber && (
           <div className="flex items-center gap-3 border-t border-white/10 pt-2">
             <button
