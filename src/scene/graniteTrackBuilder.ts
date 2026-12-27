@@ -809,6 +809,139 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   group.add(wallInst, postInst, refInst, chevInst);
   disposables.push(wallGeom, postGeom, refGeom, chevTex, chevGeom, chevMat);
 
+  // 5b. Low-poly Yosemite-style alpine shrubs & small granite shoulder stones hugging the road edges
+  //     (strictly outside f.width * 0.5 + 1.1m so asphalt & gravel shoulders stay 100% clear)
+  const shoulderRand = createSeededRandom(7321);
+  const shrubGeom = new THREE.DodecahedronGeometry(1.0, 0);
+  const sPos = shrubGeom.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < sPos.count; i++) {
+    const sx = sPos.getX(i);
+    const sy = sPos.getY(i);
+    const sz = sPos.getZ(i);
+    const n = 0.88 + Math.abs(Math.sin(sx * 3.1 + sz * 2.7)) * 0.28;
+    sPos.setXYZ(i, sx * n * 1.18, sy * n * 0.62, sz * n);
+  }
+  shrubGeom.computeVertexNormals();
+  const shrubMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.92,
+    metalness: 0.0,
+    flatShading: true,
+  });
+
+  const sRockGeom = new THREE.DodecahedronGeometry(1.0, 0);
+  const srPos = sRockGeom.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < srPos.count; i++) {
+    const rx = srPos.getX(i);
+    const ry = srPos.getY(i);
+    const rz = srPos.getZ(i);
+    const n = 0.85 + Math.abs(Math.sin(rx * 4.7 - rz * 3.4 + ry * 2.1)) * 0.3;
+    srPos.setXYZ(i, rx * n * 1.12, ry * n * 0.68, rz * n);
+  }
+  sRockGeom.computeVertexNormals();
+  const sRockMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.95,
+    metalness: 0.02,
+    flatShading: true,
+  });
+
+  const shrubMats: THREE.Matrix4[] = [];
+  const shrubCols: THREE.Color[] = [];
+  const rockMats: THREE.Matrix4[] = [];
+  const rockCols: THREE.Color[] = [];
+  const shrubPalette = [0x4f6638, 0x62753b, 0x7a803e, 0x455c37, 0x877b42];
+  const rockPalette = [0xb3a390, 0x9c8e7c, 0xc0b09a, 0x8a7e70];
+
+  for (let i = 0; i < SEGMENTS; i += 2) {
+    const f = frames[i];
+    // Keep split fork decks, tunnel portals, and start/finish gantry clean
+    if (f.t >= split.startT - 0.015 && f.t <= split.endT + 0.015) continue;
+    if (Math.abs(f.t - 0.04) < 0.015) continue;
+
+    const innerWall = getInnerWallSideAt(f.t);
+    const innerSign = innerWall !== 0 ? innerWall : -1;
+    const outerSign = -innerSign;
+    const halfW = f.width * 0.5;
+
+    // Cluster alpine shrubs flush along the dry-stone wall & timber-post gravel lip (zero cliff overhang!)
+    if (shoulderRand() < 0.68) {
+      const side = shoulderRand() < 0.52 ? innerSign : outerSign;
+      const sc = side === innerSign ? 0.68 + shoulderRand() * 0.72 : 0.42 + shoulderRand() * 0.42;
+      const lat =
+        side === innerSign
+          ? innerSign * (halfW + 0.55 + shoulderRand() * 0.38)
+          : outerSign * (halfW - 0.12 - shoulderRand() * 0.25);
+      const sm = new THREE.Matrix4();
+      _vRight.set(f.binormal.x, f.binormal.y, f.binormal.z);
+      _vUp.set(f.normal.x, f.normal.y, f.normal.z);
+      _vBack.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
+      sm.makeBasis(_vRight, _vUp, _vBack);
+      sm.setPosition(
+        f.position.x + f.binormal.x * lat + f.normal.x * (side === innerSign ? 0.62 : sc * 0.22),
+        f.position.y + f.binormal.y * lat + f.normal.y * (side === innerSign ? 0.62 : sc * 0.22),
+        f.position.z + f.binormal.z * lat + f.normal.z * (side === innerSign ? 0.62 : sc * 0.22)
+      );
+      _q.setFromAxisAngle(_localY, shoulderRand() * Math.PI * 2);
+      _s.set(sc * (0.9 + shoulderRand() * 0.3), sc * (0.78 + shoulderRand() * 0.32), sc * (0.9 + shoulderRand() * 0.3));
+      _m4.compose(new THREE.Vector3(), _q, _s);
+      sm.multiply(_m4);
+      shrubMats.push(sm);
+      const col = new THREE.Color(shrubPalette[Math.floor(shoulderRand() * shrubPalette.length)]);
+      col.offsetHSL((shoulderRand() - 0.5) * 0.03, (shoulderRand() - 0.5) * 0.06, (shoulderRand() - 0.5) * 0.08);
+      shrubCols.push(col);
+    }
+
+    // Small warm golden-lit granite shoulder stones resting strictly on the asphalt/gravel edge & wall cap
+    if (shoulderRand() < 0.62) {
+      const side = shoulderRand() < 0.58 ? innerSign : outerSign;
+      const sc = side === innerSign ? 0.42 + shoulderRand() * 0.45 : 0.32 + shoulderRand() * 0.28;
+      const lat =
+        side === innerSign
+          ? innerSign * (halfW - 0.25 + shoulderRand() * 0.45)
+          : outerSign * (halfW - 0.18 - shoulderRand() * 0.22);
+      const rm = new THREE.Matrix4();
+      _vRight.set(f.binormal.x, f.binormal.y, f.binormal.z);
+      _vUp.set(f.normal.x, f.normal.y, f.normal.z);
+      _vBack.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
+      rm.makeBasis(_vRight, _vUp, _vBack);
+      rm.setPosition(
+        f.position.x + f.binormal.x * lat + f.normal.x * (sc * 0.24),
+        f.position.y + f.binormal.y * lat + f.normal.y * (sc * 0.24),
+        f.position.z + f.binormal.z * lat + f.normal.z * (sc * 0.24)
+      );
+      _q.setFromEuler(new THREE.Euler(shoulderRand() * 0.35, shoulderRand() * Math.PI * 2, shoulderRand() * 0.35));
+      _s.set(sc * (0.85 + shoulderRand() * 0.4), sc * (0.65 + shoulderRand() * 0.35), sc * (0.85 + shoulderRand() * 0.38));
+      _m4.compose(new THREE.Vector3(), _q, _s);
+      rm.multiply(_m4);
+      rockMats.push(rm);
+      const col = new THREE.Color(rockPalette[Math.floor(shoulderRand() * rockPalette.length)]);
+      col.offsetHSL(0, 0, (shoulderRand() - 0.5) * 0.08);
+      rockCols.push(col);
+    }
+  }
+
+  const shrubInst = new THREE.InstancedMesh(shrubGeom, shrubMat, shrubMats.length);
+  shrubMats.forEach((m, idx) => {
+    shrubInst.setMatrixAt(idx, m);
+    shrubInst.setColorAt(idx, shrubCols[idx]);
+  });
+  shrubInst.instanceMatrix.needsUpdate = true;
+  if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
+  shrubInst.computeBoundingSphere();
+
+  const sRockInst = new THREE.InstancedMesh(sRockGeom, sRockMat, rockMats.length);
+  rockMats.forEach((m, idx) => {
+    sRockInst.setMatrixAt(idx, m);
+    sRockInst.setColorAt(idx, rockCols[idx]);
+  });
+  sRockInst.instanceMatrix.needsUpdate = true;
+  if (sRockInst.instanceColor) sRockInst.instanceColor.needsUpdate = true;
+  sRockInst.computeBoundingSphere();
+
+  group.add(shrubInst, sRockInst);
+  disposables.push(shrubGeom, shrubMat, sRockGeom, sRockMat);
+
   // 6. Start / Finish Timber-and-Steel Alpine Vista Gantry (aligned to FINISH_T = 0.04)
   const sf = sampleTrackAt(0.04);
   const gantry = new THREE.Group();
