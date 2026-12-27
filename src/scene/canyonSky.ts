@@ -48,7 +48,7 @@ const CANYON_SKY_FRAG = `
     float v = 0.0;
     float a = 0.5;
     mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
       v += a * noise(p);
       p = rot * p * 2.06;
       a *= 0.5;
@@ -207,7 +207,7 @@ const PLANET_FRAG = `
   float fbm3(vec3 p) {
     float v = 0.0;
     float a = 0.5;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 3; i++) {
       v += a * noise3(p);
       p = p * 2.04 + vec3(13.1, -7.7, 5.3);
       a *= 0.5;
@@ -231,9 +231,9 @@ const PLANET_FRAG = `
     ));
 
     float landMask = fbm3(pn * 3.15 + vec3(0.4, 1.1, -0.8));
-    float cloudBase = fbm3(pn * 4.4 + vec3(rot * 2.2, 0.3, -1.5));
-    float cloudBands = fbm3(vec3(pn.x * 5.2, pn.y * 10.5, pn.z * 5.2) + vec3(1.7, -0.6, 0.9));
-    float clouds = smoothstep(0.44, 0.78, cloudBase * 0.65 + cloudBands * 0.35);
+    // Single swirled cloud-band lookup instead of two separate fbm3 calls (60% fewer 3D noise ops!)
+    vec3 cloudCoord = vec3(pn.x * 4.6, pn.y * 8.2, pn.z * 4.6) + vec3(rot * 2.2 + landMask * 0.55, 0.3, -1.5);
+    float clouds = smoothstep(0.42, 0.78, fbm3(cloudCoord));
 
     // Luminous azure ocean + teal ice-shelf continents + bright cyan upper cloud tops
     vec3 deepOcean = vec3(0.05, 0.24, 0.62);
@@ -458,7 +458,7 @@ export function createCanyonSky(): CanyonSkyRig {
   const textures: THREE.Texture[] = [];
 
   // 1. Deep cosmic sky dome
-  const domeGeom = new THREE.SphereGeometry(SKY_DOME_RADIUS, 40, 24);
+  const domeGeom = new THREE.SphereGeometry(SKY_DOME_RADIUS, 32, 18);
   const domeMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -478,7 +478,7 @@ export function createCanyonSky(): CanyonSkyRig {
   group.add(domeMesh);
 
   // 2. Twinkling multi-tier starfield (dust stars + tinted hero stars)
-  const starCount = 2400;
+  const starCount = 1400;
   const starPos = new Float32Array(starCount * 3);
   const starColors = new Float32Array(starCount * 3);
   const starSizes = new Float32Array(starCount);
@@ -557,7 +557,7 @@ export function createCanyonSky(): CanyonSkyRig {
   planetGroup.position.set(480, -110, -4300);
 
   const planetRadius = 1380;
-  const planetGeom = new THREE.SphereGeometry(planetRadius, 64, 48);
+  const planetGeom = new THREE.SphereGeometry(planetRadius, 44, 28);
   const planetMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -577,7 +577,7 @@ export function createCanyonSky(): CanyonSkyRig {
   planetGroup.add(planetMesh);
 
   // Inner bright cyan atmospheric rim shell
-  const atmoInnerGeom = new THREE.SphereGeometry(planetRadius * 1.07, 48, 32);
+  const atmoInnerGeom = new THREE.SphereGeometry(planetRadius * 1.07, 32, 20);
   const atmoInnerMat = new THREE.ShaderMaterial({
     uniforms: {
       uColorInner: { value: new THREE.Color(0x9beeff) },
@@ -602,7 +602,7 @@ export function createCanyonSky(): CanyonSkyRig {
   planetGroup.add(atmoInner);
 
   // Outer wide indigo-violet scatter halo (front edge stays behind canyon floor at z = -2300!)
-  const atmoOuterGeom = new THREE.SphereGeometry(planetRadius * 1.24, 40, 24);
+  const atmoOuterGeom = new THREE.SphereGeometry(planetRadius * 1.24, 32, 18);
   const atmoOuterMat = new THREE.ShaderMaterial({
     uniforms: {
       uColorInner: { value: new THREE.Color(0x52a8ff) },
@@ -664,7 +664,7 @@ export function createCanyonSky(): CanyonSkyRig {
     mGroup.name = name;
     mGroup.position.set(...pos);
 
-    const mg = new THREE.SphereGeometry(radius, 36, 24);
+    const mg = new THREE.SphereGeometry(radius, 28, 18);
     const mm = new THREE.ShaderMaterial({
       uniforms: {
         uSunDir: { value: SUN_DIR.clone() },
@@ -685,7 +685,7 @@ export function createCanyonSky(): CanyonSkyRig {
     mesh.renderOrder = -5;
     mGroup.add(mesh);
 
-    const hg = new THREE.SphereGeometry(radius * 1.32, 28, 18);
+    const hg = new THREE.SphereGeometry(radius * 1.32, 20, 14);
     const hm = new THREE.ShaderMaterial({
       uniforms: {
         uColorInner: { value: new THREE.Color(haloHex) },

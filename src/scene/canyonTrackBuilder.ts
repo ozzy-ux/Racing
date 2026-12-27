@@ -69,8 +69,6 @@ interface CanyonDeckTextures {
   roadMap: THREE.CanvasTexture;
   roadRoughness: THREE.CanvasTexture;
   roadBump: THREE.CanvasTexture;
-  chevronLeft: THREE.CanvasTexture;
-  chevronRight: THREE.CanvasTexture;
   checker: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -273,65 +271,7 @@ function createCanyonDeckTextures(): CanyonDeckTextures {
   roadBump.wrapT = THREE.RepeatWrapping;
   roadBump.anisotropy = 4;
 
-  // 3. Purple-and-yellow chevron turn boards (kept spaced outside the deck as warning signs)
-  const makeChevronTex = (pointLeft: boolean): THREE.CanvasTexture => {
-    const w = 512;
-    const h = 128;
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const cx = c.getContext('2d')!;
-
-    cx.fillStyle = '#d6e3ff';
-    cx.fillRect(0, 0, w, h);
-
-    const g = cx.createLinearGradient(0, 6, 0, h - 6);
-    g.addColorStop(0, '#7e48f5');
-    g.addColorStop(0.5, '#6830df');
-    g.addColorStop(1, '#4f20b8');
-    cx.fillStyle = g;
-    cx.fillRect(8, 8, w - 16, h - 16);
-
-    cx.strokeStyle = 'rgba(230,222,255,0.65)';
-    cx.lineWidth = 3;
-    cx.strokeRect(11, 11, w - 22, h - 22);
-
-    const count = 6;
-    const spacing = (w - 40) / count;
-    for (let i = 0; i < count; i++) {
-      const centerX = 20 + spacing * (i + 0.5);
-      const midY = h * 0.5;
-      const tipX = pointLeft ? centerX - 24 : centerX + 24;
-      const tailX = pointLeft ? centerX + 12 : centerX - 12;
-      const outerTailX = pointLeft ? tailX + 18 : tailX - 18;
-      const outerTipX = pointLeft ? tipX + 18 : tipX - 18;
-
-      cx.beginPath();
-      cx.moveTo(tailX, 20);
-      cx.lineTo(tipX, midY);
-      cx.lineTo(tailX, h - 20);
-      cx.lineTo(outerTailX, h - 20);
-      cx.lineTo(outerTipX, midY);
-      cx.lineTo(outerTailX, 20);
-      cx.closePath();
-
-      cx.fillStyle = '#fde047';
-      cx.fill();
-      cx.strokeStyle = '#ffffff';
-      cx.lineWidth = 2.5;
-      cx.stroke();
-    }
-
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
-    return tex;
-  };
-
-  const chevronLeft = makeChevronTex(true);
-  const chevronRight = makeChevronTex(false);
-
-  // 4. Sci-fi cyan/white checkered finish strip
+  // 3. Sci-fi cyan/white checkered finish strip
   const chk = document.createElement('canvas');
   chk.width = 512;
   chk.height = 128;
@@ -357,15 +297,11 @@ function createCanyonDeckTextures(): CanyonDeckTextures {
     roadMap,
     roadRoughness,
     roadBump,
-    chevronLeft,
-    chevronRight,
     checker,
     dispose: () => {
       roadMap.dispose();
       roadRoughness.dispose();
       roadBump.dispose();
-      chevronLeft.dispose();
-      chevronRight.dispose();
       checker.dispose();
     },
   };
@@ -444,8 +380,8 @@ export function buildCanyonTrack(): TrackBuildResult {
 
   const meta = getTrackMetadata('canyon');
   const gap = getActiveTrackGap();
-  const SEGMENTS = 1080;
-  const CROSS_SEGS = 6;
+  const SEGMENTS = 640;
+  const CROSS_SEGS = 4;
   const frames = sampleTrackArray(SEGMENTS);
   const uvTileLength = 24;
   const totalV = meta.totalLengthMeters / uvTileLength;
@@ -594,11 +530,12 @@ export function buildCanyonTrack(): TrackBuildResult {
   // Transverse structural cross-ribs directly visible through the glass panels (InstancedMesh)
   const ribGeom = new THREE.BoxGeometry(1, 0.42, 0.62);
   geometries.push(ribGeom);
-  const ribStep = 4; // ~11.6m between crisp glass support ribs
+  const ribStep = 3; // ~11.9m between crisp under-deck cross ribs
   const maxRibs = Math.ceil(SEGMENTS / ribStep);
   const ribInst = new THREE.InstancedMesh(ribGeom, frameSteelMat, maxRibs);
   ribInst.name = 'CanyonGlassCrossRibs';
   const tmpM = new THREE.Matrix4();
+  const tmpOut = new THREE.Matrix4();
   const tmpOff = new THREE.Matrix4();
   const tmpScale = new THREE.Matrix4();
   let rIdx = 0;
@@ -609,7 +546,8 @@ export function buildCanyonTrack(): TrackBuildResult {
     frameToMatrix(f, tmpM);
     tmpOff.makeTranslation(0, rampY - 0.28, 0);
     tmpScale.makeScale(f.width + 0.2, 1, 1);
-    ribInst.setMatrixAt(rIdx++, tmpM.clone().multiply(tmpOff).multiply(tmpScale));
+    tmpOut.multiplyMatrices(tmpM, tmpOff).multiply(tmpScale);
+    ribInst.setMatrixAt(rIdx++, tmpOut);
   }
   ribInst.count = rIdx;
   ribInst.instanceMatrix.needsUpdate = true;
@@ -663,22 +601,31 @@ export function buildCanyonTrack(): TrackBuildResult {
     group.add(landHolder);
   }
 
-  // --- 5. Bold Floating Neon Chevrons (opaque, richly colored, aligned cleanly straight along outer curve edge!) ---
+  // --- 5. Bold Instanced Floating Neon Chevrons (3 draw calls total, GPU bobbing & wave, parallel to road tangent) ---
   const chevVert = `
+    attribute float aPhase;
+    attribute float aBobPhase;
+    attribute float aBobScale;
+    uniform float uTime;
     varying vec2 vUv;
+    varying float vPhase;
     void main() {
       vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      vPhase = aPhase;
+      vec3 pos = position;
+      pos.y += sin(uTime * 2.4 + aBobPhase) * aBobScale;
+      vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(pos, 1.0);
+      gl_Position = projectionMatrix * mvPosition;
     }
   `;
   const chevFrag = `
     uniform float uTime;
-    uniform float uPhase;
     uniform float uIsEcho;
     varying vec2 vUv;
+    varying float vPhase;
     void main() {
       // Bold opaque scrolling energy wave from tail to tip (zero faint transparency washout!)
-      float flow = fract((vUv.x + 2.0) * 0.34 - uTime * 2.0 + uPhase);
+      float flow = fract((vUv.x + 2.0) * 0.34 - uTime * 2.0 + vPhase);
       float band = smoothstep(0.0, 0.25, flow) * (1.0 - smoothstep(0.45, 0.85, flow));
 
       vec3 amber = vec3(1.0, 0.44, 0.04);
@@ -698,6 +645,13 @@ export function buildCanyonTrack(): TrackBuildResult {
       #include <colorspace_fragment>
     }
   `;
+  const chevBorderFrag = `
+    uniform vec3 uColor;
+    void main() {
+      gl_FragColor = vec4(uColor, 1.0);
+      #include <colorspace_fragment>
+    }
+  `;
 
   // Sculpted chunky 3D floating chevron arrow pointing along +X
   const chevShape = new THREE.Shape();
@@ -709,96 +663,163 @@ export function buildCanyonTrack(): TrackBuildResult {
   chevShape.lineTo(0.45, 0.0);
   chevShape.closePath();
 
-  const lightChevGeom = new THREE.ExtrudeGeometry(chevShape, {
+  const baseChevGeom = new THREE.ExtrudeGeometry(chevShape, {
     depth: 0.44,
     bevelEnabled: true,
     bevelThickness: 0.08,
     bevelSize: 0.08,
     bevelSegments: 1,
   });
-  lightChevGeom.translate(0, 0, -0.22);
-  geometries.push(lightChevGeom);
+  baseChevGeom.translate(0, 0, -0.22);
+  const leadChevGeom = baseChevGeom;
+  const echoChevGeom = baseChevGeom.clone();
+  const borderChevGeom = baseChevGeom.clone();
+  geometries.push(leadChevGeom, echoChevGeom, borderChevGeom);
 
-  const chevBorderMat = new THREE.MeshBasicMaterial({ color: 0x2a1258 });
-  materials.push(chevBorderMat);
+  const chevMainMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIsEcho: { value: 0.0 },
+    },
+    vertexShader: chevVert,
+    fragmentShader: chevFrag,
+    transparent: false,
+    depthWrite: true,
+  });
+  const chevEchoMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIsEcho: { value: 1.0 },
+    },
+    vertexShader: chevVert,
+    fragmentShader: chevFrag,
+    transparent: false,
+    depthWrite: true,
+  });
+  const chevBorderMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(0x2a1258) },
+    },
+    vertexShader: chevVert,
+    fragmentShader: chevBorderFrag,
+    transparent: false,
+    depthWrite: true,
+  });
+  materials.push(chevMainMat, chevEchoMat, chevBorderMat);
 
-  const chevMaterials: THREE.ShaderMaterial[] = [];
-  const chevHolders: Array<{ obj: THREE.Object3D; baseY: number; phase: number }> = [];
-
-  const chevronGroup = new THREE.Group();
-  chevronGroup.name = 'CanyonFloatingLightChevrons';
-
-  let chevIdx = 0;
-  for (let i = 0; i < SEGMENTS; i += 14) {
+  // Collect chevron curve placements first so InstancedMeshes are sized exactly
+  const chevStep = 8;
+  const chevPlacements: Array<{ frame: TrackFrame; outsideSign: number; rampY: number; phase: number; bobPhase: number }> = [];
+  for (let i = 0; i < SEGMENTS; i += chevStep) {
     if (isGapSeg(i)) continue;
     const f = frames[i];
     if (Math.abs(f.t - 0.04) < 0.025) continue;
     if (Math.abs(f.curvature) < 0.0036) continue;
-
-    const outsideSign = f.curvature > 0 ? -1 : 1;
-    const rampY = getTrackRampOffsetAt(f.t);
-    const holder = new THREE.Group();
-    holder.matrixAutoUpdate = false;
-    holder.matrix.copy(frameToMatrix(f));
-
-    const phase = (chevIdx * 0.22) % 1;
-    const mainMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uPhase: { value: phase },
-        uIsEcho: { value: 0.0 },
-      },
-      vertexShader: chevVert,
-      fragmentShader: chevFrag,
-      transparent: false,
-      depthWrite: true,
+    const idx = chevPlacements.length;
+    chevPlacements.push({
+      frame: f,
+      outsideSign: f.curvature > 0 ? -1 : 1,
+      rampY: getTrackRampOffsetAt(f.t),
+      phase: (idx * 0.22) % 1,
+      bobPhase: idx * 0.65,
     });
-    const echoMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uPhase: { value: (phase + 0.35) % 1 },
-        uIsEcho: { value: 1.0 },
-      },
-      vertexShader: chevVert,
-      fragmentShader: chevFrag,
-      transparent: false,
-      depthWrite: true,
-    });
-    materials.push(mainMat, echoMat);
-    chevMaterials.push(mainMat, echoMat);
+  }
 
-    // Floating boldly 3.6m outside the open edge, aligned STRICTLY parallel to road tangent (never tilted inward!)
-    const signX = outsideSign * (f.width * 0.5 + 3.6);
-    const baseY = rampY + 2.8;
-    const pair = new THREE.Group();
-    pair.position.set(signX, baseY, 0);
-    // Exact forward tangent (-Z): rotating +X by +PI/2 points strictly straight along the curve edge!
-    pair.rotation.y = Math.PI * 0.5;
-    pair.scale.setScalar(1.18);
+  const chevronGroup = new THREE.Group();
+  chevronGroup.name = 'CanyonFloatingLightChevrons';
+  const chevCount = chevPlacements.length;
 
-    // Deep-violet crisp backing frame so bright gold chevron pops even over the bright cyan planet
-    const frameBack = new THREE.Mesh(lightChevGeom, chevBorderMat);
-    frameBack.scale.set(1.14, 1.14, 0.72);
-    pair.add(frameBack);
+  if (chevCount > 0) {
+    const leadPhases = new Float32Array(chevCount);
+    const leadBobPhases = new Float32Array(chevCount);
+    const leadBobScales = new Float32Array(chevCount);
 
-    const outerBlade = new THREE.Mesh(lightChevGeom, mainMat);
-    pair.add(outerBlade);
+    const echoPhases = new Float32Array(chevCount);
+    const echoBobPhases = new Float32Array(chevCount);
+    const echoBobScales = new Float32Array(chevCount);
 
-    // Bold secondary cyan/violet trailing chevron floating right behind it
-    const echoBack = new THREE.Mesh(lightChevGeom, chevBorderMat);
-    echoBack.position.set(-3.1, 0, 0);
-    echoBack.scale.set(0.9, 0.9, 0.7);
-    pair.add(echoBack);
+    const borderPhases = new Float32Array(chevCount * 2);
+    const borderBobPhases = new Float32Array(chevCount * 2);
+    const borderBobScales = new Float32Array(chevCount * 2);
 
-    const echoBlade = new THREE.Mesh(lightChevGeom, echoMat);
-    echoBlade.position.set(-3.1, 0, 0);
-    echoBlade.scale.set(0.79, 0.79, 0.95);
-    pair.add(echoBlade);
+    const leadInst = new THREE.InstancedMesh(leadChevGeom, chevMainMat, chevCount);
+    leadInst.name = 'CanyonChevronsLead';
+    const echoInst = new THREE.InstancedMesh(echoChevGeom, chevEchoMat, chevCount);
+    echoInst.name = 'CanyonChevronsEcho';
+    const borderInst = new THREE.InstancedMesh(borderChevGeom, chevBorderMat, chevCount * 2);
+    borderInst.name = 'CanyonChevronsBorder';
 
-    chevHolders.push({ obj: pair, baseY, phase: chevIdx * 0.65 });
-    holder.add(pair);
-    chevronGroup.add(holder);
-    chevIdx++;
+    const pairBaseMat = new THREE.Matrix4();
+    const rotY = new THREE.Matrix4().makeRotationY(Math.PI * 0.5);
+    const pairScale = new THREE.Matrix4().makeScale(1.18, 1.18, 1.18);
+    const frameBackLocal = new THREE.Matrix4().makeScale(1.14, 1.14, 0.72);
+    const echoOffset = new THREE.Matrix4().makeTranslation(-3.1, 0, 0);
+    const echoBackScale = new THREE.Matrix4().makeScale(0.9, 0.9, 0.7);
+    const echoBladeScale = new THREE.Matrix4().makeScale(0.79, 0.79, 0.95);
+    const echoBackLocal = echoOffset.clone().multiply(echoBackScale);
+    const echoBladeLocal = echoOffset.clone().multiply(echoBladeScale);
+    const workMat = new THREE.Matrix4();
+
+    // Scale bob amplitude inversely by each mesh's Y scale so frame/blade/echo move identically in world space
+    const baseBob = 0.38;
+    const leadBobS = baseBob / 1.18;
+    const echoBobS = baseBob / (1.18 * 0.79);
+    const frameBackBobS = baseBob / (1.18 * 1.14);
+    const echoBackBobS = baseBob / (1.18 * 0.9);
+
+    for (let i = 0; i < chevCount; i++) {
+      const cp = chevPlacements[i];
+      frameToMatrix(cp.frame, tmpM);
+      // Floating boldly 3.6m outside open edge, strictly parallel to road forward tangent (-Z)
+      tmpOff.makeTranslation(cp.outsideSign * (cp.frame.width * 0.5 + 3.6), cp.rampY + 2.8, 0);
+      pairBaseMat.multiplyMatrices(tmpM, tmpOff).multiply(rotY).multiply(pairScale);
+
+      leadInst.setMatrixAt(i, pairBaseMat);
+      leadPhases[i] = cp.phase;
+      leadBobPhases[i] = cp.bobPhase;
+      leadBobScales[i] = leadBobS;
+
+      workMat.multiplyMatrices(pairBaseMat, echoBladeLocal);
+      echoInst.setMatrixAt(i, workMat);
+      echoPhases[i] = (cp.phase + 0.35) % 1;
+      echoBobPhases[i] = cp.bobPhase;
+      echoBobScales[i] = echoBobS;
+
+      const bi = i * 2;
+      workMat.multiplyMatrices(pairBaseMat, frameBackLocal);
+      borderInst.setMatrixAt(bi, workMat);
+      borderPhases[bi] = 0;
+      borderBobPhases[bi] = cp.bobPhase;
+      borderBobScales[bi] = frameBackBobS;
+
+      workMat.multiplyMatrices(pairBaseMat, echoBackLocal);
+      borderInst.setMatrixAt(bi + 1, workMat);
+      borderPhases[bi + 1] = 0;
+      borderBobPhases[bi + 1] = cp.bobPhase;
+      borderBobScales[bi + 1] = echoBackBobS;
+    }
+
+    leadChevGeom.setAttribute('aPhase', new THREE.InstancedBufferAttribute(leadPhases, 1));
+    leadChevGeom.setAttribute('aBobPhase', new THREE.InstancedBufferAttribute(leadBobPhases, 1));
+    leadChevGeom.setAttribute('aBobScale', new THREE.InstancedBufferAttribute(leadBobScales, 1));
+
+    echoChevGeom.setAttribute('aPhase', new THREE.InstancedBufferAttribute(echoPhases, 1));
+    echoChevGeom.setAttribute('aBobPhase', new THREE.InstancedBufferAttribute(echoBobPhases, 1));
+    echoChevGeom.setAttribute('aBobScale', new THREE.InstancedBufferAttribute(echoBobScales, 1));
+
+    borderChevGeom.setAttribute('aPhase', new THREE.InstancedBufferAttribute(borderPhases, 1));
+    borderChevGeom.setAttribute('aBobPhase', new THREE.InstancedBufferAttribute(borderBobPhases, 1));
+    borderChevGeom.setAttribute('aBobScale', new THREE.InstancedBufferAttribute(borderBobScales, 1));
+
+    leadInst.instanceMatrix.needsUpdate = true;
+    echoInst.instanceMatrix.needsUpdate = true;
+    borderInst.instanceMatrix.needsUpdate = true;
+    leadInst.computeBoundingSphere();
+    echoInst.computeBoundingSphere();
+    borderInst.computeBoundingSphere();
+
+    chevronGroup.add(borderInst, leadInst, echoInst);
   }
   group.add(chevronGroup);
 
@@ -1009,13 +1030,9 @@ export function buildCanyonTrack(): TrackBuildResult {
       boostShaderMat.uniforms.uTime.value = time;
       amberGlowMat.emissiveIntensity = 0.84 + 0.16 * Math.sin(time * 2.8);
       cyanGlowMat.emissiveIntensity = 0.88 + 0.14 * Math.sin(time * 3.4 + 1.1);
-      for (let i = 0; i < chevMaterials.length; i++) {
-        chevMaterials[i].uniforms.uTime.value = time;
-      }
-      for (let i = 0; i < chevHolders.length; i++) {
-        const ch = chevHolders[i];
-        ch.obj.position.y = ch.baseY + Math.sin(time * 2.4 + ch.phase) * 0.38;
-      }
+      chevMainMat.uniforms.uTime.value = time;
+      chevEchoMat.uniforms.uTime.value = time;
+      chevBorderMat.uniforms.uTime.value = time;
     },
     dispose: () => {
       tex.dispose();

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createSeededRandom } from './seededRandom';
 import { sampleTrackArray } from './trackMath';
 
@@ -61,7 +62,7 @@ interface MesaTextures {
 function createMesaTextures(): MesaTextures {
   const rand = createSeededRandom(8842);
 
-  // 1. Stratified red-rock cliff face albedo + bump (mapped vertically along mesa height)
+  // 1. Stratified red-rock cliff face albedo (512x512 crisp bands) + bump (256x256 for fast startup/memory)
   const w = 512;
   const h = 512;
   const mc = document.createElement('canvas');
@@ -69,9 +70,11 @@ function createMesaTextures(): MesaTextures {
   mc.height = h;
   const ctx = mc.getContext('2d')!;
 
+  const bw = 256;
+  const bh = 256;
   const bc = document.createElement('canvas');
-  bc.width = w;
-  bc.height = h;
+  bc.width = bw;
+  bc.height = bh;
   const bctx = bc.getContext('2d')!;
 
   const strataPalette = [
@@ -94,16 +97,17 @@ function createMesaTextures(): MesaTextures {
     ctx.fillStyle = col;
     ctx.fillRect(0, y, w, bandH + 2);
 
-    // Subtle wavy sedimentary line across the stratum
+    // Subtle wavy sedimentary line across the stratum (scaled 0.5x into 256x256 bump map)
     const bv = Math.floor(78 + rand() * 145);
+    const by = y * 0.5;
     bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bctx.fillRect(0, y, w, bandH + 2);
+    bctx.fillRect(0, by, bw, bandH * 0.5 + 1);
 
     // Dark recessed bedding groove between rock layers
     ctx.fillStyle = `rgba(42, 16, 26, ${(0.28 + rand() * 0.36).toFixed(2)})`;
     ctx.fillRect(0, y, w, 2 + Math.floor(rand() * 3));
     bctx.fillStyle = 'rgb(28,28,28)';
-    bctx.fillRect(0, y, w, 3);
+    bctx.fillRect(0, by, bw, 2);
 
     // Sunlit pale dust highlight sitting on top edge of ledge
     ctx.fillStyle = `rgba(255, 214, 170, ${(0.12 + rand() * 0.18).toFixed(2)})`;
@@ -123,7 +127,7 @@ function createMesaTextures(): MesaTextures {
         : `rgba(248, 198, 148, ${(0.05 + rand() * 0.08).toFixed(2)})`;
     ctx.fillRect(fx, fy, 1 + rand() * 2.5, fh);
     bctx.fillStyle = 'rgba(52,52,52,0.35)';
-    bctx.fillRect(fx, fy, 1.5, fh);
+    bctx.fillRect(fx * 0.5, fy * 0.5, 1, fh * 0.5);
   }
 
   const strataMap = new THREE.CanvasTexture(mc);
@@ -135,23 +139,24 @@ function createMesaTextures(): MesaTextures {
   const strataBump = new THREE.CanvasTexture(bc);
   strataBump.wrapS = THREE.RepeatWrapping;
   strataBump.wrapT = THREE.RepeatWrapping;
-  strataBump.anisotropy = 4;
+  strataBump.anisotropy = 2;
 
-  // 2. Subtle sandy canyon floor detail tile (multiplied with vertex colors)
+  // 2. Subtle sandy canyon floor detail tile (256x256, multiplied with vertex colors)
+  const fs = 256;
   const fc = document.createElement('canvas');
-  fc.width = 512;
-  fc.height = 512;
+  fc.width = fs;
+  fc.height = fs;
   const fctx = fc.getContext('2d')!;
   fctx.fillStyle = '#d4d0d8';
-  fctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 160; i++) {
-    const ry = rand() * 512;
+  fctx.fillRect(0, 0, fs, fs);
+  for (let i = 0; i < 110; i++) {
+    const ry = rand() * fs;
     fctx.fillStyle = rand() > 0.5 ? 'rgba(255,244,230,0.08)' : 'rgba(90,62,88,0.09)';
-    fctx.fillRect(0, ry, 512, 2 + rand() * 8);
+    fctx.fillRect(0, ry, fs, 1 + rand() * 4);
   }
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 1600; i++) {
     fctx.fillStyle = rand() > 0.5 ? 'rgba(255,235,215,0.08)' : 'rgba(62,40,68,0.11)';
-    fctx.fillRect(rand() * 512, rand() * 512, 2, 2);
+    fctx.fillRect(rand() * fs, rand() * fs, 1.5, 1.5);
   }
   const floorMap = new THREE.CanvasTexture(fc);
   floorMap.colorSpace = THREE.SRGBColorSpace;
@@ -357,7 +362,7 @@ export function buildCanyonWorld(): CanyonWorldResult {
 
   // --- 1. Sweeping Canyon Floor Terrain (bounded inside ±2300m so horizon planet sits cleanly behind!) ---
   const floorSize = 4600;
-  const floorSegs = 80;
+  const floorSegs = 56;
   const floorGeom = new THREE.PlaneGeometry(floorSize, floorSize, floorSegs, floorSegs);
   floorGeom.rotateX(-Math.PI / 2);
 
@@ -485,6 +490,14 @@ export function buildCanyonWorld(): CanyonWorldResult {
     });
   }
 
+  // Bucket static mesa & spire geometries by material and merge into 3 draw calls total!
+  const mesaBaseBucket: THREE.BufferGeometry[] = [];
+  const mesaWarmBucket: THREE.BufferGeometry[] = [];
+  const mesaCoolBucket: THREE.BufferGeometry[] = [];
+  const bakeMat = new THREE.Matrix4();
+  const bakeRotY = new THREE.Matrix4();
+  const bakePos = new THREE.Matrix4();
+
   for (const m of heroMesas) {
     // Guarantee zero track overlap on inner/mid mesas
     const footprint = m.radius * Math.max(m.aspectX ?? 1, m.aspectZ ?? 1) * 1.05;
@@ -500,20 +513,20 @@ export function buildCanyonWorld(): CanyonWorldResult {
       m.aspectZ ?? 1,
       m.tiers ?? 3
     );
-    geometries.push(mg);
-
-    const matChoice =
-      m.tintHex !== undefined
-        ? mesaCoolMat
-        : m.seed % 3 === 0
-          ? mesaWarmMat
-          : mesaMat;
-    const mesh = new THREE.Mesh(mg, matChoice);
     const groundY = canyonFloorHeightAt(m.x, m.z);
     // Embed base slightly (-10m) so talus skirts always meet sloped terrain seamlessly with zero floating gap!
-    mesh.position.set(m.x, groundY - 10, m.z);
-    mesh.rotation.y = m.rotY;
-    mesasGroup.add(mesh);
+    bakePos.makeTranslation(m.x, groundY - 10, m.z);
+    bakeRotY.makeRotationY(m.rotY);
+    bakeMat.multiplyMatrices(bakePos, bakeRotY);
+    mg.applyMatrix4(bakeMat);
+
+    if (m.tintHex !== undefined) {
+      mesaCoolBucket.push(mg);
+    } else if (m.seed % 3 === 0) {
+      mesaWarmBucket.push(mg);
+    } else {
+      mesaBaseBucket.push(mg);
+    }
   }
 
   // --- 4. Slender Inner-Valley Rock Spires & Hoodoos (verified safe clearance!) ---
@@ -533,12 +546,29 @@ export function buildCanyonWorld(): CanyonWorldResult {
     if (sp.r * 1.25 + 16 > minTrackClearance(sp.x, sp.z)) continue;
     if (distFromHelixTower(sp.x, sp.z) < 75) continue;
     const sg = buildStratifiedMesaGeometry(sp.seed, sp.r, sp.h, 6, 0.92, 1.08, 3);
-    geometries.push(sg);
-    const mesh = new THREE.Mesh(sg, sp.seed % 2 === 0 ? mesaWarmMat : mesaMat);
-    mesh.position.set(sp.x, canyonFloorHeightAt(sp.x, sp.z) - 6, sp.z);
-    mesh.rotation.y = sp.seed * 0.7;
-    mesasGroup.add(mesh);
+    bakePos.makeTranslation(sp.x, canyonFloorHeightAt(sp.x, sp.z) - 6, sp.z);
+    bakeRotY.makeRotationY(sp.seed * 0.7);
+    bakeMat.multiplyMatrices(bakePos, bakeRotY);
+    sg.applyMatrix4(bakeMat);
+
+    if (sp.seed % 2 === 0) mesaWarmBucket.push(sg);
+    else mesaBaseBucket.push(sg);
   }
+
+  const mergeBucket = (bucket: THREE.BufferGeometry[], mat: THREE.Material, name: string) => {
+    if (bucket.length === 0) return;
+    const merged = mergeGeometries(bucket, false);
+    for (const src of bucket) src.dispose();
+    if (!merged) return;
+    geometries.push(merged);
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = name;
+    mesasGroup.add(mesh);
+  };
+
+  mergeBucket(mesaBaseBucket, mesaMat, 'CanyonMesasBase');
+  mergeBucket(mesaWarmBucket, mesaWarmMat, 'CanyonMesasWarm');
+  mergeBucket(mesaCoolBucket, mesaCoolMat, 'CanyonMesasCool');
   group.add(mesasGroup);
 
   // --- 5. Instanced Red-Rock Talus Boulders Scattered Along Canyon Floor ---
