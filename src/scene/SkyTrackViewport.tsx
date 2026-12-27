@@ -33,6 +33,7 @@ import { createRaceAudio } from './raceAudio';
 import {
   ActiveProjectile,
   addPickupToInventory,
+  AI_RESPAWN_DROP_DURATION,
   AiRacerState,
   BargeWave,
   consumeSelectedPowerUp,
@@ -737,8 +738,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       }
     };
 
-    const applyHitToAi = (ent: AiEntity, dmg: number, pushLat = 0): 'hit' | 'shield' | 'reboot' => {
+    const applyHitToAi = (
+      ent: AiEntity,
+      dmg: number,
+      pushLat = 0,
+      attackerId?: string
+    ): 'hit' | 'shield' | 'reboot' => {
       const ai = ent.state;
+      if ((ai.fallTimer ?? 0) > 0) return 'hit';
       const af = sampleTrackAt(ai.t);
       _burstPos.set(
         af.position.x + af.binormal.x * ai.lateral + af.normal.x * 0.5,
@@ -754,9 +761,20 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       ai.stunTimer = 0.78;
       ai.speed *= 0.58;
       ai.wallHitTimer = 0.36;
+      if (attackerId) {
+        ai.lastHitBy = attackerId;
+        ai.lastHitTimer = 2.6;
+      }
       const kick = pushLat !== 0 ? pushLat : (Math.random() > 0.5 ? 1 : -1) * 2.4;
-      const aiMaxLat = Math.max(2.5, af.width * 0.5 - 1.9);
-      ai.lateral = Math.max(-aiMaxLat, Math.min(aiMaxLat, ai.lateral + kick));
+      const aiBounds = getLateralBounds(af.width);
+      // Heavy knockbacks (e.g. Barge wave) can blast rivals straight off Space Canyon's open edges!
+      if (Math.abs(pushLat) >= 3.2) {
+        ai.bumpLatVel = (ai.bumpLatVel ?? 0) + pushLat * 3.1;
+        ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.55);
+        ai.lateral = Math.max(-aiBounds.fallOffLateral - 0.5, Math.min(aiBounds.fallOffLateral + 0.5, ai.lateral + kick * 0.55));
+      } else {
+        ai.lateral = Math.max(-aiBounds.maxLateral, Math.min(aiBounds.maxLateral, ai.lateral + kick));
+      }
       ent.spinDir = kick >= 0 ? 1 : -1;
       if (ai.hp <= 0) {
         ai.hp = MAX_RACER_HP;
@@ -1424,20 +1442,70 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         }
       }
 
+      const rivalSnaps = racingActive ? getSnapshots() : undefined;
       for (let i = 0; i < aiEntities.length; i++) {
         const ent = aiEntities[i];
+        const prevFallCount = ent.state.fallOutCounter ?? 0;
+        const prevDropTimer = ent.state.respawnDropTimer ?? 0;
         if (!frozenByHitstop && ent.spinTimer > 0) {
           ent.spinTimer = Math.max(0, ent.spinTimer - dt);
         }
-        stepAiRacer(ent.state, driveState.lapProgress, _activeMines, pickups, dt, totalLen, racingActive);
+        stepAiRacer(
+          ent.state,
+          driveState.lapProgress,
+          _activeMines,
+          pickups,
+          dt,
+          totalLen,
+          racingActive,
+          rivalSnaps
+        );
 
-        // Smarter AI power-up selection & faster firing cadence
-        if (racingActive && ent.state.fireCooldown <= 0 && ent.state.inventory.slots.length > 0) {
+        // Celebrate player-earned open-edge knockoffs ("RING OUT!")
+        if ((ent.state.fallOutCounter ?? 0) > prevFallCount && ent.state.lastHitBy === 'player') {
+          const rf = sampleTrackAt(ent.state.t);
+          _burstPos.set(
+            rf.position.x + rf.binormal.x * ent.state.lateral + rf.normal.x * 0.8,
+            rf.position.y + rf.binormal.y * ent.state.lateral + rf.normal.y * 0.8,
+            rf.position.z + rf.binormal.z * ent.state.lateral + rf.normal.z * 0.8
+          );
+          kartEffects.burstAt(_burstPos, 0xfbbf24, 28, 14);
+          kartEffects.burstAt(_burstPos, 0x38e8ff, 18, 10);
+          audio.playHit(false);
+          triggerHaptic([24, 18, 42]);
+          pushToast(`RING OUT! ${ent.state.name.toUpperCase()}`, 1.9);
+        }
+        // Subtle landing puff when a respawned bot slams back onto the track
+        if (prevDropTimer > 0.3 && (ent.state.respawnDropTimer ?? 0) <= 0.3) {
+          const lf = sampleTrackAt(ent.state.t);
+          _burstPos.set(
+            lf.position.x + lf.binormal.x * ent.state.lateral + lf.normal.x * 0.2,
+            lf.position.y + lf.binormal.y * ent.state.lateral + lf.normal.y * 0.2,
+            lf.position.z + lf.binormal.z * ent.state.lateral + lf.normal.z * 0.2
+          );
+          kartEffects.burstAt(_burstPos, 0x38e8ff, 14, 7);
+        }
+
+        // Smarter tactical AI power-up selection & faster firing cadence
+        const aiActiveOnRoad = (ent.state.fallTimer ?? 0) <= 0 && (ent.state.respawnDropTimer ?? 0) <= 0;
+        if (racingActive && aiActiveOnRoad && ent.state.fireCooldown <= 0 && ent.state.inventory.slots.length > 0) {
           const slots = ent.state.inventory.slots;
           const aiAheadOfPlayer = ent.state.lapProgress > driveState.lapProgress;
+          const distToPlayer = trackSpaceDistance(
+            ent.state.t,
+            ent.state.lateral,
+            driveState.t,
+            driveState.lateral,
+            totalLen
+          );
+          const dsToPlayer = wrappedDeltaT(ent.state.t, driveState.t) * totalLen;
           let pickIdx = 0;
           if (ent.state.hp <= 2 && slots.includes('repair')) {
             pickIdx = slots.indexOf('repair');
+          } else if (distToPlayer < 12 && slots.includes('barge')) {
+            pickIdx = slots.indexOf('barge');
+          } else if (dsToPlayer > 4 && dsToPlayer < 46 && Math.abs(driveState.lateral - ent.state.lateral) < 8 && slots.includes('bolt')) {
+            pickIdx = slots.indexOf('bolt');
           } else if (aiAheadOfPlayer && slots.includes('mine')) {
             pickIdx = slots.indexOf('mine');
           } else if (aiAheadOfPlayer && slots.includes('shield')) {
@@ -1456,7 +1524,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             ent.state.fireCooldown =
               used === 'bolt' && remaining > 0
                 ? 0.48 + Math.random() * 0.28
-                : 1.7 + Math.random() * 1.6;
+                : 1.5 + Math.random() * 1.4;
           }
         }
       }
@@ -1484,6 +1552,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
           for (let j = 0; j < aiEntities.length; j++) {
             const ai = aiEntities[j].state;
+            if ((ai.fallTimer ?? 0) > 0 || (ai.respawnDropTimer ?? 0) > 0) continue;
             const aDistS = Math.abs(wrappedDeltaT(ai.t, pk.t)) * totalLen;
             if (aDistS <= 5.0 && Math.abs(ai.lateral - pk.lateral) <= 2.6) {
               addPickupToInventory(ai.inventory, pk.type);
@@ -1530,6 +1599,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
         for (let i = 0; i < aiEntities.length; i++) {
           const ai = aiEntities[i].state;
+          if ((ai.fallTimer ?? 0) > 0 || (ai.respawnDropTimer ?? 0) > 0) continue;
           const aiMass = getVehicleMass(ai.driverId);
           const ds = wrappedDeltaT(driveState.t, ai.t) * totalLen; // >0 means AI is ahead of player
           const dl = ai.lateral - driveState.lateral; // >0 means AI is right of player
@@ -1542,7 +1612,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             const pShare = aiMass * invSum; // lighter player moves more when hitting heavy rival
             const aiShare = pMass * invSum;
             const pBounds = getLateralBounds(sampleTrackAt(driveState.t).width);
-            const aiMaxLat = Math.max(2.5, sampleTrackAt(ai.t).width * 0.5 - 1.9);
+            const aiBounds = getLateralBounds(sampleTrackAt(ai.t).width);
+            const aiMaxLat = aiBounds.maxLateral;
             const pBoost = driveState.boostTimer > 0;
             const aiBoost = ai.boostTimer > 0;
             let impactMag = 0;
@@ -1583,11 +1654,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               // Slight off-center rear tap kicks the front car sideways like a PIT maneuver
               if (Math.abs(dl) > 0.35 && impulseS > 4.0) {
                 const pitSign = dl >= 0 ? 1 : -1;
-                const pitKick = Math.min(8.5, impulseS * 0.34);
+                const pitKick = Math.min(9.5, impulseS * 0.38);
                 if (dirS > 0) {
                   ai.bumpLatVel = (ai.bumpLatVel ?? 0) + pitSign * pitKick * aiShare;
                   ai.headingKick = (ai.headingKick ?? 0) - pitSign * Math.min(0.24, impulseS * 0.011);
-                  ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.32);
+                  ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.36);
+                  ai.lastHitBy = 'player';
+                  ai.lastHitTimer = 2.6;
                 } else {
                   playerBumpLatVel -= pitSign * pitKick * pShare;
                   playerBumpHeading += pitSign * Math.min(0.16, impulseS * 0.008);
@@ -1602,21 +1675,26 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
                 -pBounds.fallOffLateral + 0.2,
                 Math.min(pBounds.fallOffLateral - 0.2, driveState.lateral - dirL * sep * pShare)
               );
-              ai.lateral = Math.max(-aiMaxLat, Math.min(aiMaxLat, ai.lateral + dirL * sep * aiShare));
 
               const aiLatVelEst = ai.bumpLatVel ?? 0;
               const closingL = Math.max(0, dirL > 0 ? pLatVelEst - aiLatVelEst : aiLatVelEst - pLatVelEst);
               const boostShove = (pBoost ? 5.5 : 0) + (aiBoost ? 4.5 : 0);
-              const latImpulse = Math.max(4.8, Math.min(18.5, closingL * 0.95 + 4.4 + boostShove));
-              impactMag = Math.min(26, latImpulse * 1.15);
+              const latImpulse = Math.max(4.8, Math.min(20.5, closingL * 0.98 + 4.4 + boostShove));
+              impactMag = Math.min(28, latImpulse * 1.15);
               rollSign = -dirL;
+
+              // Hard side slams let you actually shove rivals past the shoulder toward the open drop-off!
+              const aiLimit = impactMag > 11.0 ? aiBounds.fallOffLateral + 0.6 : aiMaxLat;
+              ai.lateral = Math.max(-aiLimit, Math.min(aiLimit, ai.lateral + dirL * sep * aiShare));
 
               // Transfer real lateral knockback velocity + brief steering stagger & yaw wobble
               playerBumpLatVel -= dirL * latImpulse * pShare * 0.85;
-              ai.bumpLatVel = (ai.bumpLatVel ?? 0) + dirL * latImpulse * aiShare * 1.35;
-              ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.26 + Math.min(0.32, latImpulse * 0.02));
+              ai.bumpLatVel = (ai.bumpLatVel ?? 0) + dirL * latImpulse * aiShare * 1.48;
+              ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.3 + Math.min(0.36, latImpulse * 0.022));
               ai.headingKick = (ai.headingKick ?? 0) + dirL * Math.min(0.24, latImpulse * 0.013);
               playerBumpHeading -= dirL * Math.min(0.14, latImpulse * 0.008);
+              ai.lastHitBy = 'player';
+              ai.lastHitTimer = 2.6;
 
               // Subtle friction speed scrub proportional to hit hardness (never kills arcade flow)
               const scrub = Math.max(0.955, 1 - latImpulse * 0.0018);
@@ -1661,6 +1739,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           // AI vs AI rectangular collisions so rivals visibly elbow & trade paint in the pack
           for (let j = i + 1; j < aiEntities.length; j++) {
             const b = aiEntities[j].state;
+            if ((b.fallTimer ?? 0) > 0 || (b.respawnDropTimer ?? 0) > 0) continue;
             const dy2 = Math.abs((b.airHeight ?? 0) - (ai.airHeight ?? 0));
             if (dy2 >= CAR_CLEARANCE_Y) continue;
             const ds2 = wrappedDeltaT(ai.t, b.t) * totalLen;
@@ -1687,12 +1766,16 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
                 const bMax = Math.max(2.5, sampleTrackAt(b.t).width * 0.5 - 1.9);
                 ai.lateral = Math.max(-aMax, Math.min(aMax, ai.lateral - dirL2 * (ovL2 + 0.02) * aShare2));
                 b.lateral = Math.max(-bMax, Math.min(bMax, b.lateral + dirL2 * (ovL2 + 0.02) * bShare2));
-                ai.bumpLatVel = (ai.bumpLatVel ?? 0) - dirL2 * 4.5 * aShare2;
-                b.bumpLatVel = (b.bumpLatVel ?? 0) + dirL2 * 4.5 * bShare2;
-                ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.2);
-                b.bumpRecoveryTimer = Math.max(b.bumpRecoveryTimer ?? 0, 0.2);
-                ai.headingKick = (ai.headingKick ?? 0) - dirL2 * 0.08;
-                b.headingKick = (b.headingKick ?? 0) + dirL2 * 0.08;
+                ai.bumpLatVel = (ai.bumpLatVel ?? 0) - dirL2 * 6.2 * aShare2;
+                b.bumpLatVel = (b.bumpLatVel ?? 0) + dirL2 * 6.2 * bShare2;
+                ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, 0.24);
+                b.bumpRecoveryTimer = Math.max(b.bumpRecoveryTimer ?? 0, 0.24);
+                ai.headingKick = (ai.headingKick ?? 0) - dirL2 * 0.1;
+                b.headingKick = (b.headingKick ?? 0) + dirL2 * 0.1;
+                ai.lastHitBy = b.id;
+                ai.lastHitTimer = 1.6;
+                b.lastHitBy = ai.id;
+                b.lastHitTimer = 1.6;
               }
             }
           }
@@ -1766,10 +1849,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             if (!hit) {
               for (let j = 0; j < aiEntities.length; j++) {
                 const ent = aiEntities[j];
-                if (ent.state.id === p.ownerId) continue;
+                if (ent.state.id === p.ownerId || (ent.state.fallTimer ?? 0) > 0) continue;
                 const dAi = trackSpaceDistance(p.t, p.lateral, ent.state.t, ent.state.lateral, totalLen);
                 if (dAi <= p.radiusMeters) {
-                  const outcome = applyHitToAi(ent, p.kind === 'bolt' ? 1 : 2);
+                  const outcome = applyHitToAi(ent, p.kind === 'bolt' ? 1 : 2, 0, p.ownerId);
                   if (p.ownerId === 'player') {
                     audio.playHit(outcome === 'shield');
                     pushToast(
@@ -1884,12 +1967,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           }
           for (let j = 0; j < aiEntities.length; j++) {
             const ent = aiEntities[j];
-            if (ent.state.id === w.ownerId || lw.hitIds.has(ent.state.id)) continue;
+            if (ent.state.id === w.ownerId || (ent.state.fallTimer ?? 0) > 0 || lw.hitIds.has(ent.state.id)) continue;
             const dA = trackSpaceDistance(w.t, w.lateral, ent.state.t, ent.state.lateral, totalLen);
             if (dA >= prevRadius - 1.8 && dA <= curRadius + 1.8) {
               lw.hitIds.add(ent.state.id);
               const pushSign = ent.state.lateral >= w.lateral ? 1 : -1;
-              const outcome = applyHitToAi(ent, 1, pushSign * 3.8);
+              const outcome = applyHitToAi(ent, 1, pushSign * 4.2, w.ownerId);
               if (w.ownerId === 'player') {
                 audio.playHit(outcome === 'shield');
                 pushToast(
@@ -2061,14 +2144,28 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         const ent = aiEntities[i];
         const ai = ent.state;
         const af = sampleTrackAt(ai.t);
-        const aiSlip = ai.driftDir !== 0 ? ai.driftDir * 0.2 : 0;
+        const aiSlip = ai.driftSlip ?? 0;
         const aiSpinProgress = ent.spinTimer > 0 ? 1 - ent.spinTimer / Math.max(0.01, ent.spinDuration) : -1;
         const aiHit = aiSpinProgress >= 0 ? computeHitPose(aiSpinProgress, ent.rebootSpin, ent.spinDir) : null;
         const aiYaw = ai.headingOffset + aiSlip;
         const cA = Math.cos(aiYaw);
         const sA = Math.sin(aiYaw);
         const aiAirY = ai.airHeight ?? 0;
-        const aiHopY = aiAirY + (aiHit ? aiHit.hopY : 0);
+        let aiHopY = aiAirY + (aiHit ? aiHit.hopY : 0);
+        let aiSquash = aiHit ? aiHit.squash : 0;
+        const aiDropTimer = ai.respawnDropTimer ?? 0;
+        if (aiDropTimer > 0) {
+          const dropFrac = 1 - aiDropTimer / AI_RESPAWN_DROP_DURATION;
+          if (dropFrac < 0.56) {
+            const d = dropFrac / 0.56;
+            aiHopY = (1 - d * d) * 10.5;
+            aiSquash = 0.36;
+          } else {
+            const b = (dropFrac - 0.56) / 0.44;
+            aiHopY = Math.sin(b * Math.PI) * 1.25;
+            aiSquash = b < 0.28 ? -(1 - b / 0.28) * 0.44 : Math.sin(b * Math.PI) * 0.12;
+          }
+        }
 
         ent.rig.group.position.set(
           af.position.x + af.binormal.x * ai.lateral + af.normal.x * (0.04 + aiHopY),
@@ -2093,10 +2190,16 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         _kartLeft.copy(_kartRight).negate();
         _basisMat.makeBasis(_kartLeft, _kartUp, _kartFwd);
         ent.rig.group.quaternion.setFromRotationMatrix(_basisMat);
-        if (aiHit) {
+        if ((ai.fallTimer ?? 0) > 0) {
+          const ft = 1.15 - (ai.fallTimer ?? 0);
+          ent.rig.group.rotateZ(Math.sign(ai.lateral || 1) * ft * 3.8);
+          ent.rig.group.rotateX(ft * 2.4);
+        } else if (aiHit) {
           ent.rig.group.rotateY(aiHit.yaw);
           ent.rig.group.rotateX(aiHit.pitch);
           ent.rig.group.rotateZ(aiHit.roll);
+        } else if ((ai.bodyRoll ?? 0) !== 0) {
+          ent.rig.group.rotateZ(ai.bodyRoll ?? 0);
         }
 
         ent.rig.update({
@@ -2104,12 +2207,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           steerAngle: ai.steerAngle,
           speedRatio: ai.speed / 62,
           drifting: ai.driftDir !== 0,
-          boosting: ai.boostTimer > 0,
+          boosting: ai.boostTimer > 0 || Boolean(ai.drafting),
           braking: false,
           wallHit: ai.wallHitTimer > 0,
           hitIntensity: aiHit ? aiHit.hitIntensity : 0,
           airHeight: aiHopY,
-          squash: aiHit ? aiHit.squash : 0,
+          squash: aiSquash,
           time: simTime + i * 0.7,
           dt,
         });

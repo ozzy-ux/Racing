@@ -112,3 +112,176 @@ test('AI racers never duplicate player driver, stay inside road bounds, and rank
   );
   assert.ok(sorted[0].lapProgress >= sorted[sorted.length - 1].lapProgress);
 });
+
+test('AI personalities assign deterministically and support drafting, blocking, and open-edge knockoffs', () => {
+  const roster = [
+    { driverId: 'elephant', name: 'Elephant', primaryColor: 0x8c7cf0 },
+    { driverId: 'penguin', name: 'Penguin', primaryColor: 0x1f2f6b },
+    { driverId: 'fox', name: 'Fox', primaryColor: 0xff6b1a },
+    { driverId: 'duck', name: 'Duck', primaryColor: 0xffd23f },
+    { driverId: 'lion', name: 'Lion', primaryColor: 0xf4a236 },
+    { driverId: 'frog', name: 'Frog', primaryColor: 0x43c65e },
+  ];
+  const ais = createAiRacers(roster, 'frog');
+  assert.equal(ais[0].personality, 'brawler');
+  assert.equal(ais[1].personality, 'blocker');
+  assert.equal(ais[2].personality, 'hunter');
+  assert.equal(ais[3].personality, 'apex');
+
+  // Drafting: hunter tucked behind player gets drafting flag
+  const hunter = ais[2];
+  hunter.t = 0.2;
+  hunter.lateral = 1.0;
+  hunter.speed = 55;
+  hunter.laneTimer = 5;
+  const playerAhead = [
+    {
+      id: 'player',
+      isPlayer: true,
+      t: 0.2 + 16 / TOTAL_LEN,
+      lateral: 2.0,
+      lapProgress: 0.2,
+      speed: 60,
+      hp: 5,
+      shieldTimer: 0,
+      primaryColor: 0x43c65e,
+      name: 'Frog',
+    },
+  ];
+  stepAiRacer(hunter, 0.2, [], [], 1 / 60, TOTAL_LEN, true, playerAhead);
+  assert.equal(hunter.drafting, true, 'hunter should engage slipstream when directly behind a rival');
+
+  // Blocking: blocker ahead gently defends against a fast-closing player behind
+  const blocker = ais[1];
+  blocker.t = 0.3;
+  blocker.lateral = 0;
+  blocker.speed = 54;
+  blocker.laneTimer = 5;
+  blocker.targetLateral = 0;
+  const playerBehind = [
+    {
+      id: 'player',
+      isPlayer: true,
+      t: 0.3 - 14 / TOTAL_LEN,
+      lateral: 5.5,
+      lapProgress: 0.29,
+      speed: 62,
+      hp: 5,
+      shieldTimer: 0,
+      primaryColor: 0x43c65e,
+      name: 'Frog',
+    },
+  ];
+  stepAiRacer(blocker, 0.29, [], [], 1 / 60, TOTAL_LEN, true, playerBehind);
+  assert.ok(blocker.targetLateral > 1.8 && blocker.targetLateral < 4.5, `blocker should gently defend line, got ${blocker.targetLateral}`);
+
+  // Clean overtake: bot pulls out to pass a car closely ahead instead of rear-ending
+  const apex = ais[3];
+  apex.t = 0.35;
+  apex.lateral = 0;
+  apex.speed = 60;
+  apex.laneTimer = 5;
+  apex.targetLateral = 0;
+  apex.attackCooldown = 0;
+  const slowAhead = [
+    {
+      id: 'player',
+      isPlayer: true,
+      t: 0.35 + 8 / TOTAL_LEN,
+      lateral: 0.5,
+      lapProgress: 0.35,
+      speed: 45,
+      hp: 5,
+      shieldTimer: 0,
+      primaryColor: 0x43c65e,
+      name: 'Frog',
+    },
+  ];
+  stepAiRacer(apex, 0.35, [], [], 1 / 60, TOTAL_LEN, true, slowAhead);
+  assert.ok(Math.abs(apex.targetLateral) > 2.5, `bot should pull out cleanly to overtake, got ${apex.targetLateral}`);
+
+  // Non-brawler bots do not start unprovoked side-swipes
+  apex.t = 0.36;
+  apex.lateral = 0;
+  apex.attackCooldown = 0;
+  apex.lastHitBy = null;
+  apex.lastHitTimer = 0;
+  const sideBySide = [
+    {
+      id: 'player',
+      isPlayer: true,
+      t: 0.36,
+      lateral: 3.0,
+      lapProgress: 0.36,
+      speed: 60,
+      hp: 5,
+      shieldTimer: 0,
+      primaryColor: 0x43c65e,
+      name: 'Frog',
+    },
+  ];
+  for (let i = 0; i < 30; i++) {
+    stepAiRacer(apex, 0.36, [], [], 1 / 60, TOTAL_LEN, true, sideBySide);
+  }
+  assert.equal(apex.swerveTimer ?? 0, 0, 'apex bot should never start unprovoked side-swipes');
+
+  // Open-edge knockoff & respawn cycle: hard slam shoves bot over edge, then respawns cleanly
+  const brawler = ais[0];
+  brawler.t = 0.4;
+  brawler.lateral = TRACK_WIDTH * 0.5 - 1.2;
+  brawler.bumpLatVel = 18;
+  brawler.bumpRecoveryTimer = 0.5;
+  brawler.lastHitBy = 'player';
+  brawler.lastHitTimer = 2.0;
+  for (let i = 0; i < 30; i++) {
+    stepAiRacer(brawler, 0.4, [], [], 1 / 60, TOTAL_LEN, true);
+    if ((brawler.fallTimer ?? 0) > 0) break;
+  }
+  assert.ok((brawler.fallTimer ?? 0) > 0, 'hard slam near open edge should knock bot off');
+  assert.equal(brawler.fallOutCounter, 1);
+
+  for (let i = 0; i < 120; i++) {
+    stepAiRacer(brawler, 0.4, [], [], 1 / 60, TOTAL_LEN, true);
+    if ((brawler.fallTimer ?? 0) === 0) break;
+  }
+  assert.equal(brawler.fallTimer, 0, 'falling bot should respawn back on track');
+  assert.equal(brawler.lateral, 0, 'respawned bot should reset to center lane');
+  assert.ok((brawler.respawnDropTimer ?? 0) > 0, 'respawned bot should animate sky drop-in');
+  assert.ok(brawler.shieldTimer > 0, 'respawned bot should receive brief spawn shield');
+});
+
+test('AI steering, heading, and drift slip interpolate smoothly without single-frame snaps', () => {
+  const roster = [
+    { driverId: 'duck', name: 'Duck', primaryColor: 0xffd23f },
+    { driverId: 'fox', name: 'Fox', primaryColor: 0xff6b1a },
+  ];
+  const [ai] = createAiRacers(roster, 'fox');
+  ai.t = 0.05;
+  ai.lateral = -5.0;
+  ai.targetLateral = 6.0;
+  ai.laneTimer = 10;
+  ai.speed = 55;
+  ai.steerLatVel = 0;
+  ai.headingOffset = 0;
+  ai.driftSlip = 0;
+
+  stepAiRacer(ai, 0.05, [], [], 1 / 60, TOTAL_LEN, true);
+  assert.ok(
+    Math.abs(ai.steerLatVel ?? 0) > 0 && Math.abs(ai.steerLatVel ?? 0) < 2.5,
+    `lateral velocity should ramp smoothly on frame 1 instead of snapping, got ${ai.steerLatVel}`
+  );
+  assert.ok(
+    Math.abs(ai.headingOffset) < 0.03,
+    `nose heading should ease in smoothly instead of flicking, got ${ai.headingOffset}`
+  );
+  assert.ok(
+    Math.abs(ai.driftSlip ?? 0) < 0.05,
+    `drift slip should ramp smoothly instead of popping to 0.2, got ${ai.driftSlip}`
+  );
+
+  // Over several frames, lateral velocity builds smoothly toward the new lane
+  for (let i = 0; i < 20; i++) {
+    stepAiRacer(ai, 0.05, [], [], 1 / 60, TOTAL_LEN, true);
+  }
+  assert.ok(ai.lateral > -3.0, `bot should smoothly glide toward target lane, got ${ai.lateral}`);
+});

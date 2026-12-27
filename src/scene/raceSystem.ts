@@ -2,6 +2,7 @@ import {
   getActiveBoostPads,
   getActiveTrackGap,
   getActiveTrackSplit,
+  getLateralBounds,
   getTrackSplitProfileAt,
   getTrackSurfaceOffsetAt,
   getTrackWidthAt,
@@ -165,11 +166,37 @@ export function consumeSelectedPowerUp(inv: PowerUpInventory): PowerUpType | nul
   return used;
 }
 
+export type AiPersonality = 'brawler' | 'blocker' | 'hunter' | 'apex';
+
+export const AI_KNOCKOFF_LAT_VEL = 6.5; // m/s hard slam threshold that can shove a bot off an open edge
+export const AI_FALL_DURATION = 1.15;
+export const AI_RESPAWN_DROP_DURATION = 0.72;
+
+const PERSONALITY_FALLBACK: readonly AiPersonality[] = ['brawler', 'blocker', 'hunter', 'apex', 'brawler'];
+
+export function getAiPersonality(driverId: string, slotIndex: number): AiPersonality {
+  switch (driverId) {
+    case 'elephant':
+      return 'brawler';
+    case 'lion':
+    case 'penguin':
+      return 'blocker';
+    case 'fox':
+      return 'hunter';
+    case 'duck':
+    case 'frog':
+      return 'apex';
+    default:
+      return PERSONALITY_FALLBACK[slotIndex % PERSONALITY_FALLBACK.length];
+  }
+}
+
 export interface AiRacerState {
   id: string;
   driverId: string;
   name: string;
   primaryColor: number;
+  personality?: AiPersonality;
   t: number;
   lateral: number;
   targetLateral: number;
@@ -196,6 +223,19 @@ export interface AiRacerState {
   bumpLatVel?: number; // m/s lateral knockback velocity from car-to-car slams
   bumpRecoveryTimer?: number; // brief steering stagger so AI can't snap back immediately
   headingKick?: number; // transient yaw wobble from side slams or PIT taps
+  drafting?: boolean; // true while tucked in another racer's slipstream cone
+  attackCooldown?: number; // cooldown before initiating another deliberate side-swipe
+  swerveDir?: -1 | 0 | 1; // active intentional side-swipe / door-slam lunge
+  swerveTimer?: number;
+  fallTimer?: number; // >0 while tumbling off an open edge
+  fallVelY?: number;
+  respawnDropTimer?: number; // >0 during sky respawn drop-in
+  fallOutCounter?: number; // increments every time this bot gets knocked off an edge
+  lastHitBy?: string | null; // owner ID of the last racer who shoved/hit this bot
+  lastHitTimer?: number;
+  steerLatVel?: number; // smoothed lateral steering velocity (m/s) for natural S-curve lane changes
+  driftSlip?: number; // spring-damped chassis drift tail angle (rad)
+  bodyRoll?: number; // subtle chassis roll into corners and lane changes (rad)
 }
 
 export interface AiRacerDef {
@@ -225,6 +265,7 @@ export function createAiRacers(
       driverId: driver.driverId,
       name: driver.name,
       primaryColor: driver.primaryColor,
+      personality: getAiPersonality(driver.driverId, i),
       t: slot.t,
       lateral: slot.lateral,
       targetLateral: slot.lateral,
@@ -251,6 +292,19 @@ export function createAiRacers(
       bumpLatVel: 0,
       bumpRecoveryTimer: 0,
       headingKick: 0,
+      drafting: false,
+      attackCooldown: 1.5 + i * 0.4,
+      swerveDir: 0,
+      swerveTimer: 0,
+      fallTimer: 0,
+      fallVelY: 0,
+      respawnDropTimer: 0,
+      fallOutCounter: 0,
+      lastHitBy: null,
+      lastHitTimer: 0,
+      steerLatVel: 0,
+      driftSlip: 0,
+      bodyRoll: 0,
     };
   });
 }
@@ -309,10 +363,12 @@ export function stepAiRacer(
   pickups: readonly PickupNode[],
   dt: number,
   totalLengthMeters: number,
-  racingActive: boolean
+  racingActive: boolean,
+  rivals?: readonly RaceRacerSnapshot[]
 ): void {
   if (!racingActive) {
     ai.speed = Math.max(0, ai.speed - 25 * dt);
+    ai.drafting = false;
     return;
   }
 
@@ -325,38 +381,181 @@ export function stepAiRacer(
   if ((ai.bumpRecoveryTimer ?? 0) > 0) {
     ai.bumpRecoveryTimer = Math.max(0, (ai.bumpRecoveryTimer ?? 0) - dt);
   }
+  if ((ai.attackCooldown ?? 0) > 0) {
+    ai.attackCooldown = Math.max(0, (ai.attackCooldown ?? 0) - dt);
+  }
+  if ((ai.swerveTimer ?? 0) > 0) {
+    ai.swerveTimer = Math.max(0, (ai.swerveTimer ?? 0) - dt);
+    if ((ai.swerveTimer ?? 0) === 0) ai.swerveDir = 0;
+  }
+  if ((ai.lastHitTimer ?? 0) > 0) {
+    ai.lastHitTimer = Math.max(0, (ai.lastHitTimer ?? 0) - dt);
+    if ((ai.lastHitTimer ?? 0) === 0) ai.lastHitBy = null;
+  }
+  if ((ai.respawnDropTimer ?? 0) > 0) {
+    ai.respawnDropTimer = Math.max(0, (ai.respawnDropTimer ?? 0) - dt);
+  }
+
+  // Tumble off open edge after a heavy knockoff slam, then respawn back on deck
+  if ((ai.fallTimer ?? 0) > 0) {
+    ai.drafting = false;
+    ai.swerveDir = 0;
+    ai.swerveTimer = 0;
+    ai.fallTimer = Math.max(0, (ai.fallTimer ?? 0) - dt);
+    ai.fallVelY = (ai.fallVelY ?? 0) - 44 * dt;
+    ai.airHeight = (ai.airHeight ?? 0) + ai.fallVelY * dt;
+    const coastDs = ai.speed * 0.42 * dt;
+    const coastDt = coastDs / Math.max(1, totalLengthMeters);
+    ai.t = ((ai.t + coastDt) % 1 + 1) % 1;
+    ai.lapProgress += coastDt;
+    ai.lateral += Math.sign(ai.lateral || 1) * 5.2 * dt;
+    ai.headingKick = (ai.headingKick ?? 0) + Math.sign(ai.lateral || 1) * 2.2 * dt;
+    if ((ai.fallTimer ?? 0) === 0) {
+      // Respawn cleanly in center lane with brief drop-in animation & spawn grace shield
+      ai.lateral = 0;
+      ai.targetLateral = 0;
+      ai.speed = DRIVE_CONSTANTS.MAX_SPEED * 0.62;
+      ai.airHeight = 0;
+      ai.airVelY = 0;
+      ai.airborne = false;
+      ai.bumpLatVel = 0;
+      ai.steerLatVel = 0;
+      ai.driftSlip = 0;
+      ai.bodyRoll = 0;
+      ai.headingKick = 0;
+      ai.bumpRecoveryTimer = 0;
+      ai.boostTimer = 0;
+      ai.respawnDropTimer = AI_RESPAWN_DROP_DURATION;
+      ai.shieldTimer = Math.max(ai.shieldTimer, 1.4);
+      ai.lastHitBy = null;
+      ai.lastHitTimer = 0;
+      ai.hp = Math.max(ai.hp, 2);
+    }
+    return;
+  }
+
   ai.laneTimer -= dt;
 
   const frame = sampleTrackAt(ai.t);
+  const personality: AiPersonality = ai.personality ?? 'apex';
+  const maxLat = Math.max(2.5, frame.width * 0.5 - 1.9);
+  const { fallOffLateral } = getLateralBounds(frame.width);
 
-  // Aggressive, fair rubber-banding so rivals stay on your bumper and fight for 1st
+  // Scan nearby rivals: racing cleanly comes FIRST (overtake, space out, draft), fighting is rare & purposeful!
+  let draftTargetLat: number | null = null;
+  let draftBestDist = Infinity;
+  let overtakeTargetLat: number | null = null;
+  let overtakeBestDist = Infinity;
+  let blockTargetLat: number | null = null;
+  let blockBestDist = Infinity;
+  let spaceBias = 0;
+  let swipeCandidateDir: -1 | 0 | 1 = 0;
+  let swipeCandidateIsRetaliation = false;
+  let swipeBestDist = Infinity;
+
+  if (rivals && rivals.length > 0 && !ai.airborne) {
+    for (let i = 0; i < rivals.length; i++) {
+      const rv = rivals[i];
+      if (rv.id === ai.id) continue;
+      const ds = wrappedDeltaT(ai.t, rv.t) * totalLengthMeters; // >0 = rival is ahead
+      const dl = rv.lateral - ai.lateral; // >0 = rival is to bot's right
+      const absDl = Math.abs(dl);
+
+      // 1. Clean overtake: if a car is closely ahead in our lane (3.5m..15m), pull out to pass instead of rear-ending!
+      if (ds > 3.5 && ds < 15 && absDl < 3.4) {
+        if (ds < overtakeBestDist) {
+          overtakeBestDist = ds;
+          const roomRight = maxLat - 1.2 - rv.lateral;
+          const roomLeft = rv.lateral + maxLat - 1.2;
+          const passSign = roomRight >= roomLeft ? 1 : -1;
+          overtakeTargetLat = Math.max(-maxLat + 1.0, Math.min(maxLat - 1.0, rv.lateral + passSign * 4.4));
+        }
+      } else if (ds >= 12 && ds < 34 && absDl < (personality === 'hunter' ? 5.2 : 3.0)) {
+        // 2. Slipstream draft cone (12m..34m ahead — once closer, switch to overtaking!)
+        if (ds < draftBestDist) {
+          draftBestDist = ds;
+          draftTargetLat = rv.lateral;
+        }
+      }
+
+      // 3. Soft pack spacing: keep bots from randomly clumping into each other's doors
+      if (Math.abs(ds) < 5.5 && absDl < 3.2 && ai.lastHitBy !== rv.id) {
+        const pushAway = dl >= 0 ? -1 : 1;
+        spaceBias += pushAway * (3.2 - absDl) * 0.65;
+      }
+
+      // 4. Defensive line (blockers only, player only, close range — never twitch-mirroring other bots!)
+      if (
+        personality === 'blocker' &&
+        rv.isPlayer &&
+        ds < -4.0 &&
+        ds > -18 &&
+        absDl < 7.5 &&
+        rv.speed >= ai.speed - 2.0
+      ) {
+        if (-ds < blockBestDist) {
+          blockBestDist = -ds;
+          blockTargetLat = Math.max(-maxLat + 1.4, Math.min(maxLat - 1.4, rv.lateral));
+        }
+      }
+
+      // 5. Intentional side-swipe: primarily RETALIATION after being hit, or a rare brawler nudge on straights
+      const isRetaliation = ai.lastHitBy === rv.id && (ai.lastHitTimer ?? 0) > 0;
+      const canUnprovokedBrawl =
+        personality === 'brawler' && Math.abs(frame.curvature) < 0.006 && rv.isPlayer;
+      if ((isRetaliation || canUnprovokedBrawl) && Math.abs(ds) < 4.4 && absDl > 1.8 && absDl < 5.2) {
+        const swipeDir: -1 | 1 = dl >= 0 ? 1 : -1;
+        // Keep generous margin from open edges so bots don't throw themselves off the cliff
+        const roomInDir = swipeDir > 0 ? maxLat - 1.4 - ai.lateral : ai.lateral + maxLat - 1.4;
+        if (roomInDir > 0.8 && (isRetaliation || !swipeCandidateIsRetaliation) && absDl < swipeBestDist) {
+          swipeBestDist = absDl;
+          swipeCandidateDir = swipeDir;
+          swipeCandidateIsRetaliation = isRetaliation;
+        }
+      }
+    }
+  }
+
+  ai.drafting =
+    draftTargetLat !== null && draftBestDist >= 12 && draftBestDist < 34 && Math.abs(ai.lateral - draftTargetLat) < 2.8;
+
+  // Aggressive, fair rubber-banding so rivals stay competitive without constant bumper-car chaos
   const progressGap = playerLapProgress - ai.lapProgress; // >0 means player is ahead
   const rubberBand =
     progressGap >= 0
       ? Math.min(0.18, progressGap * 1.45)
       : Math.max(-0.08, progressGap * 0.65);
   const cornerSlowdown = 1 - Math.min(0.055, Math.abs(frame.curvature) * 5.0);
+  const draftBonus = ai.drafting ? 0.052 : 0;
   const desiredMax =
     ai.stunTimer > 0
       ? DRIVE_CONSTANTS.MAX_SPEED * 0.52
       : ai.boostTimer > 0
         ? DRIVE_CONSTANTS.BOOST_MAX_SPEED * 1.0
-        : DRIVE_CONSTANTS.MAX_SPEED * (ai.basePace + rubberBand) * cornerSlowdown;
+        : DRIVE_CONSTANTS.MAX_SPEED * (ai.basePace + rubberBand + draftBonus) * cornerSlowdown;
 
-  const accel = ai.boostTimer > 0 ? 68 : ai.stunTimer > 0 ? 18 : 46;
+  const accel = ai.boostTimer > 0 ? 68 : ai.stunTimer > 0 ? 18 : ai.drafting ? 54 : 46;
   ai.speed += (desiredMax - ai.speed) * Math.min(1, dt * (accel / 18));
-  ai.speed = Math.max(0, Math.min(DRIVE_CONSTANTS.BOOST_MAX_SPEED * 1.02, ai.speed));
+  ai.speed = Math.max(0, Math.min(DRIVE_CONSTANTS.BOOST_MAX_SPEED * 1.04, ai.speed));
 
-  const maxLat = Math.max(2.5, frame.width * 0.5 - 1.9);
-
-  // Steering intelligence: dodge mines -> hit boost pads -> grab pickups -> hug corner apexes
+  // Steering intelligence: clean apex line -> boost pads -> pickups -> overtake/draft -> soft spacing -> mine dodge
   if (ai.laneTimer <= 0) {
-    ai.laneTimer = 1.4 + Math.random() * 1.4;
+    ai.laneTimer = 1.6 + Math.random() * 1.5;
     const apexBias = Math.abs(frame.curvature) > 0.005 ? Math.sign(frame.curvature) * (maxLat * 0.58) : 0;
-    ai.targetLateral = apexBias + (Math.random() - 0.5) * (maxLat * 0.62);
+    ai.targetLateral = apexBias + (Math.random() - 0.5) * (maxLat * 0.55);
   }
 
-  // Target upcoming boost pads aggressively
+  // Hunters tuck into slipstream cones from afar to build speed
+  if (personality === 'hunter' && draftTargetLat !== null && draftBestDist >= 12) {
+    ai.targetLateral = ai.targetLateral * 0.4 + draftTargetLat * 0.6;
+  }
+
+  // Blockers gently defend the line when the player closes within passing range
+  if (blockTargetLat !== null && personality === 'blocker') {
+    ai.targetLateral = ai.targetLateral * 0.58 + blockTargetLat * 0.42;
+  }
+
+  // Target upcoming boost pads
   const activePads = getActiveBoostPads();
   const padLookAheadT = 58 / Math.max(1, totalLengthMeters);
   for (let i = 0; i < activePads.length; i++) {
@@ -388,7 +587,40 @@ export function stepAiRacer(
     if (bestLat !== null) ai.targetLateral = bestLat;
   }
 
-  // Dodge armed mines directly in path
+  // Clean overtaking overrides cruising/blocking so bots pass AROUND slower cars instead of slamming bumpers
+  if (overtakeTargetLat !== null) {
+    ai.targetLateral = overtakeTargetLat;
+  }
+
+  // Subtle spacing bias so bots fan out naturally side-by-side instead of rubbing doors all lap
+  if (Math.abs(spaceBias) > 0.05 && (ai.swerveTimer ?? 0) <= 0) {
+    ai.targetLateral += Math.max(-2.6, Math.min(2.6, spaceBias));
+  }
+
+  // Rare, purposeful side-swipe: retaliate if just hit, or occasional brawler check on straights
+  if (
+    (ai.swerveTimer ?? 0) <= 0 &&
+    (ai.attackCooldown ?? 0) <= 0 &&
+    (ai.bumpRecoveryTimer ?? 0) <= 0 &&
+    swipeCandidateDir !== 0 &&
+    ai.stunTimer <= 0
+  ) {
+    const chance = swipeCandidateIsRetaliation ? 0.65 : 0.16;
+    if (Math.random() < chance) {
+      ai.swerveDir = swipeCandidateDir;
+      ai.swerveTimer = swipeCandidateIsRetaliation ? 0.34 : 0.28;
+      ai.attackCooldown = swipeCandidateIsRetaliation ? 5.0 : 8.5 + Math.random() * 3.0;
+    } else {
+      // Long backoff so bots stay calm and racing-focused between checks
+      ai.attackCooldown = swipeCandidateIsRetaliation ? 1.1 : 2.2;
+    }
+  }
+  if ((ai.swerveTimer ?? 0) > 0 && (ai.swerveDir ?? 0) !== 0) {
+    const safeEdge = maxLat - 1.1;
+    ai.targetLateral = Math.max(-safeEdge, Math.min(safeEdge, ai.lateral + (ai.swerveDir ?? 0) * 4.2));
+  }
+
+  // Dodge armed mines directly in path (highest safety priority!)
   for (let i = 0; i < activeMines.length; i++) {
     const m = activeMines[i];
     if (m.ownerId === ai.id) continue;
@@ -396,6 +628,8 @@ export function stepAiRacer(
     if (dtAhead > 0 && dtAhead < 36 / Math.max(1, totalLengthMeters)) {
       if (Math.abs(ai.lateral - m.lateral) < 3.4) {
         ai.targetLateral = m.lateral >= 0 ? -maxLat * 0.65 : maxLat * 0.65;
+        ai.swerveDir = 0;
+        ai.swerveTimer = 0;
         break;
       }
     }
@@ -429,16 +663,30 @@ export function stepAiRacer(
     }
   }
 
-  ai.targetLateral = Math.max(-maxLat, Math.min(maxLat, ai.targetLateral));
+  // Fight hard inward if shoved dangerously close to an open drop-off
+  if (Math.abs(ai.lateral) > maxLat - 0.5) {
+    ai.targetLateral = Math.sign(ai.lateral) * (maxLat - 2.2);
+  } else {
+    ai.targetLateral = Math.max(-maxLat, Math.min(maxLat, ai.targetLateral));
+  }
 
   const latDiff = ai.targetLateral - ai.lateral;
   // Temporarily weaken AI steering authority right after a heavy slam so knockbacks feel real
   const recovery = ai.bumpRecoveryTimer ?? 0;
-  const steerScale = recovery > 0 ? Math.max(0.22, 1 - recovery * 1.9) : 1.0;
-  const steerLatVel = Math.max(-10.5, Math.min(10.5, latDiff * 2.7)) * steerScale;
+  const steerScale = recovery > 0 ? Math.max(0.2, 1 - recovery * 2.0) : 1.0;
+  const isSwerving = (ai.swerveTimer ?? 0) > 0;
+  const maxSteerRate = isSwerving ? 13.8 : 10.2;
+  const desiredSteerLatVel = Math.max(-maxSteerRate, Math.min(maxSteerRate, latDiff * 2.4)) * steerScale;
+  // Smooth lateral steering inertia so bots ease into and out of lane changes instead of snapping!
+  const steerResp = isSwerving ? 9.5 : 5.8;
+  let steerLatVel = ai.steerLatVel ?? 0;
+  steerLatVel += (desiredSteerLatVel - steerLatVel) * (1 - Math.exp(-steerResp * dt));
+  if (Math.abs(steerLatVel) < 0.01 && Math.abs(desiredSteerLatVel) < 0.01) steerLatVel = 0;
+  ai.steerLatVel = steerLatVel;
+
   let bumpLatVel = ai.bumpLatVel ?? 0;
   if (Math.abs(bumpLatVel) > 0.01) {
-    bumpLatVel *= Math.exp(-5.6 * dt);
+    bumpLatVel *= Math.exp(-5.0 * dt);
     if (Math.abs(bumpLatVel) < 0.04) bumpLatVel = 0;
   } else {
     bumpLatVel = 0;
@@ -446,20 +694,38 @@ export function stepAiRacer(
   ai.bumpLatVel = bumpLatVel;
   const totalLatVel = steerLatVel + bumpLatVel;
   const prevAiLat = ai.lateral;
-  ai.lateral = Math.max(-maxLat, Math.min(maxLat, ai.lateral + totalLatVel * dt));
+  const nextAiLat = ai.lateral + totalLatVel * dt;
+
+  // Hard knockback slams can actually shove a rival off the open edge!
+  const knockedHard = Math.abs(bumpLatVel) > AI_KNOCKOFF_LAT_VEL || Math.abs(prevAiLat) > maxLat + 0.1;
+  if (knockedHard) {
+    ai.lateral = nextAiLat;
+    if (Math.abs(ai.lateral) > fallOffLateral) {
+      ai.fallTimer = AI_FALL_DURATION;
+      ai.fallVelY = 4.5;
+      ai.airborne = false;
+      ai.boostTimer = 0;
+      ai.swerveDir = 0;
+      ai.swerveTimer = 0;
+      ai.fallOutCounter = (ai.fallOutCounter ?? 0) + 1;
+      ai.wallHitTimer = 0.25;
+      return;
+    }
+  } else {
+    ai.lateral = Math.max(-maxLat, Math.min(maxLat, nextAiLat));
+    // Gentle bumps against edge bounce slightly & scrub speed
+    if ((ai.lateral === maxLat && bumpLatVel > 2.5) || (ai.lateral === -maxLat && bumpLatVel < -2.5)) {
+      ai.bumpLatVel = -bumpLatVel * 0.35;
+      ai.speed *= 0.96;
+      ai.wallHitTimer = Math.max(ai.wallHitTimer, 0.16);
+    }
+  }
 
   if (splitProfile && splitProfile.medianActive && !ai.airborne) {
     const laneLimit = splitProfile.medianHalfWidth + 1.05;
     if (Math.abs(ai.lateral) < laneLimit) {
       ai.lateral = (prevAiLat >= 0 ? 1 : -1) * laneLimit;
     }
-  }
-
-  // If shoved solidly against the track wall, bounce off slightly & scrub speed
-  if ((ai.lateral === maxLat && bumpLatVel > 2.5) || (ai.lateral === -maxLat && bumpLatVel < -2.5)) {
-    ai.bumpLatVel = -bumpLatVel * 0.35;
-    ai.speed *= 0.96;
-    ai.wallHitTimer = Math.max(ai.wallHitTimer, 0.16);
   }
 
   let headingKick = ai.headingKick ?? 0;
@@ -470,9 +736,13 @@ export function stepAiRacer(
   }
   ai.headingKick = headingKick;
 
-  const targetSteer = Math.max(-0.45, Math.min(0.45, latDiff * 0.08 + frame.curvature * 18));
-  ai.steerAngle += (targetSteer - ai.steerAngle) * Math.min(1, dt * 8);
-  ai.headingOffset = Math.max(-0.42, Math.min(0.42, steerLatVel * 0.032 + headingKick));
+  const targetSteer = Math.max(-0.45, Math.min(0.45, latDiff * 0.075 + frame.curvature * 18));
+  ai.steerAngle += (targetSteer - ai.steerAngle) * (1 - Math.exp(-8.5 * dt));
+
+  // Smooth nose heading follow-through (eliminates sudden sideways flicks)
+  const targetHeading = Math.max(-0.44, Math.min(0.44, steerLatVel * 0.03 + headingKick));
+  ai.headingOffset += (targetHeading - ai.headingOffset) * (1 - Math.exp(-8.2 * dt));
+
   const wasDrifting = ai.driftDir !== 0;
   ai.driftDir =
     !ai.airborne && Math.abs(frame.curvature) > 0.008 && ai.speed > 34
@@ -480,6 +750,22 @@ export function stepAiRacer(
         ? 1
         : -1
       : 0;
+
+  // Spring-damped drift slip angle matching the player's kart (zero binary pop!)
+  const speedSlipScale = Math.min(1, Math.abs(ai.speed) / 40);
+  const targetDriftSlip = ai.driftDir !== 0 ? ai.driftDir * 0.2 * speedSlipScale : 0;
+  const slipResp = ai.driftDir !== 0 ? 7.5 : 9.0;
+  let driftSlip = ai.driftSlip ?? 0;
+  driftSlip += (targetDriftSlip - driftSlip) * (1 - Math.exp(-slipResp * dt));
+  if (Math.abs(driftSlip) < 0.001 && ai.driftDir === 0) driftSlip = 0;
+  ai.driftSlip = driftSlip;
+
+  // Subtle chassis roll into turns and lane changes for natural driving weight
+  const targetRoll = Math.max(-0.11, Math.min(0.11, -steerLatVel * 0.008 - frame.curvature * ai.speed * 0.045));
+  let bodyRoll = ai.bodyRoll ?? 0;
+  bodyRoll += (targetRoll - bodyRoll) * (1 - Math.exp(-8.0 * dt));
+  ai.bodyRoll = bodyRoll;
+
   // Exit drift mini-turbo boost so rivals accelerate out of corners just like players
   if (wasDrifting && ai.driftDir === 0 && ai.boostTimer <= 0 && ai.stunTimer <= 0) {
     ai.boostTimer = 0.65;
