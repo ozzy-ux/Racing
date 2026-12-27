@@ -26,7 +26,9 @@ import {
   createAiRacers,
   createInitialPickups,
   cycleInventorySlot,
+  ensureInventoryCharges,
   getPlayerPositionOrdinal,
+  getSlotCharges,
   MAX_RACER_HP,
   PICKUP_RESPAWN_SECONDS,
   POWER_UPS,
@@ -41,6 +43,8 @@ import {
 } from './raceSystem';
 import {
   createBargeWaveMesh,
+  createBumperPowerUpRack,
+  createItemActivationEffect,
   createLockOnReticle,
   createPickupVisualSet,
   createProjectileVisual,
@@ -91,6 +95,7 @@ export interface DriveTelemetry {
   maxHp: number;
   shieldActive: boolean;
   inventory: PowerUpType[];
+  inventoryCharges: number[];
   selectedSlot: number;
   eventToast: string | null;
   countdownStep: 3 | 2 | 1 | 0 | null;
@@ -322,17 +327,17 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     const disposeObject3D = (obj: THREE.Object3D) => {
       obj.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          const m = child as THREE.Mesh;
-          if (!m.geometry?.userData?.shared) {
-            m.geometry?.dispose();
+        const renderable = child as THREE.Mesh | THREE.LineSegments;
+        if ((child as THREE.Mesh).isMesh || (child as THREE.LineSegments).isLineSegments) {
+          if (!renderable.geometry?.userData?.shared) {
+            renderable.geometry?.dispose();
           }
-          if (Array.isArray(m.material)) {
-            m.material.forEach((mt) => {
+          if (Array.isArray(renderable.material)) {
+            renderable.material.forEach((mt) => {
               if (!mt?.userData?.shared) mt.dispose();
             });
-          } else if (m.material && !m.material.userData?.shared) {
-            m.material.dispose();
+          } else if (renderable.material && !renderable.material.userData?.shared) {
+            renderable.material.dispose();
           }
         }
       });
@@ -345,7 +350,18 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       maxAnisotropy,
     });
     let playerShieldDome = createShieldDome();
+    const bumperRack = createBumperPowerUpRack();
+    const anchorBumperRack = (rig: ExtendedKartRig) => {
+      rig.group.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(rig.group);
+      const rearZ = Number.isFinite(box.min.z) ? box.min.z : -2.0;
+      const topY = Number.isFinite(box.max.y) ? box.max.y : 1.5;
+      // Tuck cleanly just behind the rear bumper/spoiler at chase-camera eye height
+      bumperRack.setAnchor(rearZ - 0.52, Math.max(1.48, Math.min(2.15, topY * 0.72 + 0.58)));
+    };
+    anchorBumperRack(kartRig);
     kartRig.group.add(playerShieldDome);
+    kartRig.group.add(bumperRack.group);
     const kartEffects = createKartEffects();
     const audio = createRaceAudio(stateRef.current.muted);
     setMutedFnRef.current = (m: boolean) => audio.setMuted(m);
@@ -429,15 +445,35 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     }
     interface LiveBargeWave {
       data: BargeWave;
-      mesh: THREE.Mesh;
+      mesh: THREE.Group;
       hitIds: Set<string>;
+    }
+    interface LiveItemEffect {
+      kind: 'nitro' | 'repair' | 'bolt';
+      ownerId: string;
+      mesh: THREE.Group;
+      life: number;
+      maxLife: number;
     }
     let liveProjectiles: LiveProjectile[] = [];
     let liveWaves: LiveBargeWave[] = [];
+    let liveItemEffects: LiveItemEffect[] = [];
     const _activeMines: ActiveProjectile[] = [];
     const combatGroup = new THREE.Group();
     combatGroup.name = 'CombatFX';
     scene.add(combatGroup);
+
+    const spawnItemEffect = (ownerId: string, kind: 'nitro' | 'repair' | 'bolt', duration: number) => {
+      const mesh = createItemActivationEffect(kind);
+      combatGroup.add(mesh);
+      liveItemEffects.push({
+        kind,
+        ownerId,
+        mesh,
+        life: duration,
+        maxLife: duration,
+      });
+    };
 
     const clearCombat = () => {
       for (const lp of liveProjectiles) {
@@ -450,6 +486,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         disposeObject3D(lw.mesh);
       }
       liveWaves = [];
+      for (const fx of liveItemEffects) {
+        combatGroup.remove(fx.mesh);
+        disposeObject3D(fx.mesh);
+      }
+      liveItemEffects = [];
     };
 
     // Player state
@@ -683,14 +724,19 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       kind: PowerUpType,
       originT: number,
       originLat: number,
-      originSpeed: number
+      originSpeed: number,
+      remainingCharges = 0
     ) => {
       const isPlayer = ownerId === 'player';
       const ownerEnt = isPlayer ? null : aiEntities.find((e) => e.state.id === ownerId) ?? null;
 
       if (isPlayer) {
         audio.playFire(kind);
-        pushToast(POWER_UPS[kind].label.toUpperCase(), 1.4);
+        if (kind === 'bolt' && remainingCharges > 0) {
+          pushToast(`BOLT ×${remainingCharges}`, 1.1);
+        } else {
+          pushToast(POWER_UPS[kind].label.toUpperCase(), 1.4);
+        }
       } else if (ownerEnt && Math.abs(wrappedDeltaT(driveState.t, originT)) * totalLen < 120) {
         audio.playFire(kind);
       }
@@ -707,6 +753,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             ownerEnt.state.boostTimer = Math.max(ownerEnt.state.boostTimer, 1.7);
             ownerEnt.state.speed = Math.max(ownerEnt.state.speed, 58);
           }
+          spawnItemEffect(ownerId, 'nitro', 0.56);
           break;
         case 'shield':
           if (isPlayer) {
@@ -727,6 +774,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             ownerEnt.state.hp = Math.min(MAX_RACER_HP, ownerEnt.state.hp + 2);
             ownerEnt.state.boostTimer = Math.max(ownerEnt.state.boostTimer, 0.55);
           }
+          spawnItemEffect(ownerId, 'repair', 0.85);
           break;
         case 'shunt': {
           // Lock onto nearest rival ahead within 240 m
@@ -756,20 +804,20 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           break;
         }
         case 'bolt': {
-          for (let i = 0; i < 3; i++) {
-            spawnProjectile({
-              kind: 'bolt',
-              ownerId,
-              t: ((originT + (3.2 + i * 4.2) / totalLen) % 1 + 1) % 1,
-              lateral: originLat + (i - 1) * 0.55,
-              speed: Math.max(106, originSpeed + 50),
-              latSpeed: 0,
-              targetId: null,
-              life: 2.4,
-              maxLife: 2.4,
-              radiusMeters: 2.2,
-            });
-          }
+          // Blur-style: each press fires one single high-velocity Bolt shot
+          spawnProjectile({
+            kind: 'bolt',
+            ownerId,
+            t: ((originT + 3.3 / totalLen) % 1 + 1) % 1,
+            lateral: originLat,
+            speed: Math.max(112, originSpeed + 54),
+            latSpeed: 0,
+            targetId: null,
+            life: 2.4,
+            maxLife: 2.4,
+            radiusMeters: 2.3,
+          });
+          spawnItemEffect(ownerId, 'bolt', 0.24);
           break;
         }
         case 'mine': {
@@ -835,9 +883,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     const firePlayerPowerUp = () => {
       if (stateRef.current.cameraMode !== 'drive' || fallTimer > 0) return;
+      const preIdx = Math.max(0, Math.min(playerInventory.slots.length - 1, playerInventory.selectedIndex));
+      const preCharges = getSlotCharges(playerInventory, preIdx);
       const used = consumeSelectedPowerUp(playerInventory);
       if (!used) return;
-      activatePowerUp('player', used, driveState.t, driveState.lateral, driveState.speed);
+      const remaining = preCharges > 1 ? preCharges - 1 : 0;
+      activatePowerUp('player', used, driveState.t, driveState.lateral, driveState.speed, remaining);
     };
 
     const cyclePlayerPowerUp = (dir: 1 | -1 = 1) => {
@@ -853,11 +904,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     const swapDriver = (nextId: string, paintHex?: string) => {
       scene.remove(kartRig.group);
+      kartRig.group.remove(bumperRack.group);
       disposeObject3D(playerShieldDome);
       kartRig.dispose();
       kartRig = createAnyKartRig(nextId, { paintHex, maxAnisotropy });
+      anchorBumperRack(kartRig);
       playerShieldDome = createShieldDome();
       kartRig.group.add(playerShieldDome);
+      kartRig.group.add(bumperRack.group);
       scene.add(kartRig.group);
       // Avoid duplicating player's chosen vehicle among AI rivals
       if (aiEntities.some((e) => e.state.driverId === nextId)) {
@@ -1308,10 +1362,15 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             pickIdx = slots.indexOf('shunt');
           }
           ent.state.inventory.selectedIndex = pickIdx;
+          const preCharges = getSlotCharges(ent.state.inventory, pickIdx);
           const used = consumeSelectedPowerUp(ent.state.inventory);
           if (used) {
-            activatePowerUp(ent.state.id, used, ent.state.t, ent.state.lateral, ent.state.speed);
-            ent.state.fireCooldown = 1.7 + Math.random() * 1.6;
+            const remaining = preCharges > 1 ? preCharges - 1 : 0;
+            activatePowerUp(ent.state.id, used, ent.state.t, ent.state.lateral, ent.state.speed, remaining);
+            ent.state.fireCooldown =
+              used === 'bolt' && remaining > 0
+                ? 0.48 + Math.random() * 0.28
+                : 1.7 + Math.random() * 1.6;
           }
         }
       }
@@ -1663,14 +1722,56 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           _basisMat.makeBasis(_kartLeft, _kartUp, _kartFwd);
           lp.mesh.quaternion.setFromRotationMatrix(_basisMat);
           if (p.kind === 'shunt') {
-            lp.mesh.rotateZ(simTime * 5.2);
+            const ring = lp.mesh.getObjectByName('shuntRing');
+            if (ring) ring.rotation.z = simTime * 7.5 + p.id;
+            const flame = lp.mesh.getObjectByName('shuntFlame');
+            if (flame) {
+              const flicker = 0.85 + Math.sin(simTime * 42 + p.id * 3) * 0.22;
+              flame.scale.set(0.95 + (flicker - 0.85) * 0.3, 0.95 + (flicker - 0.85) * 0.3, flicker);
+            }
+          } else if (p.kind === 'bolt') {
+            const arcs = lp.mesh.getObjectByName('boltArcs');
+            if (arcs) {
+              arcs.rotation.z = simTime * 16.0 + p.id * 1.3;
+              if (arcs.children[0]) arcs.children[0].rotation.y = simTime * 9.0;
+              if (arcs.children[1]) arcs.children[1].rotation.x = -simTime * 11.0;
+            }
+            const wake = lp.mesh.getObjectByName('boltWake');
+            if (wake) {
+              const wf = 0.88 + Math.sin(simTime * 48 + p.id) * 0.18;
+              wake.scale.set(wf, wf, 1.0 + Math.sin(simTime * 36) * 0.16);
+            }
           } else if (p.kind === 'mine') {
-            const pulse = 1 + Math.sin(simTime * 9.0) * 0.14;
-            lp.mesh.children[1]?.scale.setScalar(pulse);
-            lp.mesh.children[2]?.scale.setScalar(pulse);
+            const hull = lp.mesh.getObjectByName('mineHull');
+            if (hull) {
+              hull.rotation.y = simTime * (armed ? 1.15 : 2.2) + p.id;
+            }
+            const beacon = lp.mesh.getObjectByName('mineBeacon');
+            const innerRing = lp.mesh.getObjectByName('mineRing');
+            const outerRing = lp.mesh.getObjectByName('mineOuterRing');
+            const blinkSpeed = armed ? 12.5 : 5.0;
+            const pulse = 1 + Math.sin(simTime * blinkSpeed + p.id) * (armed ? 0.22 : 0.1);
+            beacon?.scale.setScalar(pulse);
+            innerRing?.scale.setScalar(0.96 + Math.sin(simTime * 6.5 + p.id) * 0.08);
+            if (outerRing) {
+              const wave = (simTime * 1.4 + p.id * 0.3) % 1;
+              const s = 0.82 + wave * 0.34;
+              outerRing.scale.set(s, s, s);
+            }
           } else if (p.kind === 'shock') {
-            const s = 0.94 + Math.sin(simTime * 7.5 + p.id) * 0.08;
-            lp.mesh.scale.set(s, 1, s);
+            const orb = lp.mesh.getObjectByName('shockOrb');
+            if (orb) {
+              orb.rotation.y = simTime * 4.2 + p.id;
+              orb.rotation.x = Math.sin(simTime * 2.8) * 0.25;
+              orb.position.y = 2.65 + Math.sin(simTime * 5.2 + p.id) * 0.14;
+            }
+            const pulseRing = lp.mesh.getObjectByName('shockPulseRing');
+            if (pulseRing) {
+              const sweep = (simTime * 1.65 + p.id * 0.37) % 1;
+              pulseRing.position.y = 0.28 + sweep * 2.15;
+              const rs = 0.65 + sweep * 2.35;
+              pulseRing.scale.set(rs, 1, rs);
+            }
           }
         }
 
@@ -1743,9 +1844,99 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           _kartLeft.crossVectors(_kartUp, _kartFwd).normalize();
           _basisMat.makeBasis(_kartLeft, _kartUp, _kartFwd);
           lw.mesh.quaternion.setFromRotationMatrix(_basisMat);
-          lw.mesh.scale.set(curRadius, 1, curRadius);
-          const waveMat = lw.mesh.material as THREE.MeshBasicMaterial;
-          waveMat.opacity = Math.max(0, (1 - frac) * 0.9);
+          lw.mesh.scale.set(curRadius, Math.max(0.45, 1.0 - frac * 0.52) * curRadius * 0.14 + 0.85, curRadius);
+          const fade = Math.max(0, 1 - frac);
+          lw.mesh.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+              if (mat && typeof mat.opacity === 'number') {
+                mat.opacity = child === lw.mesh.children[lw.mesh.children.length - 1]
+                  ? fade * 0.26
+                  : fade * 0.92;
+              }
+            }
+          });
+        }
+
+        // Step short-lived Nitro, Repair & Bolt muzzle activation bursts
+        for (let i = liveItemEffects.length - 1; i >= 0; i--) {
+          const fx = liveItemEffects[i];
+          fx.life -= dt;
+          if (fx.life <= 0) {
+            combatGroup.remove(fx.mesh);
+            disposeObject3D(fx.mesh);
+            liveItemEffects.splice(i, 1);
+            continue;
+          }
+          const frac = Math.min(1, 1 - fx.life / fx.maxLife);
+          const fade = Math.max(0, 1 - frac);
+
+          if (fx.ownerId === 'player') {
+            fx.mesh.position.copy(kartRig.group.position);
+            fx.mesh.quaternion.copy(kartRig.group.quaternion);
+          } else {
+            const ownerEnt = aiEntities.find((e) => e.state.id === fx.ownerId);
+            if (ownerEnt) {
+              fx.mesh.position.copy(ownerEnt.rig.group.position);
+              fx.mesh.quaternion.copy(ownerEnt.rig.group.quaternion);
+            }
+          }
+
+          if (fx.kind === 'nitro') {
+            const r1 = fx.mesh.getObjectByName('fxRing1') as THREE.Mesh | undefined;
+            const r2 = fx.mesh.getObjectByName('fxRing2') as THREE.Mesh | undefined;
+            const cone = fx.mesh.getObjectByName('fxCone') as THREE.Mesh | undefined;
+            if (r1) {
+              const s = 0.8 + frac * 3.1;
+              r1.scale.set(s, s, 1);
+              r1.position.z = -1.6 - frac * 3.4;
+              (r1.material as THREE.MeshBasicMaterial).opacity = fade * 0.9;
+            }
+            if (r2) {
+              const s2 = 0.5 + frac * 2.2;
+              r2.scale.set(s2, s2, 1);
+              r2.position.z = -1.9 - frac * 1.8;
+              (r2.material as THREE.MeshBasicMaterial).opacity = fade * 0.85;
+            }
+            if (cone) {
+              const cs = 0.75 + frac * 1.6;
+              cone.scale.set(cs, cs, 0.9 + frac * 1.3);
+              cone.position.z = -2.3 - frac * 1.2;
+            }
+          } else if (fx.kind === 'repair') {
+            const ring = fx.mesh.getObjectByName('fxHealRing') as THREE.Mesh | undefined;
+            const crosses = fx.mesh.getObjectByName('fxHealCrosses');
+            if (ring) {
+              const rs = 1.1 + frac * 2.1;
+              ring.scale.set(rs, rs, 1);
+              ring.position.y = 0.25 + frac * 2.6;
+              (ring.material as THREE.MeshBasicMaterial).opacity = fade * 0.92;
+            }
+            if (crosses) {
+              crosses.rotation.y = simTime * 4.8;
+              crosses.position.y = frac * 1.65;
+              const sc = Math.max(0.01, Math.sin(frac * Math.PI) * 1.15);
+              for (const child of crosses.children) {
+                child.scale.setScalar(sc);
+                child.rotation.y = -crosses.rotation.y;
+              }
+            }
+          } else {
+            const mr = fx.mesh.getObjectByName('fxMuzzleRing') as THREE.Mesh | undefined;
+            const mc = fx.mesh.getObjectByName('fxMuzzleCore') as THREE.Mesh | undefined;
+            if (mr) {
+              const s = 0.45 + frac * 1.85;
+              mr.scale.set(s, s, 1);
+              mr.position.z = 2.25 + frac * 1.1;
+              (mr.material as THREE.MeshBasicMaterial).opacity = fade * 0.95;
+            }
+            if (mc) {
+              const s2 = 0.35 + frac * 0.95;
+              mc.scale.set(s2, s2, 1);
+              mc.position.z = 2.35 + frac * 0.65;
+              (mc.material as THREE.MeshBasicMaterial).opacity = fade * 0.95;
+            }
+          }
         }
       }
 
@@ -1837,6 +2028,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         ent.shieldDome.visible = ai.shieldTimer > 0;
         if (ent.shieldDome.visible) {
           (ent.shieldDome.material as THREE.ShaderMaterial).uniforms.uTime.value = simTime;
+          const cage = ent.shieldDome.getObjectByName('shieldCage');
+          if (cage) cage.rotation.y = simTime * 1.3;
         }
       }
 
@@ -1970,7 +2163,18 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       playerShieldDome.visible = playerShieldTimer > 0;
       if (playerShieldDome.visible) {
         (playerShieldDome.material as THREE.ShaderMaterial).uniforms.uTime.value = simTime;
+        const cage = playerShieldDome.getObjectByName('shieldCage');
+        if (cage) cage.rotation.y = simTime * 1.3;
       }
+      bumperRack.update(
+        simTime,
+        dt,
+        playerInventory.slots,
+        ensureInventoryCharges(playerInventory),
+        playerInventory.selectedIndex,
+        shuntLocked,
+        mode === 'drive' && !raceFinished && fallTimer === 0
+      );
 
       // Shunt Lock-On Reticle targeting nearest rival ahead within 240 m
       const activeItem = playerInventory.slots[playerInventory.selectedIndex] ?? null;
@@ -2320,7 +2524,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const position = raceFinished
             ? Math.max(1, finalStandings.find((r) => r.isPlayer)?.position ?? 1)
             : Math.max(1, liveStandings.findIndex((s) => s.isPlayer) + 1);
-          const invSig = `${playerInventory.slots.join(',')}:${playerInventory.selectedIndex}`;
+          const invCharges = ensureInventoryCharges(playerInventory);
+          const invSig = `${playerInventory.slots.map((s, idx) => `${s}:${invCharges[idx] ?? 1}`).join(',')}:${playerInventory.selectedIndex}`;
           const rivalSig = aiEntities.map((e) => Math.round(e.state.t * 250)).join(',');
           const shieldActive = playerShieldTimer > 0;
           const sig = `${speedKmh}|${driveState.lap}|${raceFinished ? 1 : 0}|${boosting ? 1 : 0}|${drifting ? 1 : 0}|${chargeStep}|${timeStep}|${tStep}|${position}|${playerHp}|${shieldActive ? 1 : 0}|${invSig}|${toastVersion}|${rivalSig}|${countdownStep ?? 'n'}|${screenFlash ?? 'n'}|${flashId}|${shuntLocked ? 1 : 0}`;
@@ -2347,6 +2552,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               maxHp: MAX_RACER_HP,
               shieldActive,
               inventory: [...playerInventory.slots],
+              inventoryCharges: [...invCharges],
               selectedSlot: playerInventory.selectedIndex,
               eventToast,
               countdownStep,
@@ -2506,6 +2712,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       reticleMat.map?.dispose();
       reticleMat.dispose();
       disposeObject3D(playerShieldDome);
+      bumperRack.dispose();
       audio.dispose();
       track.dispose();
       world.dispose();

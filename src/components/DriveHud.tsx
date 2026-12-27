@@ -459,7 +459,7 @@ export function DriveHud({
         </div>
       </div>
 
-      {/* Blur-Style 3-Slot Power-Up Tray & Subtle Event Toast */}
+      {/* Event Toast (centered) & Compact Touch Inventory Tray (desktop uses diegetic rear bumper holo-cards) */}
       <div
         className={`pointer-events-none fixed left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2 ${
           isTouchDevice ? 'top-3' : 'bottom-[106px]'
@@ -471,86 +471,80 @@ export function DriveHud({
           </div>
         )}
 
-        <div
-          role="group"
-          aria-label="Power-up inventory"
-          className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-white/14 bg-[#0b1224]/88 p-1.5 shadow-xl shadow-black/45"
-        >
-          {Array.from({ length: MAX_INVENTORY_SLOTS }).map((_, idx) => {
-            const itemType = telemetry.inventory[idx] ?? null;
-            const meta = itemType ? POWER_UPS[itemType] : null;
-            const selected = itemType !== null && idx === telemetry.selectedSlot;
-            return (
-              <button
-                key={idx}
-                type="button"
-                disabled={!itemType}
-                title={
-                  meta
-                    ? selected
-                      ? `Fire ${meta.label} (E)`
-                      : `Cycle to ${meta.label} (Q)`
-                    : 'Empty pickup slot'
-                }
-                aria-label={meta ? `${meta.label} power-up${selected ? ', active' : ''}` : 'Empty slot'}
-                onClick={() => {
-                  if (!itemType) return;
-                  if (selected) {
-                    powerUpActionRef.current?.fire();
-                  } else {
-                    const diff = idx - telemetry.selectedSlot;
-                    powerUpActionRef.current?.cycle(diff >= 0 ? 1 : -1);
+        {isTouchDevice && (
+          <div
+            role="group"
+            aria-label="Power-up inventory"
+            className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-white/14 bg-[#0b1224]/88 p-1.5 shadow-xl shadow-black/45"
+          >
+            {Array.from({ length: MAX_INVENTORY_SLOTS }).map((_, idx) => {
+              const itemType = telemetry.inventory[idx] ?? null;
+              const itemCharges = telemetry.inventoryCharges?.[idx] ?? (itemType ? 1 : 0);
+              const meta = itemType ? POWER_UPS[itemType] : null;
+              const selected = itemType !== null && idx === telemetry.selectedSlot;
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  disabled={!itemType}
+                  title={
+                    meta
+                      ? selected
+                        ? `Fire ${meta.label}${itemCharges > 1 ? ` (${itemCharges} left)` : ''} (E)`
+                        : `Cycle to ${meta.label}${itemCharges > 1 ? ` (${itemCharges} left)` : ''} (Q)`
+                      : 'Empty pickup slot'
                   }
-                }}
-                className={`relative flex items-center justify-center rounded-lg border transition-all ${
-                  isTouchDevice ? 'h-9 w-9' : 'h-11 w-11'
-                } ${
-                  selected && meta
-                    ? 'scale-105 bg-white/15 shadow-lg'
-                    : meta
-                      ? 'border-white/20 bg-white/5 hover:bg-white/12'
-                      : 'border-white/8 bg-white/[0.02]'
-                }`}
-                style={
-                  meta
-                    ? {
-                        borderColor: selected ? meta.hex : `${meta.hex}55`,
-                        color: meta.hex,
-                        boxShadow: selected ? `0 0 14px ${meta.hex}44` : undefined,
-                      }
-                    : undefined
-                }
-              >
-                {meta ? (
-                  <PowerUpIcon type={meta.type} className="h-5 w-5" />
-                ) : (
-                  <span className="h-1.5 w-1.5 rounded-full bg-white/15" aria-hidden="true" />
-                )}
-                {selected && itemType === 'shunt' && telemetry.shuntLocked && (
-                  <span className="absolute -top-2 rounded bg-rose-500 px-1 font-display text-[8px] font-black leading-tight tracking-wider text-white uppercase shadow-sm">
-                    Lock
-                  </span>
-                )}
-                {selected && !isTouchDevice && (
-                  <span className="absolute -bottom-1.5 rounded bg-[#071022] px-1 font-mono-tabular text-[9px] font-bold leading-tight text-white ring-1 ring-white/25">
-                    E
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          {!isTouchDevice && telemetry.inventory.length > 1 && (
-            <button
-              type="button"
-              onClick={() => powerUpActionRef.current?.cycle(1)}
-              aria-label="Cycle active power-up (Q)"
-              className="ml-0.5 flex h-8 w-7 items-center justify-center rounded-md border border-white/12 bg-white/5 font-mono-tabular text-[10px] font-bold text-slate-300 transition-colors hover:bg-white/12 hover:text-white"
-            >
-              Q
-            </button>
-          )}
-        </div>
+                  aria-label={
+                    meta
+                      ? `${meta.label} power-up${itemCharges > 1 ? `, ${itemCharges} charges left` : ''}${selected ? ', active' : ''}`
+                      : 'Empty slot'
+                  }
+                  onClick={() => {
+                    if (!itemType) return;
+                    if (selected) {
+                      powerUpActionRef.current?.fire();
+                    } else {
+                      const diff = idx - telemetry.selectedSlot;
+                      powerUpActionRef.current?.cycle(diff >= 0 ? 1 : -1);
+                    }
+                  }}
+                  className={`relative flex h-9 w-9 items-center justify-center rounded-lg border transition-all ${
+                    selected && meta
+                      ? 'scale-105 bg-white/15 shadow-lg'
+                      : meta
+                        ? 'border-white/20 bg-white/5 hover:bg-white/12'
+                        : 'border-white/8 bg-white/[0.02]'
+                  }`}
+                  style={
+                    meta
+                      ? {
+                          borderColor: selected ? meta.hex : `${meta.hex}55`,
+                          color: meta.hex,
+                          boxShadow: selected ? `0 0 14px ${meta.hex}44` : undefined,
+                        }
+                      : undefined
+                  }
+                >
+                  {meta ? (
+                    <PowerUpIcon type={meta.type} className="h-5 w-5" />
+                  ) : (
+                    <span className="h-1.5 w-1.5 rounded-full bg-white/15" aria-hidden="true" />
+                  )}
+                  {meta && itemCharges > 1 && (
+                    <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full border border-[#071022] bg-amber-400 px-1 font-mono-tabular text-[9px] font-black leading-none text-[#071022] shadow-sm">
+                      {itemCharges}
+                    </span>
+                  )}
+                  {selected && itemType === 'shunt' && telemetry.shuntLocked && (
+                    <span className="absolute -top-2 rounded bg-rose-500 px-1 font-display text-[8px] font-black leading-tight tracking-wider text-white uppercase shadow-sm">
+                      Lock
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Subtle desktop key hint */}
@@ -562,7 +556,9 @@ export function DriveHud({
 
       {/* Touch Driving Controls (auto-shown on coarse/touch screens during race) */}
       {isTouchDevice && !telemetry.raceFinished && (() => {
-        const activeType = telemetry.inventory[telemetry.selectedSlot] ?? telemetry.inventory[0] ?? null;
+        const activeIdx = telemetry.inventory[telemetry.selectedSlot] ? telemetry.selectedSlot : 0;
+        const activeType = telemetry.inventory[activeIdx] ?? null;
+        const activeCharges = telemetry.inventoryCharges?.[activeIdx] ?? (activeType ? 1 : 0);
         const activeMeta = activeType ? POWER_UPS[activeType] : null;
         return (
           <>
@@ -595,9 +591,14 @@ export function DriveHud({
                   <>
                     <PowerUpIcon type={activeMeta.type} className="h-5 w-5 shrink-0" />
                     <span>{activeMeta.label}</span>
-                    {telemetry.inventory.length > 1 && (
+                    {activeCharges > 1 && (
+                      <span className="ml-0.5 rounded bg-amber-400 px-1.5 py-0.5 font-mono-tabular text-[10px] font-black text-[#071022]">
+                        ×{activeCharges}
+                      </span>
+                    )}
+                    {activeCharges <= 1 && telemetry.inventory.length > 1 && (
                       <span className="ml-0.5 rounded bg-white/14 px-1.5 py-0.5 font-mono-tabular text-[10px] text-white">
-                        ×{telemetry.inventory.length}
+                        {telemetry.inventory.length}
                       </span>
                     )}
                   </>

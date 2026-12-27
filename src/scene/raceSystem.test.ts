@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   addPickupToInventory,
+  BOLT_MAX_CHARGES,
   consumeSelectedPowerUp,
   createAiRacers,
   createInitialPickups,
   cycleInventorySlot,
+  getSlotCharges,
   MAX_INVENTORY_SLOTS,
   POWER_UP_ORDER,
   POWER_UPS,
@@ -44,6 +46,32 @@ test('3-slot Blur power-up inventory adds, cycles, caps at 3, and consumes clean
   assert.equal(consumeSelectedPowerUp(inv), 'shunt');
   assert.equal(inv.slots.length, 2);
   assert.deepEqual(inv.slots, ['nitro', 'shield']);
+});
+
+test('Bolt holds 3 separate charges and retains remaining count across slot cycling', () => {
+  const inv = { slots: [], selectedIndex: 0 };
+  assert.equal(addPickupToInventory(inv, 'bolt'), true);
+  assert.equal(addPickupToInventory(inv, 'nitro'), true);
+  assert.equal(getSlotCharges(inv, 0), BOLT_MAX_CHARGES);
+  assert.equal(getSlotCharges(inv, 1), 1);
+
+  // Fire first Bolt charge -> 2 left in slot 0
+  assert.equal(consumeSelectedPowerUp(inv), 'bolt');
+  assert.equal(inv.slots[0], 'bolt');
+  assert.equal(getSlotCharges(inv, 0), 2);
+
+  // Cycle to Nitro, fire it, verify Bolt still has 2 charges
+  cycleInventorySlot(inv, 1);
+  assert.equal(consumeSelectedPowerUp(inv), 'nitro');
+  assert.equal(inv.slots.length, 1);
+  assert.equal(inv.slots[0], 'bolt');
+  assert.equal(getSlotCharges(inv, 0), 2);
+
+  // Fire remaining 2 Bolt shots -> slot clears on final shot
+  assert.equal(consumeSelectedPowerUp(inv), 'bolt');
+  assert.equal(getSlotCharges(inv, 0), 1);
+  assert.equal(consumeSelectedPowerUp(inv), 'bolt');
+  assert.equal(inv.slots.length, 0);
 });
 
 test('AI racers never duplicate player driver, stay inside road bounds, and rank accurately', () => {

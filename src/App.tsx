@@ -74,6 +74,7 @@ const INITIAL_TELEMETRY: DriveTelemetry = {
   maxHp: 5,
   shieldActive: false,
   inventory: [],
+  inventoryCharges: [],
   selectedSlot: 0,
   eventToast: null,
   countdownStep: null,

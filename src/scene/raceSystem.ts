@@ -97,14 +97,43 @@ export function createInitialPickups(): PickupNode[] {
   return nodes;
 }
 
+export const BOLT_MAX_CHARGES = 3;
+
 export interface PowerUpInventory {
   slots: PowerUpType[]; // max 3
+  charges?: number[]; // remaining charges per slot (Bolt starts with 3)
   selectedIndex: number;
+}
+
+export function getInitialCharges(type: PowerUpType): number {
+  return type === 'bolt' ? BOLT_MAX_CHARGES : 1;
+}
+
+export function getSlotCharges(inv: PowerUpInventory, index: number): number {
+  if (index < 0 || index >= inv.slots.length) return 0;
+  const val = inv.charges?.[index];
+  return typeof val === 'number' && val > 0 ? val : 1;
+}
+
+export function ensureInventoryCharges(inv: PowerUpInventory): number[] {
+  if (!inv.charges) {
+    inv.charges = inv.slots.map((t) => getInitialCharges(t));
+  } else {
+    while (inv.charges.length < inv.slots.length) {
+      inv.charges.push(getInitialCharges(inv.slots[inv.charges.length]));
+    }
+    if (inv.charges.length > inv.slots.length) {
+      inv.charges.length = inv.slots.length;
+    }
+  }
+  return inv.charges;
 }
 
 export function addPickupToInventory(inv: PowerUpInventory, type: PowerUpType): boolean {
   if (inv.slots.length >= MAX_INVENTORY_SLOTS) return false;
+  const charges = ensureInventoryCharges(inv);
   inv.slots.push(type);
+  charges.push(getInitialCharges(type));
   if (inv.slots.length === 1) inv.selectedIndex = 0;
   return true;
 }
@@ -116,8 +145,16 @@ export function cycleInventorySlot(inv: PowerUpInventory, dir: 1 | -1 = 1): void
 
 export function consumeSelectedPowerUp(inv: PowerUpInventory): PowerUpType | null {
   if (inv.slots.length === 0) return null;
+  const charges = ensureInventoryCharges(inv);
   const idx = Math.max(0, Math.min(inv.slots.length - 1, inv.selectedIndex));
-  const [used] = inv.slots.splice(idx, 1);
+  const used = inv.slots[idx];
+  const remaining = charges[idx] ?? 1;
+  if (remaining > 1) {
+    charges[idx] = remaining - 1;
+    return used;
+  }
+  inv.slots.splice(idx, 1);
+  charges.splice(idx, 1);
   if (inv.slots.length === 0) {
     inv.selectedIndex = 0;
   } else {
