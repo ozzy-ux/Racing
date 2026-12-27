@@ -138,8 +138,8 @@ function buildNormalMapCanvas(heightCanvas: HTMLCanvasElement, strength: number)
 
 function drawAsphaltBase(
   ctx: CanvasRenderingContext2D,
-  rctx: CanvasRenderingContext2D,
-  bctx: CanvasRenderingContext2D,
+  rctx: CanvasRenderingContext2D | null,
+  bctx: CanvasRenderingContext2D | null,
   size: number,
   rand: () => number,
   includeCenterLine: boolean
@@ -159,19 +159,23 @@ function drawAsphaltBase(
   ctx.fillRect(0, 0, size, size);
 
   // Stronger roughness contrast: chalky matte gravel (~0.96) vs weathered asphalt (~0.82) vs sun-catching tire ruts (~0.48)
-  const rGrad = rctx.createLinearGradient(0, 0, size, 0);
-  rGrad.addColorStop(0.0, 'rgb(248,248,248)');
-  rGrad.addColorStop(0.11, 'rgb(240,240,240)');
-  rGrad.addColorStop(0.135, 'rgb(218,218,218)');
-  rGrad.addColorStop(0.5, 'rgb(202,202,202)');
-  rGrad.addColorStop(0.865, 'rgb(218,218,218)');
-  rGrad.addColorStop(0.89, 'rgb(240,240,240)');
-  rGrad.addColorStop(1.0, 'rgb(248,248,248)');
-  rctx.fillStyle = rGrad;
-  rctx.fillRect(0, 0, size, size);
+  if (rctx) {
+    const rGrad = rctx.createLinearGradient(0, 0, size, 0);
+    rGrad.addColorStop(0.0, 'rgb(248,248,248)');
+    rGrad.addColorStop(0.11, 'rgb(240,240,240)');
+    rGrad.addColorStop(0.135, 'rgb(218,218,218)');
+    rGrad.addColorStop(0.5, 'rgb(202,202,202)');
+    rGrad.addColorStop(0.865, 'rgb(218,218,218)');
+    rGrad.addColorStop(0.89, 'rgb(240,240,240)');
+    rGrad.addColorStop(1.0, 'rgb(248,248,248)');
+    rctx.fillStyle = rGrad;
+    rctx.fillRect(0, 0, size, size);
+  }
 
-  bctx.fillStyle = 'rgb(128,128,128)';
-  bctx.fillRect(0, 0, size, size);
+  if (bctx) {
+    bctx.fillStyle = 'rgb(128,128,128)';
+    bctx.fillRect(0, 0, size, size);
+  }
 
   // Subtle longitudinal asphalt repair patches (lived-in mountain highway detail)
   for (let p = 0; p < 5; p++) {
@@ -181,10 +185,14 @@ function drawAsphaltBase(
     const ph = size * (0.09 + rand() * 0.18);
     ctx.fillStyle = rand() < 0.5 ? 'rgba(26, 27, 30, 0.22)' : 'rgba(92, 88, 84, 0.16)';
     ctx.fillRect(px, py, pw, ph);
-    rctx.fillStyle = 'rgba(170,170,170,0.3)';
-    rctx.fillRect(px, py, pw, ph);
-    bctx.fillStyle = 'rgba(142,142,142,0.35)';
-    bctx.fillRect(px, py, pw, ph);
+    if (rctx) {
+      rctx.fillStyle = 'rgba(170,170,170,0.3)';
+      rctx.fillRect(px, py, pw, ph);
+    }
+    if (bctx) {
+      bctx.fillStyle = 'rgba(142,142,142,0.35)';
+      bctx.fillRect(px, py, pw, ph);
+    }
   }
 
   // Sun-catching rubbered racing tire tracks with worn-in smoothness
@@ -197,13 +205,15 @@ function drawAsphaltBase(
     ctx.fillStyle = laneG;
     ctx.fillRect(bandX - size * 0.1, 0, size * 0.2, size);
 
-    const rrG = rctx.createLinearGradient(bandX - size * 0.08, 0, bandX + size * 0.08, 0);
-    rrG.addColorStop(0.0, 'rgba(122, 122, 122, 0)');
-    rrG.addColorStop(0.35, 'rgba(118, 118, 118, 0.85)');
-    rrG.addColorStop(0.65, 'rgba(118, 118, 118, 0.85)');
-    rrG.addColorStop(1.0, 'rgba(122, 122, 122, 0)');
-    rctx.fillStyle = rrG;
-    rctx.fillRect(bandX - size * 0.08, 0, size * 0.16, size);
+    if (rctx) {
+      const rrG = rctx.createLinearGradient(bandX - size * 0.08, 0, bandX + size * 0.08, 0);
+      rrG.addColorStop(0.0, 'rgba(122, 122, 122, 0)');
+      rrG.addColorStop(0.35, 'rgba(118, 118, 118, 0.85)');
+      rrG.addColorStop(0.65, 'rgba(118, 118, 118, 0.85)');
+      rrG.addColorStop(1.0, 'rgba(122, 122, 122, 0)');
+      rctx.fillStyle = rrG;
+      rctx.fillRect(bandX - size * 0.08, 0, size * 0.16, size);
+    }
   }
 
   // Asphalt micro-aggregate & tactile gravel shoulder pebbles
@@ -216,42 +226,46 @@ function drawAsphaltBase(
     const light = rand() > 0.45;
     if (onGravel) {
       ctx.fillStyle = light ? 'rgba(224, 202, 168, 0.28)' : 'rgba(84, 62, 40, 0.34)';
-      bctx.fillStyle = light ? 'rgba(220,220,220,0.72)' : 'rgba(54,54,54,0.68)';
+      if (bctx) bctx.fillStyle = light ? 'rgba(220,220,220,0.72)' : 'rgba(54,54,54,0.68)';
     } else {
       ctx.fillStyle = light ? 'rgba(202, 196, 188, 0.065)' : 'rgba(14, 15, 18, 0.095)';
-      bctx.fillStyle = light ? 'rgba(162,162,162,0.42)' : 'rgba(92,92,92,0.42)';
+      if (bctx) bctx.fillStyle = light ? 'rgba(162,162,162,0.42)' : 'rgba(92,92,92,0.42)';
     }
     ctx.fillRect(x, y, s, s);
-    bctx.fillRect(x, y, s, s);
+    if (bctx) bctx.fillRect(x, y, s, s);
   }
 
   // Crisp painted tar-sealed mountain highway cracks (tile-friendly fade)
   ctx.lineWidth = Math.max(1.5, size * 0.0022);
-  bctx.lineWidth = ctx.lineWidth * 1.4;
-  rctx.lineWidth = ctx.lineWidth * 1.8;
+  if (bctx) bctx.lineWidth = ctx.lineWidth * 1.4;
+  if (rctx) rctx.lineWidth = ctx.lineWidth * 1.8;
   for (let c = 0; c < 14; c++) {
     let cx = size * (0.14 + rand() * 0.72);
     let cy = rand() * size;
     const steps = 8 + Math.floor(rand() * 14);
     ctx.strokeStyle = 'rgba(20, 20, 24, 0.48)';
-    bctx.strokeStyle = 'rgba(58, 58, 58, 0.55)';
-    rctx.strokeStyle = 'rgba(104, 104, 104, 0.55)'; // glossy dark tar seal!
     ctx.beginPath();
-    bctx.beginPath();
-    rctx.beginPath();
     ctx.moveTo(cx, cy);
-    bctx.moveTo(cx, cy);
-    rctx.moveTo(cx, cy);
+    if (bctx) {
+      bctx.strokeStyle = 'rgba(58, 58, 58, 0.55)';
+      bctx.beginPath();
+      bctx.moveTo(cx, cy);
+    }
+    if (rctx) {
+      rctx.strokeStyle = 'rgba(104, 104, 104, 0.55)'; // glossy dark tar seal!
+      rctx.beginPath();
+      rctx.moveTo(cx, cy);
+    }
     for (let s = 0; s < steps; s++) {
       cx += (rand() - 0.5) * size * 0.025;
       cy += (rand() - 0.25) * size * 0.032;
       ctx.lineTo(cx, cy);
-      bctx.lineTo(cx, cy);
-      rctx.lineTo(cx, cy);
+      if (bctx) bctx.lineTo(cx, cy);
+      if (rctx) rctx.lineTo(cx, cy);
     }
     ctx.stroke();
-    bctx.stroke();
-    rctx.stroke();
+    if (bctx) bctx.stroke();
+    if (rctx) rctx.stroke();
   }
 
   // Weathered painted white mountain shoulder lines inside the gravel strip
@@ -259,23 +273,27 @@ function drawAsphaltBase(
   ctx.fillStyle = '#efe9dc';
   ctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
   ctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
-  rctx.fillStyle = 'rgb(168,168,168)';
-  rctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
-  rctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
-  bctx.fillStyle = 'rgb(154,154,154)';
-  bctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
-  bctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
+  if (rctx) {
+    rctx.fillStyle = 'rgb(168,168,168)';
+    rctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
+    rctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
+  }
+  if (bctx) {
+    bctx.fillStyle = 'rgb(154,154,154)';
+    bctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
+    bctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
+  }
 
   if (includeCenterLine) {
     // Classic golden-amber dashed highway centerline
     const dashW = Math.round(size * 0.019);
     const dashStep = Math.round(size * 0.25);
     ctx.fillStyle = '#eab308';
-    rctx.fillStyle = 'rgb(166,166,166)';
+    if (rctx) rctx.fillStyle = 'rgb(166,166,166)';
     const cx = Math.round(size * 0.5) - Math.round(dashW * 0.5);
     for (let y = 0; y < size; y += dashStep) {
       ctx.fillRect(cx, y + Math.round(dashStep * 0.14), dashW, Math.round(dashStep * 0.58));
-      rctx.fillRect(cx, y + Math.round(dashStep * 0.14), dashW, Math.round(dashStep * 0.58));
+      if (rctx) rctx.fillRect(cx, y + Math.round(dashStep * 0.14), dashW, Math.round(dashStep * 0.58));
     }
   } else {
     // Subtle single-lane guide dashes inside the split fork decks
@@ -488,20 +506,26 @@ function createGraniteRoadTextures(maxAnisotropy: number, sharedRockPbr?: PBRMap
   const bctx = bc.getContext('2d')!;
 
   drawAsphaltBase(rctx, rgctx, bctx, size, rand, true);
-  const roadNormalCanvas = buildNormalMapCanvas(bc, 2.8);
 
-  // Narrow single-lane asphalt texture for split-fork tunnel & cliff decks
+  // Downsample height & roughness maps to 512px before Sobel filtering (4× faster load, 4× less VRAM)
+  const mapHalf = 512;
+  const rgSmall = document.createElement('canvas');
+  rgSmall.width = mapHalf;
+  rgSmall.height = mapHalf;
+  rgSmall.getContext('2d')!.drawImage(rgc, 0, 0, mapHalf, mapHalf);
+
+  const bSmall = document.createElement('canvas');
+  bSmall.width = mapHalf;
+  bSmall.height = mapHalf;
+  bSmall.getContext('2d')!.drawImage(bc, 0, 0, mapHalf, mapHalf);
+  const roadNormalCanvas = buildNormalMapCanvas(bSmall, 2.8);
+
+  // Narrow single-lane asphalt texture for split-fork tunnel & cliff decks (reuses main road normal/roughness)
   const lc = document.createElement('canvas');
   lc.width = size;
   lc.height = size;
   const lctx = lc.getContext('2d')!;
-  const tmpR = document.createElement('canvas');
-  tmpR.width = size;
-  tmpR.height = size;
-  const tmpB = document.createElement('canvas');
-  tmpB.width = size;
-  tmpB.height = size;
-  drawAsphaltBase(lctx, tmpR.getContext('2d')!, tmpB.getContext('2d')!, size, createSeededRandom(9117), false);
+  drawAsphaltBase(lctx, null, null, size, createSeededRandom(9117), false);
 
   const stonePbr = createDryStonePBR(256, createSeededRandom(3105));
   const hasSharedRock = Boolean(sharedRockPbr?.map && sharedRockPbr?.normalMap && sharedRockPbr?.roughnessMap);
@@ -542,7 +566,7 @@ function createGraniteRoadTextures(maxAnisotropy: number, sharedRockPbr?: PBRMap
   };
 
   const roadMap = setup(rc, true);
-  const roadRoughness = setup(rgc, false);
+  const roadRoughness = setup(rgSmall, false);
   const roadNormal = setup(roadNormalCanvas, false);
   const laneMap = setup(lc, true);
 
@@ -804,7 +828,12 @@ function buildSolidDeckStrip(
   return { topGeom, hullGeom };
 }
 
-export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet): TrackBuildResult {
+export function buildGraniteTrack(
+  maxAnisotropy = 4,
+  sharedRockPbr?: PBRMapSet,
+  isMobile = false,
+  tunnelFocus?: { x: number; y: number; z: number }
+): TrackBuildResult {
   const group = new THREE.Group();
   group.name = 'GranitePassTrack';
 
@@ -1052,8 +1081,14 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   const _q = new THREE.Quaternion();
   const _s = new THREE.Vector3();
 
-  // 5 localized warm amber point lights inside the carved tunnel for genuine car & wall bounce lighting
+  // Mobile skips dynamic PointLights entirely (uses additive amber road pools + glowing lamps).
+  // Desktop uses 1 single dynamic PointLight that snaps to whichever tunnel lamp is closest to the player/camera.
   const pointLightSlots = new Set([4, 11, 18, 25, 31]);
+  const tunnelLampPositions: THREE.Vector3[] = [];
+  const dynamicTunnelLight = isMobile ? null : new THREE.PointLight(0xffb45c, 46, 42, 1.7);
+  if (dynamicTunnelLight) {
+    group.add(dynamicTunnelLight);
+  }
   let poolWriteIdx = 0;
 
   for (let i = 0; i < tunnelSamples; i++) {
@@ -1106,9 +1141,11 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     tunnelLampMesh.setMatrixAt(i, _m4);
 
     if (pointLightSlots.has(i)) {
-      const pLight = new THREE.PointLight(0xffb45c, 42, 36, 1.8);
-      pLight.position.copy(_vPos).addScaledVector(_vUp, -1.35);
-      group.add(pLight);
+      const lp = _vPos.clone().addScaledVector(_vUp, -1.35);
+      tunnelLampPositions.push(lp);
+      if (dynamicTunnelLight && tunnelLampPositions.length === 3) {
+        dynamicTunnelLight.position.copy(lp);
+      }
     }
 
     if (i === 0 || i === tunnelSamples - 1) {
@@ -1591,6 +1628,22 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
       forkSign.rotation.y = time * 1.4;
       forkSign.position.y =
         forkFrame.position.y + forkFrame.normal.y * (5.2 + Math.sin(time * 2.4) * 0.35);
+      if (dynamicTunnelLight && tunnelFocus && tunnelLampPositions.length > 0) {
+        let bestIdx = 0;
+        let bestD2 = Infinity;
+        for (let i = 0; i < tunnelLampPositions.length; i++) {
+          const lp = tunnelLampPositions[i];
+          const dx = lp.x - tunnelFocus.x;
+          const dy = lp.y - tunnelFocus.y;
+          const dz = lp.z - tunnelFocus.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = i;
+          }
+        }
+        dynamicTunnelLight.position.copy(tunnelLampPositions[bestIdx]);
+      }
     },
     dispose: () => {
       disposables.forEach((d) => d.dispose());

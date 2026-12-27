@@ -237,6 +237,16 @@ export function createStratifiedGranitePBR(
       y += (rand() - 0.5) * 18;
       pts.push([x, y]);
     }
+    let minX = pts[0][0];
+    let maxX = pts[0][0];
+    let minY = pts[0][1];
+    let maxY = pts[0][1];
+    for (let s = 1; s < pts.length; s++) {
+      if (pts[s][0] < minX) minX = pts[s][0];
+      if (pts[s][0] > maxX) maxX = pts[s][0];
+      if (pts[s][1] < minY) minY = pts[s][1];
+      if (pts[s][1] > maxY) maxY = pts[s][1];
+    }
     const strokeWrapped = (
       target: CanvasRenderingContext2D,
       style: string,
@@ -247,8 +257,11 @@ export function createStratifiedGranitePBR(
       target.lineWidth = width;
       target.lineCap = 'round';
       target.lineJoin = 'round';
+      const pad = width + 2;
       for (const ox of [-size, 0, size]) {
+        if (maxX + ox < -pad || minX + ox > size + pad) continue;
         for (const oy of [-size, 0, size]) {
+          if (maxY + oy + shiftY < -pad || minY + oy + shiftY > size + pad) continue;
           target.beginPath();
           target.moveTo(pts[0][0] + ox, pts[0][1] + oy + shiftY);
           for (let s = 1; s < pts.length; s++) {
@@ -597,8 +610,15 @@ export function createPineBarkPBR(maxAnisotropy = 4): PBRMapSet {
       leftPts.push([px + wave - halfW, y]);
       rightPts.push([px + wave + halfW, y]);
     }
+    const pad = pw * 0.5 + lineWidth + 6;
+    const minX = px - pad;
+    const maxX = px + pad;
+    const minY = py - lineWidth;
+    const maxY = py + ph + lineWidth;
     for (const ox of [-size, 0, size]) {
+      if (maxX + ox < 0 || minX + ox > size) continue;
       for (const oy of [-size, 0, size]) {
+        if (maxY + oy < 0 || minY + oy > size) continue;
         target.beginPath();
         target.moveTo(leftPts[0][0] + ox, leftPts[0][1] + oy);
         for (let s = 1; s <= steps; s++) {
@@ -645,8 +665,20 @@ export function createPineBarkPBR(maxAnisotropy = 4): PBRMapSet {
       y += 14 + rand() * 18;
       pts.push([x, y]);
     }
+    let cMinX = pts[0][0];
+    let cMaxX = pts[0][0];
+    let cMinY = pts[0][1];
+    let cMaxY = pts[0][1];
+    for (let s = 1; s < pts.length; s++) {
+      if (pts[s][0] < cMinX) cMinX = pts[s][0];
+      if (pts[s][0] > cMaxX) cMaxX = pts[s][0];
+      if (pts[s][1] < cMinY) cMinY = pts[s][1];
+      if (pts[s][1] > cMaxY) cMaxY = pts[s][1];
+    }
     for (const ox of [-size, 0, size]) {
+      if (cMaxX + ox < -4 || cMinX + ox > size + 4) continue;
       for (const oy of [-size, 0, size]) {
+        if (cMaxY + oy < -4 || cMinY + oy > size + 4) continue;
         ctx.strokeStyle = 'rgba(20, 12, 8, 0.58)';
         ctx.lineWidth = 2.0;
         ctx.lineCap = 'round';

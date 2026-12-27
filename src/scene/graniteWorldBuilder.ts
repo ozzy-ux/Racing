@@ -267,7 +267,11 @@ function buildFarPineCrossGeometry(): THREE.BufferGeometry {
   return g;
 }
 
-export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet): GraniteWorldResult {
+export function buildGraniteWorld(
+  maxAnisotropy = 4,
+  sharedRockPbr?: PBRMapSet,
+  isMobile = false
+): GraniteWorldResult {
   const group = new THREE.Group();
   group.name = 'GranitePassWorld';
   const disposables: Array<{ dispose: () => void }> = [];
@@ -680,7 +684,7 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     side: THREE.DoubleSide,
   });
 
-  const maxPines = 420;
+  const maxPines = isMobile ? 240 : 420;
   const nearPineMatrices: THREE.Matrix4[] = [];
   const nearPineColors: THREE.Color[] = [];
   const farPineMatrices: THREE.Matrix4[] = [];
@@ -712,8 +716,9 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     farPineColors.push(tint);
   };
 
-  // 4a. Roadside framing evergreens (detailed 3D bark + V-fold branch cards + cast shadows)
-  for (let i = 0; i < trackFrames.length; i += 2) {
+  // 4a. Roadside framing evergreens (detailed 3D bark + V-fold branch cards)
+  const nearPineStep = isMobile ? 4 : 2;
+  for (let i = 0; i < trackFrames.length; i += nearPineStep) {
     const f = trackFrames[i];
     if (f.t >= 0.415 && f.t <= 0.585) continue;
     const side = i % 4 === 0 ? -1 : 1;
@@ -772,7 +777,7 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   pineCanopyInst.instanceMatrix.needsUpdate = true;
   if (pineCanopyInst.instanceColor) pineCanopyInst.instanceColor.needsUpdate = true;
   pineCanopyInst.computeBoundingSphere();
-  pineCanopyInst.castShadow = true;
+  pineCanopyInst.castShadow = false;
   pineCanopyInst.receiveShadow = true;
 
   const farPineInst = new THREE.InstancedMesh(farPineGeom, farPineMat, farPineMatrices.length);
@@ -811,7 +816,7 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     metalness: 0.02,
   });
 
-  const boulderCount = 175;
+  const boulderCount = isMobile ? 110 : 175;
   const bInst = new THREE.InstancedMesh(boulderGeom, boulderMat, boulderCount);
   let bPlaced = 0;
   // 5a. Dramatic granite cliff outcrops hugging the outer flank of the carved split tunnel (so it looks blasted through rock!)
@@ -875,7 +880,7 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   disposables.push(boulderGeom, boulderMat);
 
   // --- 6. Drifting Golden-Hour Alpine Pollen / Sunlight Dust Motes (100% GPU vertex shader) ---
-  const moteCount = 240;
+  const moteCount = isMobile ? 120 : 240;
   const mPos = new Float32Array(moteCount * 3);
   const mPhase = new Float32Array(moteCount);
   for (let i = 0; i < moteCount; i++) {
@@ -1145,7 +1150,8 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     speed: number;
   }> = [];
   const mistRand = createSeededRandom(5921);
-  for (let i = 0; i < 14; i++) {
+  const mistCount = isMobile ? 8 : 14;
+  for (let i = 0; i < mistCount; i++) {
     const sMat = new THREE.SpriteMaterial({
       color: i % 3 === 0 ? 0xffe8cb : 0xf4e4d0,
       map: mistSpriteTex ?? undefined,
@@ -1154,7 +1160,7 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(sMat);
-    const angle = (i / 14) * Math.PI * 2 + mistRand() * 0.4;
+    const angle = (i / mistCount) * Math.PI * 2 + mistRand() * 0.4;
     const spread = 14 + mistRand() * 34;
     const bx = wfX + 38 + Math.cos(angle) * spread;
     const by = wfBaseY + 8 + mistRand() * 14;

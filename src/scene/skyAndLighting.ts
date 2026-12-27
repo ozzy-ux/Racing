@@ -106,7 +106,8 @@ const SKY_FRAG = `
 export function createSkyAndLighting(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
-  _isSoftwareGl: boolean
+  _isSoftwareGl: boolean,
+  skipEnvironment = false
 ): SkyAndLightingRig {
   const m = DAYLIGHT;
 
@@ -146,13 +147,16 @@ export function createSkyAndLighting(
   rimLight.position.set(-m.sunDir[0] * 360, 140, -m.sunDir[2] * 360);
   scene.add(rimLight);
 
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  const roomEnv = new RoomEnvironment();
-  const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-  scene.environment = envTarget.texture;
-  scene.environmentIntensity = 0.48;
-  roomEnv.dispose();
-  pmremGenerator.dispose();
+  let envTarget: THREE.WebGLRenderTarget | null = null;
+  if (!skipEnvironment) {
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.48;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
+  }
 
   renderer.toneMappingExposure = m.exposure;
 
@@ -165,7 +169,7 @@ export function createSkyAndLighting(
     update: () => {},
     dispose: () => {
       scene.environment = null;
-      envTarget.dispose();
+      envTarget?.dispose();
       skyGeo.dispose();
       skyMat.dispose();
     },

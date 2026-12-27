@@ -348,7 +348,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     controls.addEventListener('start', onControlStart);
 
     // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon pass 1 uses full cosmic sky + planet + moons + asteroids)
-    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl);
+    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, isGranite);
     let canyonSky: CanyonSkyRig | null = null;
     let graniteSky: GraniteSkyRig | null = null;
     if (isCanyon) {
@@ -429,15 +429,16 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const textures = createProceduralTextures(renderer);
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const sharedGraniteRockPbr = isGranite ? createStratifiedGranitePBR(maxAniso, 2, 2, 4427) : undefined;
+    const graniteTunnelFocus = { x: 0, y: 0, z: 0 };
     const track = isCanyon
       ? buildCanyonTrack()
       : isGranite
-        ? buildGraniteTrack(maxAniso, sharedGraniteRockPbr)
+        ? buildGraniteTrack(maxAniso, sharedGraniteRockPbr, isMobile, graniteTunnelFocus)
         : buildRaceTrack(textures);
     const world: WorldBuildResult | null = isCanyon || isGranite ? null : buildWorldEnvironment({ isMobile });
     const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld() : null;
     const graniteWorld: GraniteWorldResult | null = isGranite
-      ? buildGraniteWorld(maxAniso, sharedGraniteRockPbr)
+      ? buildGraniteWorld(maxAniso, sharedGraniteRockPbr, isMobile)
       : null;
 
     scene.add(track.group);
@@ -1379,6 +1380,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       world?.update(simTime);
       canyonWorld?.update(simTime);
       graniteWorld?.update(simTime);
+      if (isGranite && !isMobile) {
+        const focusSrc = mode === 'drive' ? _kartPos : controls.target;
+        graniteTunnelFocus.x = focusSrc.x;
+        graniteTunnelFocus.y = focusSrc.y;
+        graniteTunnelFocus.z = focusSrc.z;
+      }
       track.update(simTime);
 
       // Keep Granite Pass's tight shadow frustum centered on the car (drive) or view target, snapped to texels
