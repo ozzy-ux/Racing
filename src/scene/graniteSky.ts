@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createHalfDomeCliffPBR } from './granitePbrMaps';
 
 export interface GraniteSkyRig {
   group: THREE.Group;
@@ -86,7 +87,7 @@ const GRANITE_SKY_FRAG = `
  * rising far behind the Vista Straight (-Z). Strictly a horizon landmark —
  * no ground terrain sits beneath the track.
  */
-function buildHalfDomeMonolith(): { group: THREE.Group; disposables: Array<{ dispose: () => void }> } {
+function buildHalfDomeMonolith(maxAnisotropy = 4): { group: THREE.Group; disposables: Array<{ dispose: () => void }> } {
   const disposables: Array<{ dispose: () => void }> = [];
   const group = new THREE.Group();
   group.name = 'HalfDomeMonolith';
@@ -157,18 +158,21 @@ function buildHalfDomeMonolith(): { group: THREE.Group; disposables: Array<{ dis
   geom.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
   geom.computeVertexNormals();
 
+  const domePbr = createHalfDomeCliffPBR(maxAnisotropy);
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    map: domePbr.map,
+    normalMap: domePbr.normalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
     roughness: 0.92,
     metalness: 0.02,
-    flatShading: true,
   });
 
   const dome = new THREE.Mesh(geom, mat);
   dome.position.set(-250, -185, -1620);
   dome.rotation.y = 0.28;
   group.add(dome);
-  disposables.push(geom, mat);
+  disposables.push(geom, mat, domePbr);
 
   // Subtle flanking distant shoulder peaks far in the misty horizon
   const ridgeConfigs = [
@@ -201,7 +205,7 @@ function buildHalfDomeMonolith(): { group: THREE.Group; disposables: Array<{ dis
   return { group, disposables };
 }
 
-export function createGraniteSky(): GraniteSkyRig {
+export function createGraniteSky(maxAnisotropy = 4): GraniteSkyRig {
   const group = new THREE.Group();
   group.name = 'GraniteSkyRig';
 
@@ -222,7 +226,7 @@ export function createGraniteSky(): GraniteSkyRig {
   skyMesh.renderOrder = -10;
   group.add(skyMesh);
 
-  const monolith = buildHalfDomeMonolith();
+  const monolith = buildHalfDomeMonolith(maxAnisotropy);
   group.add(monolith.group);
 
   const backgroundColor = new THREE.Color(0xdcc2a6);

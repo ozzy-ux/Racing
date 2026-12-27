@@ -368,7 +368,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       renderer.toneMappingExposure = 1.1;
     } else if (isGranite) {
       skyRig.skyMesh.visible = false;
-      graniteSky = createGraniteSky();
+      graniteSky = createGraniteSky(renderer.capabilities.getMaxAnisotropy());
       scene.add(graniteSky.group);
       scene.fog = graniteSky.fog;
       scene.background = graniteSky.backgroundColor;
@@ -430,7 +430,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         : buildRaceTrack(textures);
     const world: WorldBuildResult | null = isCanyon || isGranite ? null : buildWorldEnvironment({ isMobile });
     const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld() : null;
-    const graniteWorld: GraniteWorldResult | null = isGranite ? buildGraniteWorld() : null;
+    const graniteWorld: GraniteWorldResult | null = isGranite ? buildGraniteWorld(maxAniso) : null;
 
     scene.add(track.group);
     if (world) {

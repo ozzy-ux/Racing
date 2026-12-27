@@ -12,6 +12,7 @@ import {
 } from './trackMath';
 import { TrackBuildResult } from './trackBuilder';
 import { createSeededRandom } from './seededRandom';
+import { createFoliageClusterNormalMap } from './granitePbrMaps';
 
 function frameToMatrix(frame: TrackFrame, yOffset = 0, out = new THREE.Matrix4()): THREE.Matrix4 {
   const right = new THREE.Vector3(frame.binormal.x, frame.binormal.y, frame.binormal.z);
@@ -1180,11 +1181,14 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
     sPos.setXYZ(i, sx * n * 1.18, sy * n * 0.62, sz * n);
   }
   shrubGeom.computeVertexNormals();
+  const shrubNormal = createFoliageClusterNormalMap(maxAnisotropy);
+  if (shrubNormal) disposables.push(shrubNormal);
   const shrubMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.92,
+    normalMap: shrubNormal ?? undefined,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.9,
     metalness: 0.0,
-    flatShading: true,
   });
 
   const sRockGeom = new THREE.DodecahedronGeometry(1.0, 0);
@@ -1199,9 +1203,12 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   sRockGeom.computeVertexNormals();
   const sRockMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.95,
+    map: tex.rockMap,
+    normalMap: tex.rockNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: tex.rockRoughness,
+    roughness: 0.94,
     metalness: 0.02,
-    flatShading: true,
   });
 
   const shrubMats: THREE.Matrix4[] = [];
