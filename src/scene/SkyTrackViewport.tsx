@@ -7,6 +7,9 @@ import { buildRaceTrack } from './trackBuilder';
 import { buildCanyonTrack } from './canyonTrackBuilder';
 import { createCanyonSky, CanyonSkyRig } from './canyonSky';
 import { buildCanyonWorld, CanyonWorldResult } from './canyonWorldBuilder';
+import { buildGraniteTrack } from './graniteTrackBuilder';
+import { createGraniteSky, GraniteSkyRig } from './graniteSky';
+import { buildGraniteWorld, GraniteWorldResult } from './graniteWorldBuilder';
 import { buildWorldEnvironment, WorldBuildResult } from './worldBuilder';
 import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
 import {
@@ -269,6 +272,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     setActiveArena(arenaId);
     const isCanyon = arenaId === 'canyon';
+    const isGranite = arenaId === 'granite';
 
     const isSoftwareGl = detectSoftwareGl();
     const isMobile = detectMobileGpu();
@@ -308,14 +312,18 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon ? 14500 : 4200);
-    // Establishing hero shot framing the full circuit (and horizon planet/moons on Space Canyon)
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon || isGranite ? 14500 : 4200);
+    // Establishing hero shot framing the full circuit (and horizon planet/moons on Space Canyon, or Half Dome on Granite Pass)
     const overviewCamPos = isCanyon
       ? new THREE.Vector3(200, 215, 785)
-      : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
+      : isGranite
+        ? new THREE.Vector3(-420, 240, 740)
+        : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
     const overviewTarget = isCanyon
       ? new THREE.Vector3(40, 56, 60)
-      : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
+      : isGranite
+        ? new THREE.Vector3(-20, 32, -40)
+        : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
     camera.position.copy(overviewCamPos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -339,6 +347,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon pass 1 uses full cosmic sky + planet + moons + asteroids)
     const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl);
     let canyonSky: CanyonSkyRig | null = null;
+    let graniteSky: GraniteSkyRig | null = null;
     if (isCanyon) {
       skyRig.skyMesh.visible = false;
       canyonSky = createCanyonSky();
@@ -355,12 +364,35 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       skyRig.rimLight.intensity = 0.94;
       skyRig.rimLight.position.set(-420, 220, 480);
       renderer.toneMappingExposure = 1.1;
+    } else if (isGranite) {
+      skyRig.skyMesh.visible = false;
+      graniteSky = createGraniteSky();
+      scene.add(graniteSky.group);
+      scene.fog = graniteSky.fog;
+      scene.background = graniteSky.backgroundColor;
+      // Warm golden-hour alpine key sun shining from upper-right past Half Dome
+      skyRig.keyLight.color.setHex(0xffe0b2);
+      skyRig.keyLight.intensity = 2.65;
+      skyRig.keyLight.position.set(520, 390, -1420);
+      skyRig.hemiLight.color.setHex(0xa8c4e0);
+      skyRig.hemiLight.groundColor.setHex(0x7a6554);
+      skyRig.hemiLight.intensity = 1.42;
+      skyRig.rimLight.color.setHex(0xffc988);
+      skyRig.rimLight.intensity = 0.9;
+      skyRig.rimLight.position.set(-480, 260, 620);
+      renderer.toneMappingExposure = 1.08;
     }
 
     const textures = createProceduralTextures(renderer);
-    const track = isCanyon ? buildCanyonTrack() : buildRaceTrack(textures);
-    const world: WorldBuildResult | null = isCanyon ? null : buildWorldEnvironment({ isMobile });
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const track = isCanyon
+      ? buildCanyonTrack()
+      : isGranite
+        ? buildGraniteTrack(maxAniso)
+        : buildRaceTrack(textures);
+    const world: WorldBuildResult | null = isCanyon || isGranite ? null : buildWorldEnvironment({ isMobile });
     const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld() : null;
+    const graniteWorld: GraniteWorldResult | null = isGranite ? buildGraniteWorld() : null;
 
     scene.add(track.group);
     if (world) {
@@ -368,6 +400,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     }
     if (canyonWorld) {
       scene.add(canyonWorld.group);
+    }
+    if (graniteWorld) {
+      scene.add(graniteWorld.group);
     }
 
     const trackMeta = getTrackMetadata(arenaId);
@@ -459,6 +494,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       spinDuration: number;
       spinDir: number;
       rebootSpin: boolean;
+      smokeAccum: number;
     }
     let aiEntities: AiEntity[] = [];
 
@@ -487,6 +523,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           spinDuration: 0.78,
           spinDir: 1,
           rebootSpin: false,
+          smokeAccum: 0,
         };
       });
     };
@@ -568,6 +605,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     let respawnDropTimer = 0;
     let respawnTouchdownDone = false;
     let playerSpinTrailAccum = 0;
+    let playerSmokeAccum = 0;
+    let playerGravelAccum = 0;
     let playerBlinkDelay = 0;
     const fallPos = new THREE.Vector3();
     const fallVel = new THREE.Vector3();
@@ -578,6 +617,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     let hitRollKick = 0;
     let camPunchDip = 0;
     let camDriftSway = 0;
+    let camTunnelBlend = 0;
     let prevPlayerPos = 6;
     let screenFlash: DriveTelemetry['screenFlash'] = null;
     let flashTimer = 0;
@@ -716,6 +756,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       triggerFlash('damage', 0.62);
       triggerHaptic([40, 25, 80]);
       audio.playSpinOut();
+      const playerPaintHex = getRacerMeta(stateRef.current.driverId, stateRef.current.paintColor).primaryColor;
       if (playerHp <= 0) {
         playerSpinDuration = 1.28;
         playerSpinTimer = 1.28;
@@ -725,15 +766,19 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         playerShieldTimer = 1.45;
         playerBlinkDelay = 0.58;
         playerBlinkTimer = 1.25;
-        kartEffects.burstAt(_kartPos, 0xf97316, 56, 20);
-        kartEffects.burstAt(_kartPos, 0xfef08a, 24, 15);
+        kartEffects.burstAt(_kartPos, 0xf97316, 48, 20);
+        kartEffects.burstAt(_kartPos, playerPaintHex, 20, 17);
+        kartEffects.burstAt(_kartPos, 0xfef08a, 18, 15);
+        kartEffects.burstSmokeAt(_kartPos, 16, true);
         pushToast('HULL REBOOTED', 2.2);
       } else {
         playerSpinDuration = 0.95;
         playerSpinTimer = 0.95;
         playerRebootSpin = false;
-        kartEffects.burstAt(_kartPos, 0xff4d6d, 42, 17);
-        kartEffects.burstAt(_kartPos, 0xfbbf24, 18, 12);
+        kartEffects.burstAt(_kartPos, 0xff4d6d, 28, 16);
+        kartEffects.burstAt(_kartPos, playerPaintHex, 16, 14);
+        kartEffects.burstAt(_kartPos, 0xfbbf24, 14, 12);
+        kartEffects.burstSmokeAt(_kartPos, 8, false);
         pushToast(label, 1.8);
       }
     };
@@ -782,14 +827,18 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         ent.spinDuration = 1.28;
         ent.spinTimer = 1.28;
         ent.rebootSpin = true;
-        kartEffects.burstAt(_burstPos, 0xf97316, 48, 19);
-        kartEffects.burstAt(_burstPos, 0xfef08a, 20, 14);
+        kartEffects.burstAt(_burstPos, 0xf97316, 40, 19);
+        kartEffects.burstAt(_burstPos, ai.primaryColor, 18, 16);
+        kartEffects.burstAt(_burstPos, 0xfef08a, 16, 14);
+        kartEffects.burstSmokeAt(_burstPos, 14, true);
         return 'reboot';
       }
       ent.spinDuration = 0.95;
       ent.spinTimer = 0.95;
       ent.rebootSpin = false;
-      kartEffects.burstAt(_burstPos, 0xff4d6d, 34, 16);
+      kartEffects.burstAt(_burstPos, 0xff4d6d, 22, 15);
+      kartEffects.burstAt(_burstPos, ai.primaryColor, 14, 13);
+      kartEffects.burstSmokeAt(_burstPos, 7, false);
       return 'hit';
     };
 
@@ -1009,6 +1058,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       playerSpinDir = 1;
       playerRebootSpin = false;
       playerSpinTrailAccum = 0;
+      playerSmokeAccum = 0;
+      playerGravelAccum = 0;
       fallTimer = 0;
       fallTrailAccum = 0;
       respawnDropTimer = 0;
@@ -1019,6 +1070,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       hitRollKick = 0;
       camPunchDip = 0;
       camDriftSway = 0;
+      camTunnelBlend = 0;
       prevPlayerPos = 6;
       screenFlash = null;
       flashTimer = 0;
@@ -1091,15 +1143,25 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             },
             waterfall: { pos: world.anchors.waterfallCamPos, target: world.anchors.waterfallTarget },
           }
-        : {
-            overview: { pos: overviewCamPos, target: overviewTarget },
-            // Helix (360° descending see-through glass corkscrew!)
-            overpass: makeCanyonCam(0.185, 32, 18, -14, 0.255),
-            // Switchbacks (balanced LEFT/RIGHT canyon cliff whips!)
-            arch: makeCanyonCam(0.665, 34, 16, -12, 0.725),
-            // Hairpin (tight climbing slingshot back onto launch straight!)
-            waterfall: makeCanyonCam(0.848, 30, 15, -12, 0.905),
-          };
+        : isGranite
+          ? {
+              overview: { pos: overviewCamPos, target: overviewTarget },
+              // Split Fork (rock tunnel left vs. elevated cliff boost deck right!)
+              overpass: makeCanyonCam(0.422, 34, 15, 0, 0.495),
+              // Uphill Switchbacks (tight mountain hairpins!)
+              arch: makeCanyonCam(0.185, 34, 18, -14, 0.275),
+              // Summit Plunge (dramatic downhill valley sweep!)
+              waterfall: makeCanyonCam(0.615, 36, 18, -10, 0.695),
+            }
+          : {
+              overview: { pos: overviewCamPos, target: overviewTarget },
+              // Helix (360° descending see-through glass corkscrew!)
+              overpass: makeCanyonCam(0.185, 32, 18, -14, 0.255),
+              // Switchbacks (balanced LEFT/RIGHT canyon cliff whips!)
+              arch: makeCanyonCam(0.665, 34, 16, -12, 0.725),
+              // Hairpin (tight climbing slingshot back onto launch straight!)
+              waterfall: makeCanyonCam(0.848, 30, 15, -12, 0.905),
+            };
 
     // Place camera immediately on the initial preset (drive handles its own snap on first tick)
     if (
@@ -1230,8 +1292,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       // Advance animated sky, waterfalls, floating spires, cloud drift, boost pads, rails, chevrons & pickups
       skyRig.update(simTime);
       canyonSky?.update(simTime);
+      graniteSky?.update(simTime);
       world?.update(simTime);
       canyonWorld?.update(simTime);
+      graniteWorld?.update(simTime);
       track.update(simTime);
 
       // Update pickup respawn timers and animations across ALL camera views
@@ -2202,6 +2266,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           ent.rig.group.rotateZ(ai.bodyRoll ?? 0);
         }
 
+        const aiDamageLevel =
+          ai.hp >= 4 ? 0 : ai.hp === 3 ? 0.34 : ai.hp === 2 ? 0.67 : 1.0;
+
         ent.rig.update({
           wheelSpin: ai.wheelSpin,
           steerAngle: ai.steerAngle,
@@ -2211,11 +2278,33 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           braking: false,
           wallHit: ai.wallHitTimer > 0,
           hitIntensity: aiHit ? aiHit.hitIntensity : 0,
+          damageLevel: aiDamageLevel,
           airHeight: aiHopY,
           squash: aiSquash,
           time: simTime + i * 0.7,
           dt,
         });
+
+        // Progressive low-poly engine smoke & critical hood sparks on damaged AI rivals
+        if (aiDamageLevel > 0 && (ai.fallTimer ?? 0) <= 0 && !garagePaused) {
+          const smokeRate = aiDamageLevel >= 0.85 ? 12.5 : aiDamageLevel >= 0.55 ? 7.2 : 3.2;
+          ent.smokeAccum += dt * smokeRate;
+          if (ent.smokeAccum >= 1) {
+            ent.smokeAccum -= Math.floor(ent.smokeAccum);
+            const withSpark = aiDamageLevel >= 0.85 && Math.random() < 0.42;
+            kartEffects.emitDamageSmoke(
+              ent.rig.group.position,
+              _kartFwd,
+              _kartRight,
+              _kartUp,
+              ai.speed,
+              aiDamageLevel,
+              withSpark
+            );
+          }
+        } else {
+          ent.smokeAccum = 0;
+        }
 
         ent.shieldDome.visible = ai.shieldTimer > 0;
         if (ent.shieldDome.visible) {
@@ -2277,10 +2366,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       const cosV = Math.cos(chassisYaw);
       const sinV = Math.sin(chassisYaw);
 
+      // Anchor _kartPos to the active road deck surface (handles Granite Pass upper cliff & lower tunnel decks)
+      const surfaceOffsetY = getTrackSurfaceOffsetAt(driveState.t, driveState.lateral);
+      const deckBaseY = 0.04 + surfaceOffsetY;
       _kartPos.set(
-        kartFrame.position.x + kartFrame.binormal.x * driveState.lateral + kartFrame.normal.x * 0.04,
-        kartFrame.position.y + kartFrame.binormal.y * driveState.lateral + kartFrame.normal.y * 0.04,
-        kartFrame.position.z + kartFrame.binormal.z * driveState.lateral + kartFrame.normal.z * 0.04
+        kartFrame.position.x + kartFrame.binormal.x * driveState.lateral + kartFrame.normal.x * deckBaseY,
+        kartFrame.position.y + kartFrame.binormal.y * driveState.lateral + kartFrame.normal.y * deckBaseY,
+        kartFrame.position.z + kartFrame.binormal.z * driveState.lateral + kartFrame.normal.z * deckBaseY
       );
       _kartFwd
         .set(
@@ -2323,7 +2415,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         kartRig.group.rotateX(fEased * Math.PI * 2.2);
         kartRig.group.rotateZ(fEased * Math.PI * 3.1 * fallRollSign);
       } else {
-        kartRig.group.position.copy(_kartPos).addScaledVector(_kartUp, pHopY);
+        kartRig.group.position.copy(_kartPos).addScaledVector(_kartUp, pHopY - surfaceOffsetY);
         kartRig.group.quaternion.setFromRotationMatrix(_basisMat);
         // Subtle inward banking roll proportional to chassis drift slip
         if (Math.abs(visualSlip) > 0.002) {
@@ -2547,6 +2639,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         throttle: rawThrottle,
       });
 
+      const playerDamageLevel =
+        playerHp >= 4 ? 0 : playerHp === 3 ? 0.34 : playerHp === 2 ? 0.67 : 1.0;
+
       kartRig.update({
         wheelSpin: driveState.wheelSpin,
         steerAngle: driveState.steerAngle,
@@ -2558,6 +2653,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         braking: !isFallingNow && driveInput.brake > 0.1 && driveState.speed > 1.5,
         wallHit: !isFallingNow && driveState.wallHitTimer > 0,
         hitIntensity: pHit ? pHit.hitIntensity : 0,
+        damageLevel: playerDamageLevel,
         falling: isFallingNow,
         fallProgress: isFallingNow ? Math.min(1, fallTimer / FALL_DURATION) : 0,
         airHeight: isFallingNow ? 0 : pHopY,
@@ -2565,6 +2661,38 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         time: simTime,
         dt,
       });
+
+      // Progressive low-poly engine smoke & critical hood sparks on damaged player car
+      if (playerDamageLevel > 0 && !isFallingNow && !garagePaused) {
+        const smokeRate = playerDamageLevel >= 0.85 ? 13.0 : playerDamageLevel >= 0.55 ? 7.5 : 3.4;
+        playerSmokeAccum += dt * smokeRate;
+        if (playerSmokeAccum >= 1) {
+          playerSmokeAccum -= Math.floor(playerSmokeAccum);
+          const withSpark = playerDamageLevel >= 0.85 && Math.random() < 0.48;
+          kartEffects.emitDamageSmoke(
+            _kartPos,
+            _visualFwd,
+            _visualRight,
+            _kartUp,
+            driveState.speed,
+            playerDamageLevel,
+            withSpark
+          );
+        }
+      } else {
+        playerSmokeAccum = 0;
+      }
+
+      // Warm sandy gravel dust puffs when riding Granite Pass's outer dirt shoulders
+      if (driveState.onGravel && !isFallingNow && !garagePaused && Math.abs(driveState.speed) > 12) {
+        playerGravelAccum += dt * (12 + Math.min(14, Math.abs(driveState.speed) * 0.22));
+        if (playerGravelAccum >= 1) {
+          playerGravelAccum -= Math.floor(playerGravelAccum);
+          kartEffects.emitGravelDust(_kartPos, _visualFwd, _visualRight, _kartUp, driveState.speed);
+        }
+      } else {
+        playerGravelAccum = 0;
+      }
 
       kartEffects.update({
         pos: _kartPos,
@@ -2632,28 +2760,59 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const shakeX = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
           const shakeY = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt : 0;
 
-          // Smoothly swing chase cam slightly outside the drift slip so the tail kicks out cleanly in frame
-          const targetSway = THREE.MathUtils.clamp(visualSlip * 3.1, -1.25, 1.25);
+          // Smoothly lower, tuck, and center chase cam inside Granite Pass's carved left split tunnel
+          const activeSplit = isGranite ? getTrackSplitProfileAt(driveState.t) : null;
+          const inTunnelTarget =
+            activeSplit && driveState.lateral < 0
+              ? activeSplit.medianActive
+                ? 1
+                : THREE.MathUtils.clamp((activeSplit.blend - 0.3) / 0.7, 0, 1)
+              : 0;
+          camTunnelBlend = THREE.MathUtils.lerp(camTunnelBlend, inTunnelTarget, 1 - Math.exp(-7.0 * dt));
+          const tunnelLaneCenter =
+            activeSplit && driveState.lateral < 0
+              ? -(kartFrame.width * 0.5 + activeSplit.medianHalfWidth) * 0.5
+              : driveState.lateral;
+          const tunnelCenterBias = (tunnelLaneCenter - driveState.lateral) * 0.42 * camTunnelBlend;
+
+          // Smoothly swing chase cam slightly outside the drift slip (damped inside the tunnel vault)
+          const targetSway =
+            THREE.MathUtils.clamp(visualSlip * 3.1, -1.25, 1.25) * (1 - camTunnelBlend * 0.65);
           camDriftSway = THREE.MathUtils.lerp(camDriftSway, targetSway, 1 - Math.exp(-6.5 * dt));
 
           // Blur-style close chase camera with gentler speed/boost stretch and clear sightline over rivals
           const chaseBack =
-            6.9 +
+            6.9 -
+            camTunnelBlend * 0.55 +
             (driveState.boostTimer > 0 ? 0.55 : 0) +
             Math.max(0, driveState.speed) * 0.008 +
             camPunchDip * 0.35;
-          const chaseUp = 3.85 - camPunchDip * 0.45;
+          const chaseUp = 3.85 - camTunnelBlend * 0.9 - camPunchDip * 0.45;
           const lookAhead = 17.0;
+          const targetLift = 1.6 - camTunnelBlend * 0.35;
+          const camAirLift = driveState.airborne ? Math.max(0, (pAirY - surfaceOffsetY) * 0.85) : 0;
 
           _desiredPos.set(
-            _kartPos.x - _kartFwd.x * chaseBack + _kartUp.x * chaseUp + _kartRight.x * (shakeX + camDriftSway),
-            _kartPos.y - _kartFwd.y * chaseBack + _kartUp.y * chaseUp + _kartUp.y * shakeY,
-            _kartPos.z - _kartFwd.z * chaseBack + _kartUp.z * chaseUp + _kartRight.z * (shakeX + camDriftSway)
+            _kartPos.x -
+              _kartFwd.x * chaseBack +
+              _kartUp.x * (chaseUp + camAirLift) +
+              _kartRight.x * (shakeX + camDriftSway) +
+              kartFrame.binormal.x * tunnelCenterBias,
+            _kartPos.y -
+              _kartFwd.y * chaseBack +
+              _kartUp.y * (chaseUp + camAirLift) +
+              _kartUp.y * shakeY +
+              kartFrame.binormal.y * tunnelCenterBias,
+            _kartPos.z -
+              _kartFwd.z * chaseBack +
+              _kartUp.z * (chaseUp + camAirLift) +
+              _kartRight.z * (shakeX + camDriftSway) +
+              kartFrame.binormal.z * tunnelCenterBias
           );
           _desiredTarget.set(
-            _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * 1.6,
-            _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * 1.6,
-            _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * 1.6
+            _kartPos.x + _kartFwd.x * lookAhead + _kartUp.x * (targetLift + camAirLift),
+            _kartPos.y + _kartFwd.y * lookAhead + _kartUp.y * (targetLift + camAirLift),
+            _kartPos.z + _kartFwd.z * lookAhead + _kartUp.z * (targetLift + camAirLift)
           );
 
           if (appliedRef.current.needsPresetMove) {
@@ -2909,7 +3068,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       track.dispose();
       world?.dispose();
       canyonWorld?.dispose();
+      graniteWorld?.dispose();
       canyonSky?.dispose();
+      graniteSky?.dispose();
       kartRig.dispose();
       kartEffects.dispose();
       skyRig.dispose();

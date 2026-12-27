@@ -1,0 +1,902 @@
+import * as THREE from 'three';
+import {
+  getActiveBoostPads,
+  getActiveTrackSplit,
+  getInnerWallSideAt,
+  getTrackMetadata,
+  getTrackSplitProfileAt,
+  sampleTrackArray,
+  sampleTrackAt,
+  TRACK_DECK_THICKNESS,
+  TrackFrame,
+} from './trackMath';
+import { TrackBuildResult } from './trackBuilder';
+import { createSeededRandom } from './seededRandom';
+
+function frameToMatrix(frame: TrackFrame, yOffset = 0, out = new THREE.Matrix4()): THREE.Matrix4 {
+  const right = new THREE.Vector3(frame.binormal.x, frame.binormal.y, frame.binormal.z);
+  const up = new THREE.Vector3(frame.normal.x, frame.normal.y, frame.normal.z);
+  const back = new THREE.Vector3(-frame.tangent.x, -frame.tangent.y, -frame.tangent.z);
+  out.makeBasis(right, up, back);
+  out.setPosition(
+    frame.position.x + frame.normal.x * yOffset,
+    frame.position.y + frame.normal.y * yOffset,
+    frame.position.z + frame.normal.z * yOffset
+  );
+  return out;
+}
+
+const GRANITE_BOOST_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const GRANITE_BOOST_FRAG = `
+  uniform float uTime;
+  uniform float uGlow;
+  varying vec2 vUv;
+
+  void main() {
+    vec2 q = vec2(floor(vUv.x * 26.0) / 26.0, floor(vUv.y * 44.0) / 44.0);
+    float distCenter = abs(q.x - 0.5) * 2.0;
+
+    float scroll = fract(q.y * 3.6 - uTime * 3.1 + distCenter * 0.58);
+    float chev = smoothstep(0.08, 0.22, scroll) * (1.0 - smoothstep(0.54, 0.66, scroll));
+    float chevCore = smoothstep(0.24, 0.34, scroll) * (1.0 - smoothstep(0.44, 0.54, scroll));
+
+    float border = smoothstep(0.84, 0.91, distCenter) * (1.0 - smoothstep(0.96, 1.0, distCenter));
+    float innerMask = 1.0 - smoothstep(0.92, 1.0, distCenter);
+    float endFade = smoothstep(0.0, 0.11, vUv.y) * smoothstep(1.0, 0.89, vUv.y);
+
+    vec3 baseCol = vec3(0.14, 0.18, 0.22);
+    vec3 amberCol = vec3(1.0, 0.68, 0.18);
+    vec3 cyanCol = vec3(0.24, 0.92, 1.0);
+    float pulse = 0.88 + 0.12 * sin(uTime * 7.0 - vUv.y * 10.5);
+
+    vec3 col = mix(baseCol, amberCol, chev * 0.92);
+    col = mix(col, cyanCol, chevCore * 0.82);
+    col = mix(col, vec3(1.0, 0.97, 0.9), border * 0.9 + chevCore * 0.28);
+    col *= pulse * uGlow;
+
+    float alpha = (0.44 * innerMask + chev * 0.56 * innerMask + border * 0.9) * endFade;
+    if (alpha < 0.03) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.98));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+interface GraniteRoadTextures {
+  roadMap: THREE.CanvasTexture;
+  roadRoughness: THREE.CanvasTexture;
+  roadBump: THREE.CanvasTexture;
+  laneMap: THREE.CanvasTexture;
+  checker: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+function drawAsphaltBase(
+  ctx: CanvasRenderingContext2D,
+  rctx: CanvasRenderingContext2D,
+  bctx: CanvasRenderingContext2D,
+  size: number,
+  rand: () => number,
+  includeCenterLine: boolean
+) {
+  // Warm mountain asphalt with sandy-ochre gravel shoulders on both outer edges
+  const grad = ctx.createLinearGradient(0, 0, size, 0);
+  grad.addColorStop(0.0, '#967c5c');
+  grad.addColorStop(0.09, '#ab9170');
+  grad.addColorStop(0.115, '#595858');
+  grad.addColorStop(0.5, '#3d3f44');
+  grad.addColorStop(0.885, '#595858');
+  grad.addColorStop(0.91, '#ab9170');
+  grad.addColorStop(1.0, '#967c5c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const rGrad = rctx.createLinearGradient(0, 0, size, 0);
+  rGrad.addColorStop(0.0, 'rgb(245,245,245)');
+  rGrad.addColorStop(0.11, 'rgb(238,238,238)');
+  rGrad.addColorStop(0.13, 'rgb(212,212,212)');
+  rGrad.addColorStop(0.5, 'rgb(198,198,198)');
+  rGrad.addColorStop(0.87, 'rgb(212,212,212)');
+  rGrad.addColorStop(0.89, 'rgb(238,238,238)');
+  rGrad.addColorStop(1.0, 'rgb(245,245,245)');
+  rctx.fillStyle = rGrad;
+  rctx.fillRect(0, 0, size, size);
+
+  bctx.fillStyle = 'rgb(128,128,128)';
+  bctx.fillRect(0, 0, size, size);
+
+  // Subtle darker rubbered racing tire tracks
+  for (const bandX of [size * 0.3, size * 0.7]) {
+    const laneG = ctx.createLinearGradient(bandX - 54, 0, bandX + 54, 0);
+    laneG.addColorStop(0.0, 'rgba(18, 18, 22, 0)');
+    laneG.addColorStop(0.3, 'rgba(18, 18, 22, 0.34)');
+    laneG.addColorStop(0.7, 'rgba(18, 18, 22, 0.34)');
+    laneG.addColorStop(1.0, 'rgba(18, 18, 22, 0)');
+    ctx.fillStyle = laneG;
+    ctx.fillRect(bandX - 54, 0, 108, size);
+
+    rctx.fillStyle = 'rgba(164, 164, 164, 0.45)';
+    rctx.fillRect(bandX - 36, 0, 72, size);
+  }
+
+  // Asphalt micro-aggregate & gravel shoulder pebbles
+  for (let i = 0; i < 7200; i++) {
+    const x = Math.floor(rand() * size);
+    const y = Math.floor(rand() * size);
+    const onGravel = x < size * 0.11 || x > size * 0.89;
+    const s = onGravel ? (rand() < 0.65 ? 2 : 3) : rand() < 0.82 ? 1 : 2;
+    const light = rand() > 0.46;
+    if (onGravel) {
+      ctx.fillStyle = light ? 'rgba(218, 198, 168, 0.22)' : 'rgba(92, 72, 50, 0.26)';
+      bctx.fillStyle = light ? 'rgba(185,185,185,0.55)' : 'rgba(85,85,85,0.5)';
+    } else {
+      ctx.fillStyle = light ? 'rgba(195, 192, 185, 0.055)' : 'rgba(16, 17, 20, 0.08)';
+      bctx.fillStyle = light ? 'rgba(148,148,148,0.35)' : 'rgba(104,104,104,0.35)';
+    }
+    ctx.fillRect(x, y, s, s);
+    bctx.fillRect(x, y, s, s);
+  }
+
+  // Crisp painted white mountain shoulder lines inside the gravel strip
+  ctx.fillStyle = '#f3eee4';
+  ctx.fillRect(Math.round(size * 0.12), 0, 9, size);
+  ctx.fillRect(Math.round(size * 0.88) - 9, 0, 9, size);
+  rctx.fillStyle = 'rgb(176,176,176)';
+  rctx.fillRect(Math.round(size * 0.12), 0, 9, size);
+  rctx.fillRect(Math.round(size * 0.88) - 9, 0, 9, size);
+
+  if (includeCenterLine) {
+    // Classic golden-amber dashed highway centerline
+    ctx.fillStyle = '#eab308';
+    const cx = Math.round(size * 0.5) - 5;
+    for (let y = 0; y < size; y += 128) {
+      ctx.fillRect(cx, y + 18, 10, 74);
+    }
+  } else {
+    // Subtle single-lane guide dashes inside the split fork decks
+    ctx.fillStyle = 'rgba(243, 238, 228, 0.42)';
+    const cx = Math.round(size * 0.5) - 3;
+    for (let y = 0; y < size; y += 128) {
+      ctx.fillRect(cx, y + 32, 6, 48);
+    }
+  }
+}
+
+function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
+  const size = 512;
+  const rand = createSeededRandom(8842);
+
+  const rc = document.createElement('canvas');
+  rc.width = size;
+  rc.height = size;
+  const rctx = rc.getContext('2d')!;
+
+  const rgc = document.createElement('canvas');
+  rgc.width = size;
+  rgc.height = size;
+  const rgctx = rgc.getContext('2d')!;
+
+  const bc = document.createElement('canvas');
+  bc.width = size;
+  bc.height = size;
+  const bctx = bc.getContext('2d')!;
+
+  drawAsphaltBase(rctx, rgctx, bctx, size, rand, true);
+
+  // Narrow single-lane asphalt texture for split-fork tunnel & cliff decks
+  const lc = document.createElement('canvas');
+  lc.width = size;
+  lc.height = size;
+  const lctx = lc.getContext('2d')!;
+  const tmpR = document.createElement('canvas');
+  tmpR.width = size;
+  tmpR.height = size;
+  const tmpB = document.createElement('canvas');
+  tmpB.width = size;
+  tmpB.height = size;
+  drawAsphaltBase(lctx, tmpR.getContext('2d')!, tmpB.getContext('2d')!, size, createSeededRandom(9117), false);
+
+  // Crisp Start/Finish checkered line
+  const cc = document.createElement('canvas');
+  cc.width = 512;
+  cc.height = 128;
+  const cctx = cc.getContext('2d')!;
+  const cols = 16;
+  const rows = 4;
+  const cw = cc.width / cols;
+  const ch = cc.height / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      cctx.fillStyle = (r + c) % 2 === 0 ? '#f8f5ef' : '#1b1d22';
+      cctx.fillRect(c * cw, r * ch, cw, ch);
+    }
+  }
+
+  const setup = (canvas: HTMLCanvasElement, isColor: boolean, repeatY = 1): THREE.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, repeatY);
+    tex.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
+    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  const roadMap = setup(rc, true);
+  const roadRoughness = setup(rgc, false);
+  const roadBump = setup(bc, false);
+  const laneMap = setup(lc, true);
+  const checker = setup(cc, true);
+  checker.wrapT = THREE.ClampToEdgeWrapping;
+
+  return {
+    roadMap,
+    roadRoughness,
+    roadBump,
+    laneMap,
+    checker,
+    dispose: () => {
+      roadMap.dispose();
+      roadRoughness.dispose();
+      roadBump.dispose();
+      laneMap.dispose();
+      checker.dispose();
+    },
+  };
+}
+
+function createChevronSignTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#181a1f';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = '#f5b31a';
+  ctx.beginPath();
+  ctx.moveTo(22, 10);
+  ctx.lineTo(66, 10);
+  ctx.lineTo(114, 64);
+  ctx.lineTo(66, 118);
+  ctx.lineTo(22, 118);
+  ctx.lineTo(70, 64);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#f5b31a';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 122, 122);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSplitSignTexture(side: 'left' | 'right'): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 144;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#14171d';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  const isLeft = side === 'left';
+  const accent = isLeft ? '#f59e0b' : '#38e8ff';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
+
+  ctx.fillStyle = accent;
+  ctx.font = 'bold 52px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(isLeft ? '◄  TUNNEL' : 'CLIFF  ►', c.width * 0.5, 54);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '600 30px sans-serif';
+  ctx.fillText(isLeft ? 'SAFE ROUTE' : '3× BOOST DECK', c.width * 0.5, 106);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Helper to append one ribbon segment (top road face + solid thick deck underside/skirts).
+ */
+function buildSolidDeckStrip(
+  frames: TrackFrame[],
+  startIdx: number,
+  endIdx: number,
+  latLeftFn: (f: TrackFrame) => number,
+  latRightFn: (f: TrackFrame) => number,
+  yOffsetFn: (f: TrackFrame, side: 'L' | 'R') => number,
+  totalLength: number,
+  deckThickness: number,
+  closedLoop: boolean
+): { topGeom: THREE.BufferGeometry; hullGeom: THREE.BufferGeometry } {
+  const count = closedLoop ? frames.length : endIdx - startIdx + 1;
+  const vertCount = closedLoop ? count + 1 : count;
+
+  const topPos = new Float32Array(vertCount * 2 * 3);
+  const topUv = new Float32Array(vertCount * 2 * 2);
+  const topIdx: number[] = [];
+
+  // Hull: left wall (2 verts/row), right wall (2 verts/row), bottom face (2 verts/row) = 6 verts/row
+  const hullPos = new Float32Array(vertCount * 6 * 3);
+  const hullIdx: number[] = [];
+
+  let distAcc = 0;
+  let prevX = 0;
+  let prevY = 0;
+  let prevZ = 0;
+
+  for (let i = 0; i < vertCount; i++) {
+    const fIdx = closedLoop ? i % frames.length : startIdx + i;
+    const f = frames[fIdx];
+    const lLat = latLeftFn(f);
+    const rLat = latRightFn(f);
+    const yL = yOffsetFn(f, 'L');
+    const yR = yOffsetFn(f, 'R');
+
+    if (i > 0) {
+      distAcc += Math.hypot(f.position.x - prevX, f.position.y - prevY, f.position.z - prevZ);
+    }
+    prevX = f.position.x;
+    prevY = f.position.y;
+    prevZ = f.position.z;
+
+    const lx = f.position.x + f.binormal.x * lLat + f.normal.x * yL;
+    const ly = f.position.y + f.binormal.y * lLat + f.normal.y * yL;
+    const lz = f.position.z + f.binormal.z * lLat + f.normal.z * yL;
+
+    const rx = f.position.x + f.binormal.x * rLat + f.normal.x * yR;
+    const ry = f.position.y + f.binormal.y * rLat + f.normal.y * yR;
+    const rz = f.position.z + f.binormal.z * rLat + f.normal.z * yR;
+
+    const vTop = i * 2;
+    topPos[vTop * 3] = lx;
+    topPos[vTop * 3 + 1] = ly;
+    topPos[vTop * 3 + 2] = lz;
+    topPos[(vTop + 1) * 3] = rx;
+    topPos[(vTop + 1) * 3 + 1] = ry;
+    topPos[(vTop + 1) * 3 + 2] = rz;
+
+    const vCoord = closedLoop ? (i / frames.length) * (totalLength / 26) : distAcc / 26;
+    topUv[vTop * 2] = 0;
+    topUv[vTop * 2 + 1] = vCoord;
+    topUv[(vTop + 1) * 2] = 1;
+    topUv[(vTop + 1) * 2 + 1] = vCoord;
+
+    // Slight taper inward underneath so highway fascia catches golden rim light cleanly
+    const blx = lx - f.normal.x * deckThickness + f.binormal.x * 1.1;
+    const bly = ly - f.normal.y * deckThickness + f.binormal.y * 1.1;
+    const blz = lz - f.normal.z * deckThickness + f.binormal.z * 1.1;
+
+    const brx = rx - f.normal.x * deckThickness - f.binormal.x * 1.1;
+    const bry = ry - f.normal.y * deckThickness - f.binormal.y * 1.1;
+    const brz = rz - f.normal.z * deckThickness - f.binormal.z * 1.1;
+
+    const hBase = i * 6 * 3;
+    // Left side wall (0: topL, 1: botL)
+    hullPos[hBase] = lx;
+    hullPos[hBase + 1] = ly;
+    hullPos[hBase + 2] = lz;
+    hullPos[hBase + 3] = blx;
+    hullPos[hBase + 4] = bly;
+    hullPos[hBase + 5] = blz;
+    // Right side wall (2: topR, 3: botR)
+    hullPos[hBase + 6] = rx;
+    hullPos[hBase + 7] = ry;
+    hullPos[hBase + 8] = rz;
+    hullPos[hBase + 9] = brx;
+    hullPos[hBase + 10] = bry;
+    hullPos[hBase + 11] = brz;
+    // Bottom soffit (4: botL, 5: botR)
+    hullPos[hBase + 12] = blx;
+    hullPos[hBase + 13] = bly;
+    hullPos[hBase + 14] = blz;
+    hullPos[hBase + 15] = brx;
+    hullPos[hBase + 16] = bry;
+    hullPos[hBase + 17] = brz;
+
+    if (i < vertCount - 1) {
+      const a = vTop;
+      const b = vTop + 1;
+      const c = vTop + 2;
+      const d = vTop + 3;
+      topIdx.push(a, b, c, b, d, c);
+
+      const h0 = i * 6;
+      const h1 = (i + 1) * 6;
+      // Left wall facing outward (-binormal)
+      hullIdx.push(h0, h1, h0 + 1, h1, h1 + 1, h0 + 1);
+      // Right wall facing outward (+binormal)
+      hullIdx.push(h0 + 2, h0 + 3, h1 + 2, h1 + 2, h0 + 3, h1 + 3);
+      // Bottom soffit facing down (-normal)
+      hullIdx.push(h0 + 4, h1 + 4, h0 + 5, h1 + 4, h1 + 5, h0 + 5);
+    }
+  }
+
+  const topGeom = new THREE.BufferGeometry();
+  topGeom.setAttribute('position', new THREE.BufferAttribute(topPos, 3));
+  topGeom.setAttribute('uv', new THREE.BufferAttribute(topUv, 2));
+  topGeom.setIndex(topIdx);
+  topGeom.computeVertexNormals();
+
+  const hullGeom = new THREE.BufferGeometry();
+  hullGeom.setAttribute('position', new THREE.BufferAttribute(hullPos, 3));
+  hullGeom.setIndex(hullIdx);
+  hullGeom.computeVertexNormals();
+
+  return { topGeom, hullGeom };
+}
+
+export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
+  const group = new THREE.Group();
+  group.name = 'GranitePassTrack';
+
+  const meta = getTrackMetadata('granite');
+  const totalLen = meta.totalLengthMeters;
+  const split = getActiveTrackSplit()!;
+  const SEGMENTS = 480;
+  const frames = sampleTrackArray(SEGMENTS);
+
+  const tex = createGraniteRoadTextures(maxAnisotropy);
+  const disposables: Array<{ dispose: () => void }> = [tex];
+
+  const roadMat = new THREE.MeshStandardMaterial({
+    map: tex.roadMap,
+    roughnessMap: tex.roadRoughness,
+    bumpMap: tex.roadBump,
+    bumpScale: 0.08,
+    roughness: 0.92,
+    metalness: 0.04,
+  });
+  const splitLaneMat = new THREE.MeshStandardMaterial({
+    map: tex.laneMap,
+    roughnessMap: tex.roadRoughness,
+    bumpMap: tex.roadBump,
+    bumpScale: 0.07,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
+  const graniteFasciaMat = new THREE.MeshStandardMaterial({
+    color: 0x6f6860,
+    roughness: 0.92,
+    metalness: 0.04,
+    flatShading: true,
+  });
+  const stoneWallMat = new THREE.MeshStandardMaterial({
+    color: 0x867e73,
+    roughness: 0.94,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const tunnelRockMat = new THREE.MeshStandardMaterial({
+    color: 0x5c5752,
+    roughness: 0.96,
+    metalness: 0.03,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const timberMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4b32,
+    roughness: 0.88,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const lampMat = new THREE.MeshBasicMaterial({
+    color: 0xffc66e,
+  });
+  const reflectorMat = new THREE.MeshBasicMaterial({
+    color: 0xfef3c7,
+  });
+  disposables.push(roadMat, splitLaneMat, graniteFasciaMat, stoneWallMat, tunnelRockMat, timberMat, lampMat, reflectorMat);
+
+  // 1. Main single-deck road strips outside the split zone
+  //    (wrapped seamlessly across t = 0: [splitEndIdx .. SEGMENTS-1, 0 .. splitStartIdx])
+  const splitStartIdx = Math.floor(split.startT * SEGMENTS);
+  const splitEndIdx = Math.ceil(split.endT * SEGMENTS);
+
+  const mainFrames: TrackFrame[] = [];
+  for (let i = splitEndIdx; i <= SEGMENTS + splitStartIdx; i++) {
+    mainFrames.push(frames[i % SEGMENTS]);
+  }
+  const mainStrip = buildSolidDeckStrip(
+    mainFrames,
+    0,
+    mainFrames.length - 1,
+    (f) => -f.width * 0.5,
+    (f) => f.width * 0.5,
+    () => 0,
+    totalLen,
+    TRACK_DECK_THICKNESS,
+    false
+  );
+  const mainRoadMesh = new THREE.Mesh(mainStrip.topGeom, roadMat);
+  const mainHullMesh = new THREE.Mesh(mainStrip.hullGeom, graniteFasciaMat);
+  group.add(mainRoadMesh, mainHullMesh);
+  disposables.push(mainStrip.topGeom, mainStrip.hullGeom);
+
+  // 2. Dual-deck split fork: Left (lower carved tunnel) & Right (upper open cliff boost overlook)
+  const splitFrames: TrackFrame[] = [];
+  for (let i = splitStartIdx; i <= splitEndIdx; i++) {
+    splitFrames.push(frames[i % SEGMENTS]);
+  }
+
+  const leftStrip = buildSolidDeckStrip(
+    splitFrames,
+    0,
+    splitFrames.length - 1,
+    (f) => -f.width * 0.5,
+    (f) => {
+      const sp = getTrackSplitProfileAt(f.t);
+      return sp ? -sp.medianHalfWidth * sp.blend : 0;
+    },
+    (f) => getTrackSplitProfileAt(f.t)?.lowerY ?? 0,
+    totalLen,
+    TRACK_DECK_THICKNESS,
+    false
+  );
+  const rightStrip = buildSolidDeckStrip(
+    splitFrames,
+    0,
+    splitFrames.length - 1,
+    (f) => {
+      const sp = getTrackSplitProfileAt(f.t);
+      return sp ? sp.medianHalfWidth * sp.blend : 0;
+    },
+    (f) => f.width * 0.5,
+    (f) => getTrackSplitProfileAt(f.t)?.upperY ?? 0,
+    totalLen,
+    TRACK_DECK_THICKNESS,
+    false
+  );
+  const leftRoadMesh = new THREE.Mesh(leftStrip.topGeom, splitLaneMat);
+  const leftHullMesh = new THREE.Mesh(leftStrip.hullGeom, graniteFasciaMat);
+  const rightRoadMesh = new THREE.Mesh(rightStrip.topGeom, splitLaneMat);
+  const rightHullMesh = new THREE.Mesh(rightStrip.hullGeom, graniteFasciaMat);
+  group.add(leftRoadMesh, leftHullMesh, rightRoadMesh, rightHullMesh);
+  disposables.push(leftStrip.topGeom, leftStrip.hullGeom, rightStrip.topGeom, rightStrip.hullGeom);
+
+  // 3. Carved Granite Rock Tunnel arching cleanly over the LEFT (lower safe) split lane!
+  const tunnelStartT = split.medianStartT;
+  const tunnelEndT = split.medianEndT;
+  const tunnelSamples = 36;
+  const tunnelArcGeom = new THREE.CylinderGeometry(7.2, 7.6, 12.2, 9, 1, true, 0, Math.PI);
+  tunnelArcGeom.rotateZ(Math.PI * 0.5);
+  tunnelArcGeom.rotateY(Math.PI * 0.5);
+  const tunnelArchMesh = new THREE.InstancedMesh(tunnelArcGeom, tunnelRockMat, tunnelSamples);
+  const tunnelLampGeom = new THREE.BoxGeometry(0.55, 0.22, 4.2);
+  const tunnelLampMesh = new THREE.InstancedMesh(tunnelLampGeom, lampMat, tunnelSamples);
+  const portalCollarGeom = new THREE.TorusGeometry(6.8, 1.35, 6, 10, Math.PI);
+  const portalMeshA = new THREE.Mesh(portalCollarGeom, stoneWallMat);
+  const portalMeshB = new THREE.Mesh(portalCollarGeom, stoneWallMat);
+
+  const _m4 = new THREE.Matrix4();
+  const _vPos = new THREE.Vector3();
+  const _vRight = new THREE.Vector3();
+  const _vUp = new THREE.Vector3();
+  const _vBack = new THREE.Vector3();
+  const _localY = new THREE.Vector3(0, 1, 0);
+  const _q = new THREE.Quaternion();
+  const _s = new THREE.Vector3();
+
+  for (let i = 0; i < tunnelSamples; i++) {
+    const u = i / (tunnelSamples - 1);
+    const t = tunnelStartT + (tunnelEndT - tunnelStartT) * u;
+    const f = sampleTrackAt(t);
+    const sp = getTrackSplitProfileAt(t)!;
+    const laneCenter = -(f.width * 0.5 + sp.medianHalfWidth) * 0.5;
+    const baseLift = sp.lowerY - 0.1;
+
+    _vRight.set(f.binormal.x, f.binormal.y, f.binormal.z);
+    _vUp.set(f.normal.x, f.normal.y, f.normal.z);
+    _vBack.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
+    _m4.makeBasis(_vRight, _vUp, _vBack);
+    _vPos.set(
+      f.position.x + f.binormal.x * laneCenter + f.normal.x * baseLift,
+      f.position.y + f.binormal.y * laneCenter + f.normal.y * baseLift,
+      f.position.z + f.binormal.z * laneCenter + f.normal.z * baseLift
+    );
+    _m4.setPosition(_vPos);
+    tunnelArchMesh.setMatrixAt(i, _m4);
+
+    // Warm recessed overhead tunnel strip light along the vaulted ceiling apex
+    _vPos.addScaledVector(_vUp, 6.45);
+    _m4.setPosition(_vPos);
+    tunnelLampMesh.setMatrixAt(i, _m4);
+
+    if (i === 0 || i === tunnelSamples - 1) {
+      const target = i === 0 ? portalMeshA : portalMeshB;
+      _vPos.set(
+        f.position.x + f.binormal.x * laneCenter + f.normal.x * baseLift,
+        f.position.y + f.binormal.y * laneCenter + f.normal.y * baseLift,
+        f.position.z + f.binormal.z * laneCenter + f.normal.z * baseLift
+      );
+      target.position.copy(_vPos);
+      _m4.makeBasis(_vRight, _vUp, _vBack);
+      target.quaternion.setFromRotationMatrix(_m4);
+    }
+  }
+  tunnelArchMesh.instanceMatrix.needsUpdate = true;
+  tunnelLampMesh.instanceMatrix.needsUpdate = true;
+  tunnelArchMesh.computeBoundingSphere();
+  tunnelLampMesh.computeBoundingSphere();
+  group.add(tunnelArchMesh, tunnelLampMesh, portalMeshA, portalMeshB);
+  disposables.push(tunnelArcGeom, tunnelLampGeom, portalCollarGeom);
+
+  // 4. Sturdy Split Median Retaining Wall separating tunnel & elevated cliff overlook
+  const medianSegs = 28;
+  const medianBoxGeom = new THREE.BoxGeometry(split.medianHalfWidth * 1.9, 6.2, 16.5);
+  const medianMesh = new THREE.InstancedMesh(medianBoxGeom, stoneWallMat, medianSegs);
+  for (let i = 0; i < medianSegs; i++) {
+    const u = i / (medianSegs - 1);
+    const t = split.medianStartT + (split.medianEndT - split.medianStartT) * u;
+    const f = sampleTrackAt(t);
+    const sp = getTrackSplitProfileAt(t)!;
+    const midY = (sp.lowerY + sp.upperY) * 0.5 + 1.8;
+    frameToMatrix(f, midY, _m4);
+    medianMesh.setMatrixAt(i, _m4);
+  }
+  medianMesh.instanceMatrix.needsUpdate = true;
+  medianMesh.computeBoundingSphere();
+  group.add(medianMesh);
+  disposables.push(medianBoxGeom);
+
+  // Glowing amber fork-entry beacon sign directly above the gore nose
+  const forkFrame = sampleTrackAt(split.medianStartT - 0.003);
+  const forkSignGeom = new THREE.OctahedronGeometry(1.45, 0);
+  const forkSignMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const forkSign = new THREE.Mesh(forkSignGeom, forkSignMat);
+  forkSign.position.set(
+    forkFrame.position.x + forkFrame.normal.x * 5.2,
+    forkFrame.position.y + forkFrame.normal.y * 5.2,
+    forkFrame.position.z + forkFrame.normal.z * 5.2
+  );
+  group.add(forkSign);
+  disposables.push(forkSignGeom, forkSignMat);
+
+  // Overhead Split-Fork Sign Gantry approaching the fork (TUNNEL SAFE ◄ | ► CLIFF 3× BOOST)
+  const signFrame = sampleTrackAt(split.startT - 0.009);
+  const splitGantry = new THREE.Group();
+  splitGantry.applyMatrix4(frameToMatrix(signFrame, 0, new THREE.Matrix4()));
+  const sHalfW = signFrame.width * 0.5 + 1.1;
+  const sPillarGeom = new THREE.BoxGeometry(1.1, 11.2, 1.2);
+  const sPL = new THREE.Mesh(sPillarGeom, timberMat);
+  const sPR = new THREE.Mesh(sPillarGeom, timberMat);
+  sPL.position.set(-sHalfW, 5.6, 0);
+  sPR.position.set(sHalfW, 5.6, 0);
+  const sBeamGeom = new THREE.BoxGeometry(sHalfW * 2 + 2.2, 1.1, 1.1);
+  const sBeam = new THREE.Mesh(sBeamGeom, stoneWallMat);
+  sBeam.position.set(0, 10.6, 0);
+
+  const leftSignTex = createSplitSignTexture('left');
+  const rightSignTex = createSplitSignTexture('right');
+  const signBoardGeom = new THREE.PlaneGeometry(8.8, 2.5);
+  const leftBoardMat = new THREE.MeshBasicMaterial({ map: leftSignTex, side: THREE.DoubleSide });
+  const rightBoardMat = new THREE.MeshBasicMaterial({ map: rightSignTex, side: THREE.DoubleSide });
+  const leftBoard = new THREE.Mesh(signBoardGeom, leftBoardMat);
+  const rightBoard = new THREE.Mesh(signBoardGeom, rightBoardMat);
+  leftBoard.position.set(-5.2, 9.2, 0.72);
+  rightBoard.position.set(5.2, 9.2, 0.72);
+  splitGantry.add(sPL, sPR, sBeam, leftBoard, rightBoard);
+  group.add(splitGantry);
+  disposables.push(sPillarGeom, sBeamGeom, leftSignTex, rightSignTex, signBoardGeom, leftBoardMat, rightBoardMat);
+
+  // 5. Asymmetric Touge Road Edges: inner dry-stone retaining parapet + outer reflector posts + curve chevrons
+  const wallMatrices: THREE.Matrix4[] = [];
+  const postMatrices: THREE.Matrix4[] = [];
+  const reflectorMatrices: THREE.Matrix4[] = [];
+  const chevronMatrices: THREE.Matrix4[] = [];
+
+  for (let i = 0; i < SEGMENTS; i += 2) {
+    const f = frames[i];
+    const inSplit = f.t >= split.startT && f.t <= split.endT;
+    if (inSplit) {
+      // Only subtle low curb reflectors on the elevated outer cliff overlook (feels exposed & dramatic!)
+      if (i % 4 === 0) {
+        const sp = getTrackSplitProfileAt(f.t);
+        const edgeLat = f.width * 0.5 - 0.5;
+        const yOff = (sp?.upperY ?? 0) + 0.38;
+        const m = new THREE.Matrix4();
+        frameToMatrix(f, yOff, m);
+        _vPos.set(
+          f.position.x + f.binormal.x * edgeLat + f.normal.x * yOff,
+          f.position.y + f.binormal.y * edgeLat + f.normal.y * yOff,
+          f.position.z + f.binormal.z * edgeLat + f.normal.z * yOff
+        );
+        m.setPosition(_vPos);
+        reflectorMatrices.push(m);
+      }
+      continue;
+    }
+
+    const absCurv = Math.abs(f.curvature);
+    const innerWall = getInnerWallSideAt(f.t);
+    const innerSign = innerWall !== 0 ? innerWall : -1;
+    const outerSign = -innerSign;
+
+    // Low faceted dry-stone retaining parapet on the inside curve side
+    const innerLat = innerSign * (f.width * 0.5 + 0.15);
+    const wm = new THREE.Matrix4();
+    _vRight.set(f.binormal.x, f.binormal.y, f.binormal.z);
+    _vUp.set(f.normal.x, f.normal.y, f.normal.z);
+    _vBack.set(-f.tangent.x, -f.tangent.y, -f.tangent.z);
+    wm.makeBasis(_vRight, _vUp, _vBack);
+    wm.setPosition(
+      f.position.x + f.binormal.x * innerLat + f.normal.x * 0.65,
+      f.position.y + f.binormal.y * innerLat + f.normal.y * 0.65,
+      f.position.z + f.binormal.z * innerLat + f.normal.z * 0.65
+    );
+    wallMatrices.push(wm);
+
+    // Timber alpine guide posts + reflectors on outer edge
+    if (i % 4 === 0) {
+      const outerLat = outerSign * (f.width * 0.5 - 0.3);
+      const pm = new THREE.Matrix4();
+      pm.makeBasis(_vRight, _vUp, _vBack);
+      pm.setPosition(
+        f.position.x + f.binormal.x * outerLat + f.normal.x * 0.72,
+        f.position.y + f.binormal.y * outerLat + f.normal.y * 0.72,
+        f.position.z + f.binormal.z * outerLat + f.normal.z * 0.72
+      );
+      postMatrices.push(pm);
+
+      const rm = new THREE.Matrix4();
+      rm.makeBasis(_vRight, _vUp, _vBack);
+      rm.setPosition(
+        f.position.x + f.binormal.x * outerLat + f.normal.x * 1.24,
+        f.position.y + f.binormal.y * outerLat + f.normal.y * 1.24,
+        f.position.z + f.binormal.z * outerLat + f.normal.z * 1.24
+      );
+      reflectorMatrices.push(rm);
+    }
+
+    // High-contrast golden-amber corner chevron signs along sharp switchbacks & hairpins
+    if (absCurv > 0.0088 && i % 6 === 0) {
+      const outerLat = outerSign * (f.width * 0.5 + 0.9);
+      const cm = new THREE.Matrix4();
+      // Face oncoming driver & point toward turn direction
+      cm.makeBasis(_vRight, _vUp, _vBack);
+      cm.setPosition(
+        f.position.x + f.binormal.x * outerLat + f.normal.x * 2.15,
+        f.position.y + f.binormal.y * outerLat + f.normal.y * 2.15,
+        f.position.z + f.binormal.z * outerLat + f.normal.z * 2.15
+      );
+      if (f.curvature < 0) {
+        _q.setFromAxisAngle(_localY, Math.PI);
+        _m4.makeRotationFromQuaternion(_q);
+        cm.multiply(_m4);
+      }
+      chevronMatrices.push(cm);
+    }
+  }
+
+  const wallGeom = new THREE.BoxGeometry(1.15, 1.45, (totalLen / SEGMENTS) * 2.15);
+  const wallInst = new THREE.InstancedMesh(wallGeom, stoneWallMat, wallMatrices.length);
+  wallMatrices.forEach((m, idx) => wallInst.setMatrixAt(idx, m));
+  wallInst.instanceMatrix.needsUpdate = true;
+  wallInst.computeBoundingSphere();
+
+  const postGeom = new THREE.BoxGeometry(0.28, 1.45, 0.28);
+  const postInst = new THREE.InstancedMesh(postGeom, timberMat, postMatrices.length);
+  postMatrices.forEach((m, idx) => postInst.setMatrixAt(idx, m));
+  postInst.instanceMatrix.needsUpdate = true;
+  postInst.computeBoundingSphere();
+
+  const refGeom = new THREE.BoxGeometry(0.32, 0.22, 0.32);
+  const refInst = new THREE.InstancedMesh(refGeom, reflectorMat, reflectorMatrices.length);
+  reflectorMatrices.forEach((m, idx) => refInst.setMatrixAt(idx, m));
+  refInst.instanceMatrix.needsUpdate = true;
+  refInst.computeBoundingSphere();
+
+  const chevTex = createChevronSignTexture();
+  const chevGeom = new THREE.BoxGeometry(2.2, 2.2, 0.16);
+  const chevMat = new THREE.MeshBasicMaterial({ map: chevTex });
+  const chevInst = new THREE.InstancedMesh(chevGeom, chevMat, chevronMatrices.length);
+  chevronMatrices.forEach((m, idx) => chevInst.setMatrixAt(idx, m));
+  chevInst.instanceMatrix.needsUpdate = true;
+  chevInst.computeBoundingSphere();
+
+  group.add(wallInst, postInst, refInst, chevInst);
+  disposables.push(wallGeom, postGeom, refGeom, chevTex, chevGeom, chevMat);
+
+  // 6. Start / Finish Timber-and-Steel Alpine Vista Gantry (aligned to FINISH_T = 0.04)
+  const sf = sampleTrackAt(0.04);
+  const gantry = new THREE.Group();
+  const sfMat = frameToMatrix(sf, 0, new THREE.Matrix4());
+  gantry.applyMatrix4(sfMat);
+
+  const halfW = sf.width * 0.5 + 1.2;
+  const pillarGeom = new THREE.BoxGeometry(1.8, 13.5, 2.2);
+  const pL = new THREE.Mesh(pillarGeom, timberMat);
+  const pR = new THREE.Mesh(pillarGeom, timberMat);
+  pL.position.set(-halfW, 6.75, 0);
+  pR.position.set(halfW, 6.75, 0);
+
+  const beamGeom = new THREE.BoxGeometry(halfW * 2 + 3.2, 1.9, 1.8);
+  const beam = new THREE.Mesh(beamGeom, stoneWallMat);
+  beam.position.set(0, 12.6, 0);
+
+  const trimGeom = new THREE.BoxGeometry(halfW * 2 + 0.6, 0.36, 2.05);
+  const trim = new THREE.Mesh(trimGeom, lampMat);
+  trim.position.set(0, 11.7, 0);
+
+  const checkerGeom = new THREE.PlaneGeometry(sf.width * 0.86, 4.4);
+  checkerGeom.rotateX(-Math.PI * 0.5);
+  const checkerMat = new THREE.MeshBasicMaterial({
+    map: tex.checker,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const checkerMesh = new THREE.Mesh(checkerGeom, checkerMat);
+  checkerMesh.position.set(0, 0.06, 0);
+
+  gantry.add(pL, pR, beam, trim, checkerMesh);
+  group.add(gantry);
+  disposables.push(pillarGeom, beamGeom, trimGeom, checkerGeom, checkerMat);
+
+  // 7. Animated Glowing Amber-Cyan Boost Pads (including chained cliff-overlook pads!)
+  const boostShaderMat = new THREE.ShaderMaterial({
+    vertexShader: GRANITE_BOOST_VERT,
+    fragmentShader: GRANITE_BOOST_FRAG,
+    uniforms: {
+      uTime: { value: 0 },
+      uGlow: { value: 1.15 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  disposables.push(boostShaderMat);
+
+  const activePads = getActiveBoostPads();
+  for (const pad of activePads) {
+    const pf = sampleTrackAt(pad.t);
+    const sp = getTrackSplitProfileAt(pad.t);
+    const padY = sp ? (pad.lateralCenter >= 0 ? sp.upperY : sp.lowerY) : 0;
+    const padGeom = new THREE.PlaneGeometry(pad.widthMeters, pad.lengthMeters, 1, 8);
+    padGeom.rotateX(-Math.PI * 0.5);
+    const pm = new THREE.Mesh(padGeom, boostShaderMat);
+    const m = frameToMatrix(pf, padY + 0.1, new THREE.Matrix4());
+    _s.set(1, 1, 1);
+    pm.position.set(
+      pf.position.x + pf.binormal.x * pad.lateralCenter + pf.normal.x * (padY + 0.1),
+      pf.position.y + pf.binormal.y * pad.lateralCenter + pf.normal.y * (padY + 0.1),
+      pf.position.z + pf.binormal.z * pad.lateralCenter + pf.normal.z * (padY + 0.1)
+    );
+    _m4.copy(m);
+    _q.setFromRotationMatrix(_m4);
+    pm.quaternion.copy(_q);
+    pm.renderOrder = 2;
+    group.add(pm);
+    disposables.push(padGeom);
+  }
+
+  return {
+    group,
+    emissiveMaterials: [],
+    animatedCrystals: [],
+    update: (time: number) => {
+      boostShaderMat.uniforms.uTime.value = time;
+      forkSign.rotation.y = time * 1.4;
+      forkSign.position.y =
+        forkFrame.position.y + forkFrame.normal.y * (5.2 + Math.sin(time * 2.4) * 0.35);
+    },
+    dispose: () => {
+      disposables.forEach((d) => d.dispose());
+    },
+  };
+}

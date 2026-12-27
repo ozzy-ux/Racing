@@ -41,7 +41,7 @@ export interface TrackMetadata {
   landmarks: TrackLandmark[];
 }
 
-export type ArenaId = 'aether' | 'canyon';
+export type ArenaId = 'aether' | 'canyon' | 'granite';
 
 export interface TrackGapDef {
   rampStartT: number;
@@ -239,6 +239,30 @@ export function getLateralBounds(width: number): { halfWidth: number; maxLateral
   };
 }
 
+/**
+ * Returns which edge has a solid stone retaining wall (-1 left, +1 right, 0 none).
+ * Only Granite Pass uses asymmetric carved mountain inner walls (outside the split fork).
+ */
+export function getInnerWallSideAt(tInput: number): -1 | 0 | 1 {
+  if (activeArena !== 'granite') return 0;
+  const t = wrapMod(tInput, 1);
+  const split = getActiveSpec().splitPath;
+  if (split && t >= split.startT && t <= split.endT) return 0;
+  const f = sampleTrackAt(t);
+  return Math.abs(f.curvature) > 0.004 ? (f.curvature > 0 ? 1 : -1) : -1;
+}
+
+/**
+ * Returns true when a kart's tires ride on Granite Pass's sandy-ochre gravel shoulder
+ * outside the painted white edge lines (|lateral| > ~76% of road half-width).
+ */
+export function isGravelShoulderAt(tInput: number, lateral: number): boolean {
+  if (activeArena !== 'granite') return false;
+  const f = sampleTrackAt(tInput);
+  const halfW = f.width * 0.5;
+  return Math.abs(lateral) > halfW * 0.76;
+}
+
 export interface BoostPadDef {
   id: string;
   t: number; // center arc-length parameter [0, 1)
@@ -359,6 +383,92 @@ const SCALE_Y = 0.92 * WORLD_SCALE;
 const CANYON_SCALE_XZ = 1.31;
 const CANYON_SCALE_Y = 1.20;
 
+/**
+ * Granite Pass Split-Route Fork (Outer Cliff Overlook vs. Inner Rock Tunnel):
+ * - Left lane (lateral < 0) dips gently (-3.2 m) through a safe carved granite tunnel.
+ * - Right lane (lateral > 0) climbs (+4.8 m) onto an open cliff overlook lined with chained boost pads.
+ */
+export const GRANITE_SPLIT_PATH: TrackSplitDef = {
+  startT: 0.415,
+  medianStartT: 0.438,
+  medianEndT: 0.562,
+  endT: 0.585,
+  medianHalfWidth: 1.55,
+  lowerDropMeters: -3.2,
+  upperRiseMeters: 4.8,
+};
+
+const GRANITE_WIDTH_PROFILE: readonly { t: number; width: number }[] = [
+  { t: 0.0, width: 24.0 },    // Vista Straight (6-kart launch grid staring straight at Half Dome)
+  { t: 0.09, width: 23.0 },   // End of Vista Straight
+  { t: 0.145, width: 17.5 },  // Entering uphill switchbacks
+  { t: 0.21, width: 15.6 },   // Tight Switchback 1
+  { t: 0.285, width: 16.0 },  // Tight Switchback 2
+  { t: 0.355, width: 16.8 },  // Switchback 3 cresting toward fork
+  { t: 0.41, width: 23.2 },   // Widening for clean Split Fork entry
+  { t: 0.445, width: 24.8 },  // Split Fork dual deck (~10.8 m per lane!)
+  { t: 0.555, width: 24.8 },  // Split Fork exit
+  { t: 0.59, width: 22.8 },   // Rejoin apron before plunge
+  { t: 0.65, width: 18.6 },   // Summit Plunge downhill sweeper
+  { t: 0.74, width: 17.8 },   // Fast downhill valley carve
+  { t: 0.815, width: 16.4 },  // Lower Hairpin 1
+  { t: 0.895, width: 19.6 },  // Final Hairpin drift slingshot
+  { t: 0.955, width: 23.8 },  // Opening back onto Vista Straight
+];
+
+const GRANITE_BOOST_PADS: readonly BoostPadDef[] = [
+  { id: 'granite_pad_vista', t: 0.072, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
+  { id: 'granite_pad_sw_exit', t: 0.335, lengthMeters: 18, lateralCenter: 0, widthMeters: 6.2 },
+  // Chained high-risk / high-reward boost pads on the RIGHT (elevated open cliff overlook!)
+  { id: 'granite_pad_cliff_1', t: 0.468, lengthMeters: 20, lateralCenter: 7.4, widthMeters: 5.8 },
+  { id: 'granite_pad_cliff_2', t: 0.512, lengthMeters: 20, lateralCenter: 7.4, widthMeters: 5.8 },
+  { id: 'granite_pad_cliff_3', t: 0.548, lengthMeters: 18, lateralCenter: 7.4, widthMeters: 5.6 },
+  { id: 'granite_pad_plunge', t: 0.675, lengthMeters: 22, lateralCenter: 0, widthMeters: 6.8 },
+  { id: 'granite_pad_final', t: 0.938, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
+];
+
+/**
+ * Arena #3 ("Granite Pass"): Golden-hour alpine mountain pass (~3.0 km).
+ * - Vista Straight aimed directly toward a giant faceted Half Dome monolith (-Z).
+ * - Tight climbing pine switchbacks -> Split Fork (carved rock tunnel vs. elevated cliff boost deck).
+ * - Steep ~150 m Summit Plunge downhill -> double hairpin slingshot back onto the vista.
+ */
+const GRANITE_CONTROL_POINTS: readonly Vec3[] = [
+  // Sector 1: Vista Straight heading straight North (-Z) toward Half Dome
+  { x: -240, y: 24, z: 165 },
+  { x: -240, y: 24, z: 10 },
+  { x: -240, y: 26, z: -155 },
+
+  // Sector 2: Uphill Switchbacks (climbing left-right touge hairpins)
+  { x: -195, y: 36, z: -285 },
+  { x: -85, y: 50, z: -265 },
+  { x: -62, y: 60, z: -145 },
+  { x: 52, y: 72, z: -120 },
+  { x: 88, y: 84, z: -260 },
+  { x: 215, y: 94, z: -295 },
+
+  // Sector 3: High Ridge Split Fork (long sweeping straight-ish ridge along +Z)
+  { x: 305, y: 96, z: -190 },
+  { x: 315, y: 96, z: -30 },
+  { x: 302, y: 94, z: 135 },
+
+  // Sector 4: Summit Plunge (dramatic downhill sweepers dropping ~146 m!)
+  { x: 255, y: 74, z: 270 },
+  { x: 130, y: 32, z: 330 },
+  { x: -10, y: -16, z: 295 },
+  { x: -105, y: -46, z: 195 },
+
+  // Sector 5: Final Sweeping Hairpin climbing cleanly back onto Vista Straight
+  { x: -225, y: -48, z: 295 },
+  { x: -355, y: -22, z: 365 },
+  { x: -410, y: 6, z: 285 },
+  { x: -355, y: 20, z: 205 },
+  { x: -268, y: 24, z: 210 },
+];
+
+const GRANITE_SCALE_XZ = 1.12;
+const GRANITE_SCALE_Y = 1.08;
+
 interface ArenaTrackSpec {
   id: ArenaId;
   name: string;
@@ -418,6 +528,29 @@ const ARENA_SPECS: Record<ArenaId, ArenaTrackSpec> = {
       { id: 'valley', label: 'Helix Exit', t: findClosestT({ x: 314 * CANYON_SCALE_XZ, y: -58 * CANYON_SCALE_Y, z: 162 * CANYON_SCALE_XZ }) },
       { id: 'switchback', label: 'Switchbacks', t: findClosestT({ x: 32 * CANYON_SCALE_XZ, y: -26 * CANYON_SCALE_Y, z: 218 * CANYON_SCALE_XZ }) },
       { id: 'hairpin', label: 'Final Hairpin', t: findClosestT({ x: -264 * CANYON_SCALE_XZ, y: 28 * CANYON_SCALE_Y, z: 145 * CANYON_SCALE_XZ }) },
+    ],
+  },
+  granite: {
+    id: 'granite',
+    name: 'Granite Pass',
+    scaledPoints: GRANITE_CONTROL_POINTS.map((p) => ({
+      x: p.x * GRANITE_SCALE_XZ,
+      y: p.y * GRANITE_SCALE_Y,
+      z: p.z * GRANITE_SCALE_XZ,
+    })),
+    widthProfile: GRANITE_WIDTH_PROFILE,
+    boostPads: GRANITE_BOOST_PADS,
+    gapJump: null,
+    splitPath: GRANITE_SPLIT_PATH,
+    maxBankDeg: 30,
+    bankScale: 42 * WORLD_SCALE,
+    relaxPasses: 140,
+    buildLandmarks: (findClosestT) => [
+      { id: 'start', label: 'Vista Straight', t: 0.04 },
+      { id: 'switchback', label: 'Switchbacks', t: findClosestT({ x: -62 * GRANITE_SCALE_XZ, y: 60 * GRANITE_SCALE_Y, z: -145 * GRANITE_SCALE_XZ }) },
+      { id: 'split', label: 'Split Ridge', t: findClosestT({ x: 315 * GRANITE_SCALE_XZ, y: 96 * GRANITE_SCALE_Y, z: -30 * GRANITE_SCALE_XZ }) },
+      { id: 'plunge', label: 'Summit Plunge', t: findClosestT({ x: 130 * GRANITE_SCALE_XZ, y: 32 * GRANITE_SCALE_Y, z: 330 * GRANITE_SCALE_XZ }) },
+      { id: 'hairpin', label: 'Final Hairpin', t: findClosestT({ x: -345 * GRANITE_SCALE_XZ, y: -32 * GRANITE_SCALE_Y, z: 305 * GRANITE_SCALE_XZ }) },
     ],
   },
 };

@@ -198,3 +198,62 @@ test('space canyon arena satisfies distinct compact corkscrew & switchback invar
     setActiveArena('aether');
   }
 });
+
+test('granite pass arena satisfies mountain pass, split-fork, and inner-wall invariants', async () => {
+  const {
+    setActiveArena,
+    getActiveTrackGap,
+    getActiveTrackSplit,
+    getActiveBoostPads,
+    getInnerWallSideAt,
+    getTrackSplitProfileAt,
+    isGravelShoulderAt,
+  } = await import('./trackMath');
+  try {
+    setActiveArena('granite');
+    const meta = getTrackMetadata('granite');
+    assert.ok(
+      meta.totalLengthMeters >= 2850 && meta.totalLengthMeters <= 3300,
+      `Expected Granite Pass ~3070m, got ${meta.totalLengthMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.minTrackWidthMeters >= 15.0 && meta.maxTrackWidthMeters <= 26.0,
+      `Expected breathing touge width 15.6..24.8m, got ${meta.minTrackWidthMeters.toFixed(1)}..${meta.maxTrackWidthMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.elevationSpanMeters >= 140,
+      `Expected steep mountain elevation >= 140m, got ${meta.elevationSpanMeters.toFixed(1)}m`
+    );
+    assert.equal(getActiveTrackGap(), null, 'Granite Pass should stay continuous with no gap jump');
+    const split = getActiveTrackSplit();
+    assert.ok(split !== null, 'Granite Pass must enable split-route fork');
+    const midSplit = getTrackSplitProfileAt((split.medianStartT + split.medianEndT) * 0.5);
+    assert.ok(midSplit?.medianActive && midSplit.upperY > 3 && midSplit.lowerY < -2);
+    assert.equal(getInnerWallSideAt((split.medianStartT + split.medianEndT) * 0.5), 0);
+    assert.notEqual(getInnerWallSideAt(0.04), 0, 'Non-split sections should have an inner stone wall');
+    assert.equal(isGravelShoulderAt(0.04, 0), false);
+    assert.equal(isGravelShoulderAt(0.04, 11.2), true);
+    assert.ok(
+      getActiveBoostPads().filter((p) => p.lateralCenter > 4).length >= 3,
+      'Cliff overlook split lane should carry chained boost pads'
+    );
+
+    const N = 360;
+    const frames = sampleTrackArray(N);
+    for (let i = 0; i < N; i++) {
+      assert.ok(
+        Math.abs(frames[i].curvature) <= 0.032,
+        `Curvature spike ${frames[i].curvature.toFixed(4)} at t=${frames[i].t.toFixed(3)}`
+      );
+      for (let j = i + 25; j < N; j++) {
+        if (N - (j - i) < 25) continue;
+        const a = frames[i].position;
+        const b = frames[j].position;
+        const d = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        assert.ok(d >= 40, `Granite Pass clearance violation ${d.toFixed(1)}m between ${i} and ${j}`);
+      }
+    }
+  } finally {
+    setActiveArena('aether');
+  }
+});

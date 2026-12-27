@@ -424,6 +424,7 @@ export interface KartAnimState {
   braking: boolean;
   wallHit: boolean;
   hitIntensity?: number; // 0..1 while spinning/launched from a hit
+  damageLevel?: number; // 0 = healthy, 0.34 = worn, 0.67 = heavy, 1.0 = critical (1 HP)
   falling?: boolean; // true while plummeting off the track
   fallProgress?: number; // 0..1 across the fall duration
   airHeight?: number; // meters above the road surface (hop / respawn drop)
@@ -804,12 +805,14 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
       shadowMat.opacity = Math.max(0.14, 1 - airH * 0.13);
     }
 
+    const damageLevel = s.damageLevel ?? 0;
+    const misfire = damageLevel >= 0.6 && panic <= 0.05 ? Math.sin(s.time * 43) * 0.16 * damageLevel : 0;
     const vib =
       panic > 0.05
         ? Math.sin(s.time * 36) * 0.42 * panic
         : absSpeed > 0.04
-          ? Math.sin(s.wheelSpin * 0.55) * 0.14 * absSpeed
-          : Math.sin(s.time * 2.2) * 0.08;
+          ? Math.sin(s.wheelSpin * 0.55) * 0.14 * absSpeed + misfire
+          : Math.sin(s.time * 2.2) * 0.08 + misfire;
     parts.body.position.y = partBaseY.body + vib;
 
     const kBody = 1 - Math.exp(-12 * s.dt);
@@ -859,17 +862,21 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
         glowTipMat.emissiveIntensity = 1.65;
         glowTipMat.emissive.setHex(0x38e8ff);
       }
+    } else if (damageLevel >= 0.85 && Math.sin(s.time * 29) > 0.35) {
+      glowTipMat.emissiveIntensity = 1.9;
+      glowTipMat.emissive.setHex(0xff6b1a);
     } else {
       glowTipMat.emissiveIntensity = 0.25 + absSpeed * 0.6;
       glowTipMat.emissive.setHex(0x38e8ff);
     }
-    taillightMat.emissiveIntensity = s.braking ? 3.0 : 0.65;
+    const tailFlicker = damageLevel >= 0.6 && Math.sin(s.time * 37 + 0.7) > 0.55 ? 0.15 : 1;
+    taillightMat.emissiveIntensity = (s.braking ? 3.0 : 0.65) * tailFlicker;
 
     // Dynamic expression reacting to driving state
     let targetExpr: ExprId = def.defaultExpr;
     if (isFalling || hitAmt > 0.1 || s.wallHit) targetExpr = 'surprised';
     else if (s.boosting) targetExpr = 'surprised';
-    else if (s.drifting) targetExpr = 'angry';
+    else if (s.drifting || damageLevel >= 0.65) targetExpr = 'angry';
     else if (absSpeed > 0.8) targetExpr = 'happy';
 
     if (targetExpr !== currentExpr && blinking <= 0) {

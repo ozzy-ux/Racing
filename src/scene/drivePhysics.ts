@@ -1,9 +1,11 @@
 import {
   getActiveBoostPads,
   getActiveTrackGap,
+  getInnerWallSideAt,
   getLateralBounds,
   getTrackSplitProfileAt,
   getTrackSurfaceOffsetAt,
+  isGravelShoulderAt,
   isInTrackGap,
   sampleTrackAt,
   TRACK_WIDTH,
@@ -43,6 +45,7 @@ export interface DriveState {
   airborne?: boolean; // true while flying off the skybridge jump
   jumpLaunchCounter?: number; // increments each time kart launches off ramp
   jumpLandCounter?: number; // increments each time kart touches down from flight
+  onGravel?: boolean; // true while grounded tires ride Granite Pass's sandy gravel shoulder
 }
 
 export const DRIVE_CONSTANTS = {
@@ -104,6 +107,7 @@ export function createInitialDriveState(startT: number = DRIVE_CONSTANTS.START_T
     airborne: false,
     jumpLaunchCounter: 0,
     jumpLandCounter: 0,
+    onGravel: false,
   };
 }
 
@@ -382,10 +386,23 @@ export function stepDrivePhysics(
     airHeight = getTrackSurfaceOffsetAt(t, lateral);
   }
 
-  // Dynamic open-edge danger zone based on local variable track width!
+  // Dynamic edge handling: solid inner stone wall on Granite Pass, open drop-off on outer cliff/other tracks
   const { maxLateral, fallOffLateral } = getLateralBounds(nextFrame.width);
+  const innerWallSide = getInnerWallSideAt(t);
+  let onGravel = false;
+
   if (!fellOff && !airborne) {
-    if (Math.abs(lateral) > fallOffLateral) {
+    // Solid inner stone retaining wall: physically bounce back onto road with sparks instead of falling through rock
+    if (innerWallSide !== 0 && Math.sign(lateral) === innerWallSide && Math.abs(lateral) > maxLateral) {
+      lateral = innerWallSide * maxLateral;
+      if (Math.abs(headingOffset) > 0.08 && Math.sign(headingOffset) === innerWallSide) {
+        headingOffset *= 0.35;
+      }
+      if (Math.abs(speed) > 10) {
+        speed *= 1 - Math.min(0.14, dt * 0.85);
+        wallHitTimer = Math.max(wallHitTimer, 0.16);
+      }
+    } else if (Math.abs(lateral) > fallOffLateral) {
       fellOff = true;
       driftDir = 0;
       driftCharge = 0;
@@ -400,6 +417,14 @@ export function stepDrivePhysics(
         // Progressive rumble & scrub so riding the limit feels tense and readable
         speed *= 1 - Math.min(0.22, dt * (0.28 + edgeDepth * edgeDepth * 0.95));
         wallHitTimer = Math.max(wallHitTimer, 0.08 + edgeDepth * 0.16);
+      }
+    }
+
+    // Gravel shoulder scrub on Granite Pass (sandy strip outside the white lines)
+    if (!fellOff && isGravelShoulderAt(t, lateral)) {
+      onGravel = true;
+      if (speed > 26 && boostTimer <= 0) {
+        speed *= 1 - Math.min(0.12, dt * 0.28);
       }
     }
   } else if (!fellOff && airborne && !isInTrackGap(t) && Math.abs(lateral) > fallOffLateral + 1.0) {
@@ -467,5 +492,6 @@ export function stepDrivePhysics(
     airborne,
     jumpLaunchCounter,
     jumpLandCounter,
+    onGravel,
   };
 }

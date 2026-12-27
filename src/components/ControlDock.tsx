@@ -26,9 +26,9 @@ function getCameraItems(arenaId: ArenaId): Array<{ id: CameraMode; label: string
     { id: 'drive', label: 'Drive' },
     { id: 'overview', label: 'Overview' },
     { id: 'flythrough', label: 'Flythrough' },
-    { id: 'overpass', label: arenaId === 'canyon' ? 'Helix' : 'Overpass' },
-    { id: 'arch', label: arenaId === 'canyon' ? 'Switch' : 'Arch' },
-    { id: 'waterfall', label: arenaId === 'canyon' ? 'Hairpin' : 'Waterfall' },
+    { id: 'overpass', label: arenaId === 'canyon' ? 'Helix' : arenaId === 'granite' ? 'Split' : 'Overpass' },
+    { id: 'arch', label: arenaId === 'canyon' ? 'Switch' : arenaId === 'granite' ? 'Switch' : 'Arch' },
+    { id: 'waterfall', label: arenaId === 'canyon' ? 'Hairpin' : arenaId === 'granite' ? 'Plunge' : 'Waterfall' },
   ];
 }
 
@@ -114,8 +114,15 @@ export const ControlDock = memo(function ControlDock({
             aria-label="Track arena"
             className="flex shrink-0 items-center gap-0.5 rounded-lg border border-white/12 bg-white/[0.04] p-0.5"
           >
-            {(['aether', 'canyon'] as const).map((id) => {
+            {(['aether', 'canyon', 'granite'] as const).map((id) => {
               const active = arenaId === id;
+              const activeCls =
+                id === 'canyon'
+                  ? 'bg-amber-400 text-[#071022]'
+                  : id === 'granite'
+                    ? 'bg-orange-400 text-[#071022]'
+                    : 'bg-cyan-400 text-[#071022]';
+              const label = id === 'canyon' ? 'Canyon' : id === 'granite' ? 'Pass' : 'Aether';
               return (
                 <button
                   key={id}
@@ -123,14 +130,10 @@ export const ControlDock = memo(function ControlDock({
                   aria-pressed={active}
                   onClick={() => onArenaChange(id)}
                   className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
-                    active
-                      ? id === 'canyon'
-                        ? 'bg-amber-400 text-[#071022]'
-                        : 'bg-cyan-400 text-[#071022]'
-                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                    active ? activeCls : 'text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  {id === 'canyon' ? 'Canyon' : 'Aether'}
+                  {label}
                 </button>
               );
             })}

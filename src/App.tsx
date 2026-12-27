@@ -11,10 +11,10 @@ import { DEFAULT_PLAYER_VEHICLE_ID, isValidRacerId } from './scene/driftVehicles
 function readInitialArena(): ArenaId {
   if (typeof window === 'undefined') return 'aether';
   const param = new URLSearchParams(window.location.search).get('arena');
-  if (param === 'canyon' || param === 'aether') return param;
+  if (param === 'canyon' || param === 'aether' || param === 'granite') return param;
   try {
     const stored = window.localStorage.getItem('aether_circuit_arena_id');
-    if (stored === 'canyon' || stored === 'aether') return stored;
+    if (stored === 'canyon' || stored === 'aether' || stored === 'granite') return stored;
   } catch {
     // Ignore storage errors
   }
@@ -325,7 +325,13 @@ export default function App() {
         <p className="hud-text-shadow mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-100/95 sm:gap-2 sm:text-xs">
           <span className="font-mono-tabular">{kmLabel} km</span>
           <span aria-hidden="true">·</span>
-          <span>{arenaId === 'canyon' ? 'Road Preview' : 'Low-Poly Sky Circuit'}</span>
+          <span>
+            {arenaId === 'canyon'
+              ? 'Road Preview'
+              : arenaId === 'granite'
+                ? 'Golden-Hour Mountain Pass'
+                : 'Low-Poly Sky Circuit'}
+          </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono-tabular">{elevLabel}m elevation</span>
         </p>

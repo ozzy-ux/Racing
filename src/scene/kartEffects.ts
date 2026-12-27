@@ -22,6 +22,23 @@ export interface KartEffectsRig {
   group: THREE.Group;
   update: (input: KartEffectsUpdateInput) => void;
   burstAt: (pos: THREE.Vector3, colorHex: number, count?: number, upwardSpeed?: number) => void;
+  burstSmokeAt: (pos: THREE.Vector3, count?: number, isWreck?: boolean) => void;
+  emitDamageSmoke: (
+    pos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    up: THREE.Vector3,
+    carSpeed: number,
+    damageLevel: number,
+    withSpark: boolean
+  ) => void;
+  emitGravelDust: (
+    pos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    up: THREE.Vector3,
+    carSpeed: number
+  ) => void;
   celebrateAt: (pos: THREE.Vector3, up: THREE.Vector3) => void;
   reset: () => void;
   dispose: () => void;
@@ -285,7 +302,35 @@ export function createKartEffects(): KartEffectsRig {
   const debrisGravity = new Float32Array(DEBRIS_COUNT);
   let debrisCursor = 0;
 
-  group.add(sparkMesh, streakMesh, ribbonMesh, shockRing, debrisMesh);
+  // --- 6. Low-Poly Engine Damage Smoke Puffs (flat-shaded faceted clouds) ---
+  const SMOKE_COUNT = 128;
+  const smokeGeom = new THREE.DodecahedronGeometry(0.32, 0);
+  const smokeMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    flatShading: true,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+  const smokeMesh = new THREE.InstancedMesh(smokeGeom, smokeMat, SMOKE_COUNT);
+  smokeMesh.frustumCulled = false;
+  smokeMesh.renderOrder = 3;
+
+  const smoke: ParticleSlot[] = Array.from({ length: SMOKE_COUNT }, () => ({
+    active: false,
+    life: 0,
+    maxLife: 0.9,
+    pos: new THREE.Vector3(),
+    vel: new THREE.Vector3(),
+    scale: 1,
+    color: new THREE.Color(0x94a3b8),
+  }));
+  const smokeEndScale = new Float32Array(SMOKE_COUNT);
+  const smokeRot = new Float32Array(SMOKE_COUNT * 3);
+  const smokeSpin = new Float32Array(SMOKE_COUNT * 3);
+  let smokeCursor = 0;
+
+  group.add(sparkMesh, streakMesh, ribbonMesh, shockRing, debrisMesh, smokeMesh);
 
   // Pre-allocated scratch helpers (zero GC per frame)
   const _mat4 = new THREE.Matrix4();
@@ -306,6 +351,11 @@ export function createKartEffects(): KartEffectsRig {
   const _colWhite = new THREE.Color(0xf8fafc);
   const _colCoral = new THREE.Color(0xff6b4a);
   const _colSkid = new THREE.Color(0x1f140d);
+  const _colSmokeLight = new THREE.Color(0xe2e8f0);
+  const _colSmokeMid = new THREE.Color(0x64748b);
+  const _colSmokeDark = new THREE.Color(0x1f2937);
+  const _colEmber = new THREE.Color(0xff6b1a);
+  const _colGravelDust = new THREE.Color(0xc9ab82);
   const _tmpColor = new THREE.Color();
   const _markCol = new THREE.Color();
 
@@ -322,12 +372,18 @@ export function createKartEffects(): KartEffectsRig {
     debrisMesh.setMatrixAt(i, _zeroMat4);
     debrisMesh.setColorAt(i, _colGold);
   }
+  for (let i = 0; i < SMOKE_COUNT; i++) {
+    smokeMesh.setMatrixAt(i, _zeroMat4);
+    smokeMesh.setColorAt(i, _colSmokeMid);
+  }
   sparkMesh.instanceMatrix.needsUpdate = true;
   streakMesh.instanceMatrix.needsUpdate = true;
   debrisMesh.instanceMatrix.needsUpdate = true;
+  smokeMesh.instanceMatrix.needsUpdate = true;
   if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
   if (streakMesh.instanceColor) streakMesh.instanceColor.needsUpdate = true;
   if (debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
+  if (smokeMesh.instanceColor) smokeMesh.instanceColor.needsUpdate = true;
 
   let prevBoosting = false;
   let sparkAccum = 0;
@@ -412,6 +468,126 @@ export function createKartEffects(): KartEffectsRig {
       debrisSpin[idx * 3 + 2] = (rand() - 0.5) * 14;
       debrisGravity[idx] = 26;
     }
+  };
+
+  const spawnSmoke = (
+    origin: THREE.Vector3,
+    vel: THREE.Vector3,
+    color: THREE.Color,
+    maxLife: number,
+    startScale: number,
+    endScale: number
+  ) => {
+    const idx = smokeCursor;
+    smokeCursor = (smokeCursor + 1) % SMOKE_COUNT;
+    const slot = smoke[idx];
+    slot.active = true;
+    slot.life = 0;
+    slot.maxLife = maxLife;
+    slot.pos.copy(origin);
+    slot.vel.copy(vel);
+    slot.scale = startScale;
+    slot.color.copy(color);
+    smokeEndScale[idx] = endScale;
+    smokeRot[idx * 3] = rand() * 6.28;
+    smokeRot[idx * 3 + 1] = rand() * 6.28;
+    smokeRot[idx * 3 + 2] = rand() * 6.28;
+    smokeSpin[idx * 3] = (rand() - 0.5) * 3.2;
+    smokeSpin[idx * 3 + 1] = (rand() - 0.5) * 3.2;
+    smokeSpin[idx * 3 + 2] = (rand() - 0.5) * 3.2;
+  };
+
+  const burstSmokeAt = (pos: THREE.Vector3, count = 10, isWreck = false) => {
+    for (let k = 0; k < count; k++) {
+      _pos.copy(pos);
+      _pos.x += (rand() - 0.5) * 1.4;
+      _pos.y += 0.55 + rand() * 0.85;
+      _pos.z += (rand() - 0.5) * 1.4;
+      const angle = rand() * Math.PI * 2;
+      const spd = isWreck ? 3.5 + rand() * 9.5 : 2.0 + rand() * 5.8;
+      _dir.set(Math.cos(angle) * spd, (isWreck ? 5.5 : 3.2) + rand() * (isWreck ? 6.5 : 3.5), Math.sin(angle) * spd);
+      const col = isWreck && rand() > 0.68 ? _colEmber : rand() > 0.45 ? _colSmokeDark : _colSmokeMid;
+      spawnSmoke(
+        _pos,
+        _dir,
+        col,
+        (isWreck ? 0.85 : 0.6) + rand() * 0.45,
+        isWreck ? 0.95 + rand() * 0.45 : 0.68 + rand() * 0.3,
+        isWreck ? 2.45 + rand() * 0.75 : 1.75 + rand() * 0.45
+      );
+    }
+  };
+
+  const emitDamageSmoke = (
+    pos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    up: THREE.Vector3,
+    carSpeed: number,
+    damageLevel: number,
+    withSpark: boolean
+  ) => {
+    if (damageLevel <= 0.1) return;
+    // Anchor at front hood seam so smoke streams naturally back across the car
+    _pos
+      .copy(pos)
+      .addScaledVector(fwd, 1.35 + (rand() - 0.5) * 0.35)
+      .addScaledVector(right, (rand() - 0.5) * 0.65)
+      .addScaledVector(up, 1.12 + rand() * 0.18);
+
+    const trailSpeed = Math.min(20, Math.abs(carSpeed) * 0.28);
+    _dir
+      .set(0, 0, 0)
+      .addScaledVector(fwd, -trailSpeed - (rand() - 0.3) * 2.4)
+      .addScaledVector(right, (rand() - 0.5) * 2.2)
+      .addScaledVector(up, 3.0 + damageLevel * 2.4 + rand() * 1.6);
+
+    if (damageLevel >= 0.85) {
+      // Critical (1 HP): thick dark charcoal smoke + occasional ember puff
+      const col = rand() > 0.86 ? _colEmber : rand() > 0.28 ? _colSmokeDark : _colSmokeMid;
+      spawnSmoke(_pos, _dir, col, 0.62 + rand() * 0.34, 0.66 + rand() * 0.22, 1.75 + rand() * 0.55);
+    } else if (damageLevel >= 0.55) {
+      // Heavy (2 HP): dense mid-grey smoke
+      const col = rand() > 0.38 ? _colSmokeMid : _colSmokeDark;
+      spawnSmoke(_pos, _dir, col, 0.56 + rand() * 0.28, 0.52 + rand() * 0.18, 1.38 + rand() * 0.4);
+    } else {
+      // Worn (3 HP): light thin white-grey wisps
+      spawnSmoke(_pos, _dir, _colSmokeLight, 0.48 + rand() * 0.24, 0.36 + rand() * 0.14, 0.96 + rand() * 0.28);
+    }
+
+    if (withSpark && damageLevel >= 0.85) {
+      for (let k = 0; k < 2; k++) {
+        _dir
+          .set(0, 0, 0)
+          .addScaledVector(right, (rand() - 0.5) * 6.5)
+          .addScaledVector(up, 4.2 + rand() * 4.5)
+          .addScaledVector(fwd, -trailSpeed * 0.8 - 2.0 + (rand() - 0.5) * 3.0);
+        spawnSpark(_pos, _dir, rand() > 0.45 ? _colEmber : _colGold, 0.22 + rand() * 0.16, 1.15);
+      }
+    }
+  };
+
+  const emitGravelDust = (
+    pos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    up: THREE.Vector3,
+    carSpeed: number
+  ) => {
+    const absSpd = Math.abs(carSpeed);
+    if (absSpd < 10) return;
+    const side = rand() > 0.5 ? 1 : -1;
+    _pos
+      .copy(pos)
+      .addScaledVector(fwd, -1.35 + (rand() - 0.5) * 0.4)
+      .addScaledVector(right, side * (0.95 + rand() * 0.25))
+      .addScaledVector(up, 0.22 + rand() * 0.12);
+    _dir
+      .set(0, 0, 0)
+      .addScaledVector(fwd, -Math.min(12, absSpd * 0.2) - rand() * 2.5)
+      .addScaledVector(right, side * (1.8 + rand() * 2.2))
+      .addScaledVector(up, 1.8 + rand() * 2.2);
+    spawnSmoke(_pos, _dir, _colGravelDust, 0.42 + rand() * 0.26, 0.34 + rand() * 0.14, 1.15 + rand() * 0.35);
   };
 
   const celebrateAt = (pos: THREE.Vector3, up: THREE.Vector3) => {
@@ -536,11 +712,16 @@ export function createKartEffects(): KartEffectsRig {
       debris[i].active = false;
       debrisMesh.setMatrixAt(i, _zeroMat4);
     }
+    for (let i = 0; i < SMOKE_COUNT; i++) {
+      smoke[i].active = false;
+      smokeMesh.setMatrixAt(i, _zeroMat4);
+    }
     sparkMesh.instanceMatrix.needsUpdate = true;
     streakMesh.instanceMatrix.needsUpdate = true;
     ribbonColAttr.clearUpdateRanges();
     ribbonColAttr.needsUpdate = true;
     debrisMesh.instanceMatrix.needsUpdate = true;
+    smokeMesh.instanceMatrix.needsUpdate = true;
   };
 
   const update = (input: KartEffectsUpdateInput) => {
@@ -932,12 +1113,52 @@ export function createKartEffects(): KartEffectsRig {
     }
     if (debrisDirty) debrisMesh.instanceMatrix.needsUpdate = true;
     if (debrisColorDirty && debrisMesh.instanceColor) debrisMesh.instanceColor.needsUpdate = true;
+
+    // Advance low-poly damage smoke puffs (billow upward, expand, then softly shrink out)
+    let smokeDirty = false;
+    let smokeColorDirty = false;
+    for (let i = 0; i < SMOKE_COUNT; i++) {
+      const p = smoke[i];
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        smokeMesh.setMatrixAt(i, _zeroMat4);
+        smokeDirty = true;
+        continue;
+      }
+      // Buoyancy + light air drag so puffs hang briefly then drift upward
+      p.vel.y += 2.6 * dt;
+      p.vel.multiplyScalar(1 - Math.min(0.85, dt * 1.45));
+      p.pos.addScaledVector(p.vel, dt);
+      smokeRot[i * 3] += smokeSpin[i * 3] * dt;
+      smokeRot[i * 3 + 1] += smokeSpin[i * 3 + 1] * dt;
+      smokeRot[i * 3 + 2] += smokeSpin[i * 3 + 2] * dt;
+      _euler.set(smokeRot[i * 3], smokeRot[i * 3 + 1], smokeRot[i * 3 + 2]);
+      _quat.setFromEuler(_euler);
+      const t = p.life / p.maxLife;
+      const grown = p.scale + (smokeEndScale[i] - p.scale) * Math.min(1, t * 1.35);
+      // Taper cleanly to 0 over the final 35% of life so puffs never pop off
+      const fadeScale = t > 0.65 ? Math.max(0.01, (1 - t) / 0.35) : 1;
+      const s = grown * fadeScale;
+      _scale.set(s, s * 0.88, s);
+      _mat4.compose(p.pos, _quat, _scale);
+      smokeMesh.setMatrixAt(i, _mat4);
+      smokeMesh.setColorAt(i, p.color);
+      smokeDirty = true;
+      smokeColorDirty = true;
+    }
+    if (smokeDirty) smokeMesh.instanceMatrix.needsUpdate = true;
+    if (smokeColorDirty && smokeMesh.instanceColor) smokeMesh.instanceColor.needsUpdate = true;
   };
 
   return {
     group,
     update,
     burstAt,
+    burstSmokeAt,
+    emitDamageSmoke,
+    emitGravelDust,
     celebrateAt,
     reset,
     dispose: () => {
@@ -952,6 +1173,8 @@ export function createKartEffects(): KartEffectsRig {
       ringMat.dispose();
       debrisGeom.dispose();
       debrisMat.dispose();
+      smokeGeom.dispose();
+      smokeMat.dispose();
     },
   };
 }
