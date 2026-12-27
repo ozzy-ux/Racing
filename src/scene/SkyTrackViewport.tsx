@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createProceduralTextures } from './textures';
 import { buildRaceTrack } from './trackBuilder';
-import { buildCanyonTrack, createCanyonSkyPreview, CanyonSkyPreviewRig } from './canyonTrackBuilder';
+import { buildCanyonTrack } from './canyonTrackBuilder';
+import { createCanyonSky, CanyonSkyRig } from './canyonSky';
 import { buildWorldEnvironment, WorldBuildResult } from './worldBuilder';
 import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
 import {
@@ -305,13 +306,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, 4200);
-    // Establishing hero shot framing the full circuit
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon ? 12000 : 4200);
+    // Establishing hero shot framing the full circuit (and horizon planet/moons on Space Canyon)
     const overviewCamPos = isCanyon
-      ? new THREE.Vector3(240, 420, 660)
+      ? new THREE.Vector3(210, 265, 760)
       : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
     const overviewTarget = isCanyon
-      ? new THREE.Vector3(25, -8, 120)
+      ? new THREE.Vector3(40, 28, 60)
       : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
     camera.position.copy(overviewCamPos);
 
@@ -333,23 +334,25 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     };
     controls.addEventListener('start', onControlStart);
 
-    // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon road-first preview uses clean starry sky)
+    // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon pass 1 uses full cosmic sky + planet + moons + asteroids)
     const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl);
-    let canyonSky: CanyonSkyPreviewRig | null = null;
+    let canyonSky: CanyonSkyRig | null = null;
     if (isCanyon) {
       skyRig.skyMesh.visible = false;
-      canyonSky = createCanyonSkyPreview();
+      canyonSky = createCanyonSky();
       scene.add(canyonSky.group);
       scene.fog = canyonSky.fog;
-      skyRig.keyLight.color.setHex(0xeaf2ff);
-      skyRig.keyLight.intensity = 2.45;
-      skyRig.keyLight.position.set(420, 620, 340);
-      skyRig.hemiLight.color.setHex(0x88b4ff);
-      skyRig.hemiLight.groundColor.setHex(0x3a2a54);
-      skyRig.hemiLight.intensity = 1.48;
-      skyRig.rimLight.color.setHex(0xfde68a);
-      skyRig.rimLight.intensity = 0.78;
-      renderer.toneMappingExposure = 1.08;
+      scene.background = canyonSky.backgroundColor;
+      skyRig.keyLight.color.setHex(0xeef6ff);
+      skyRig.keyLight.intensity = 2.5;
+      skyRig.keyLight.position.set(520, 580, -320);
+      skyRig.hemiLight.color.setHex(0x88beff);
+      skyRig.hemiLight.groundColor.setHex(0x4c2d5c);
+      skyRig.hemiLight.intensity = 1.52;
+      skyRig.rimLight.color.setHex(0xfdb87c);
+      skyRig.rimLight.intensity = 0.88;
+      skyRig.rimLight.position.set(-420, 220, 480);
+      renderer.toneMappingExposure = 1.1;
     }
 
     const textures = createProceduralTextures(renderer);
