@@ -767,3 +767,105 @@ export function createPineBoughCardPBR(maxAnisotropy = 4): PBRMapSet {
   };
 }
 
+/**
+ * Full-silhouette 2D pine tree RGBA texture for distant valley crossed-plane impostors.
+ * Drawn with dark pine RGB bleed into transparent pixels to prevent mipmap halos.
+ */
+export function createFarPineSilhouetteTexture(maxAnisotropy = 4): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const w = 256;
+  const h = 384;
+  const rand = createSeededRandom(9413);
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const cx = w * 0.5;
+  // Tall tapering cedar/pine trunk
+  ctx.fillStyle = '#533827';
+  ctx.beginPath();
+  ctx.moveTo(cx - 10, h);
+  ctx.lineTo(cx + 10, h);
+  ctx.lineTo(cx + 2, 26);
+  ctx.lineTo(cx - 2, 26);
+  ctx.closePath();
+  ctx.fill();
+
+  const drawTuft = (
+    tx: number,
+    ty: number,
+    angle: number,
+    len: number,
+    spread: number,
+    count: number,
+    sun: number
+  ) => {
+    for (let i = 0; i < count; i++) {
+      const f = count > 1 ? i / (count - 1) - 0.5 : 0;
+      const ang = angle + f * spread + (rand() - 0.5) * 0.24;
+      const l = len * (0.68 + rand() * 0.44);
+      const tip = Math.max(0, Math.min(1, sun + (rand() - 0.35) * 0.4));
+      ctx.strokeStyle = `rgb(${Math.round(32 + tip * 52)},${Math.round(58 + tip * 74)},${Math.round(34 + tip * 30)})`;
+      ctx.lineWidth = 3.6 + rand() * 2.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + Math.cos(ang) * l, ty + Math.sin(ang) * l);
+      ctx.stroke();
+    }
+  };
+
+  // 11 tiered drooping evergreen whorls widest at base, tapering sharply to leader tip
+  const tiers = 11;
+  for (let i = 0; i < tiers; i++) {
+    const t = i / (tiers - 1); // 0 = bottom, 1 = top
+    const ty = h * (0.78 - t * 0.67);
+    const halfSpan = (1 - Math.pow(t, 0.85)) * 96 + 18;
+    const sunBase = 0.14 + t * 0.64;
+
+    // Dark center backing for silhouette solidity at distance
+    drawTuft(cx, ty, Math.PI * 0.5, 22 + (1 - t) * 14, 2.3, 12, sunBase - 0.22);
+
+    // Left & right drooping boughs
+    for (const side of [-1, 1]) {
+      const segs = 3;
+      for (let s = 1; s <= segs; s++) {
+        const sf = s / segs;
+        const bx = cx + side * halfSpan * sf * (0.86 + rand() * 0.18);
+        const by = ty + sf * (18 - t * 12) + (rand() - 0.5) * 6;
+        const bAngle = side > 0 ? 0.36 - t * 0.24 : Math.PI - (0.36 - t * 0.24);
+        drawTuft(bx, by, bAngle, 26 * (1.05 - sf * 0.25) * (1 - t * 0.35), 1.65, 10, sunBase + sf * 0.18 - 0.08);
+      }
+    }
+    // Sunlit crown upper tuft on each tier
+    drawTuft(cx, ty - 6, -Math.PI * 0.5, 24 + (1 - t) * 14, 1.9, 10, sunBase + 0.14);
+  }
+  // Sharp evergreen spire apex
+  drawTuft(cx, 38, -Math.PI * 0.5, 30, 1.15, 12, 0.86);
+
+  // Bleed pine green RGB into transparent background to eliminate dark mipmap fringes
+  const img = ctx.getImageData(0, 0, w, h);
+  const px = img.data;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 16) {
+      px[i] = 44;
+      px[i + 1] = 74;
+      px[i + 2] = 42;
+      px[i + 3] = 0;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+

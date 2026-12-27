@@ -4,6 +4,7 @@ import { createSeededRandom } from './seededRandom';
 import { sampleTrackArray } from './trackMath';
 import {
   createCedarWoodPBR,
+  createFarPineSilhouetteTexture,
   createPierConcretePBR,
   createPineBarkPBR,
   createPineBoughCardPBR,
@@ -11,6 +12,7 @@ import {
   createShingleRoofPBR,
   createStratifiedGranitePBR,
   createTerrainDetailPBR,
+  type PBRMapSet,
 } from './granitePbrMaps';
 
 export interface GraniteWorldResult {
@@ -102,7 +104,7 @@ function buildPineCanopyCardGeometry(): THREE.BufferGeometry {
     aoOuter: number
   ): THREE.BufferGeometry => {
     const uSegs = 2;
-    const vSegs = 2;
+    const vSegs = 1;
     const verts: number[] = [];
     const uvs: number[] = [];
     const cols: number[] = [];
@@ -222,22 +224,68 @@ function buildPineCanopyCardGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
-export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
+/**
+ * Ultra-lightweight 4-triangle crossed-plane conifer impostor for distant valley slopes.
+ */
+function buildFarPineCrossGeometry(): THREE.BufferGeometry {
+  const halfW = 5.1;
+  const height = 16.0;
+  const verts: number[] = [];
+  const uvs: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < 2; i++) {
+    const base = i * 4;
+    const cos = i === 0 ? 1 : 0;
+    const sin = i === 0 ? 0 : 1;
+    // Bottom-left, bottom-right, top-left, top-right
+    verts.push(
+      -halfW * cos, 0, -halfW * sin,
+      halfW * cos, 0, halfW * sin,
+      -halfW * cos, height, -halfW * sin,
+      halfW * cos, height, halfW * sin
+    );
+    uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
+    for (let k = 0; k < 4; k++) {
+      const vx = verts[(base + k) * 3];
+      const vz = verts[(base + k) * 3 + 2];
+      const nx = vx * 0.45;
+      const ny = 3.8;
+      const nz = vz * 0.45;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normals.push(nx / len, ny / len, nz / len);
+    }
+    indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  g.setIndex(indices);
+  return g;
+}
+
+export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet): GraniteWorldResult {
   const group = new THREE.Group();
   group.name = 'GranitePassWorld';
   const disposables: Array<{ dispose: () => void }> = [];
 
   const terrainPbr = createTerrainDetailPBR(maxAnisotropy);
-  const boulderPbr = createStratifiedGranitePBR(maxAnisotropy, 2, 2, 4427);
-  const cliffPbr = createStratifiedGranitePBR(maxAnisotropy, 3, 4, 5119);
+  const ownsRockPbr = !sharedRockPbr;
+  const boulderPbr = sharedRockPbr ?? createStratifiedGranitePBR(maxAnisotropy, 2, 2, 4427);
   const pierPbr = createPierConcretePBR(maxAnisotropy);
   const riverNormal = createRiverRippleNormalMap(maxAnisotropy);
   const cedarPbr = createCedarWoodPBR(maxAnisotropy);
   const shinglePbr = createShingleRoofPBR(maxAnisotropy);
   const pineBarkPbr = createPineBarkPBR(maxAnisotropy);
   const pineBoughPbr = createPineBoughCardPBR(maxAnisotropy);
-  disposables.push(terrainPbr, boulderPbr, cliffPbr, pierPbr, cedarPbr, shinglePbr, pineBarkPbr, pineBoughPbr);
+  const farPineTex = createFarPineSilhouetteTexture(maxAnisotropy);
+  disposables.push(terrainPbr, pierPbr, cedarPbr, shinglePbr, pineBarkPbr, pineBoughPbr);
+  if (ownsRockPbr) disposables.push(boulderPbr);
   if (riverNormal) disposables.push(riverNormal);
+  if (farPineTex) disposables.push(farPineTex);
 
   const trackFrames = sampleTrackArray(240);
   const rand = createSeededRandom(4409);
@@ -456,12 +504,12 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
   pierMatrices.forEach((m, idx) => pierInst.setMatrixAt(idx, m));
   pierInst.instanceMatrix.needsUpdate = true;
   pierInst.computeBoundingSphere();
-  pierInst.castShadow = true;
+  pierInst.castShadow = false;
   pierInst.receiveShadow = true;
   group.add(pierInst);
   disposables.push(pierGeom, pierMat);
 
-  // --- 4. Instanced Pine Groves (3D bark trunks + alpha-cutout 2D branch-card canopies) ---
+  // --- 4. Instanced Pine Groves (Near: 3D bark trunks + V-fold branch cards; Far: 4-tri crossed impostors) ---
   const pineTrunkGeom = buildPineTrunkGeometry();
   const pineTrunkMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -483,15 +531,24 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
     metalness: 0.0,
   });
 
+  const farPineGeom = buildFarPineCrossGeometry();
+  const farPineMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    ...(farPineTex ? { map: farPineTex } : {}),
+    alphaTest: 0.34,
+    side: THREE.DoubleSide,
+  });
+
   const maxPines = 420;
-  const pineMatrices: THREE.Matrix4[] = [];
-  const pineColors: THREE.Color[] = [];
+  const nearPineMatrices: THREE.Matrix4[] = [];
+  const nearPineColors: THREE.Color[] = [];
+  const farPineMatrices: THREE.Matrix4[] = [];
+  const farPineColors: THREE.Color[] = [];
   const _up = new THREE.Vector3(0, 1, 0);
 
-  // Helper to place a pine only if clear of roadbed AND outside the central Half Dome sightline cone
-  const tryAddPine = (px: number, pz: number, pyOverride: number | null, scaleMin: number, scaleMax: number) => {
-    if (pineMatrices.length >= maxPines) return;
-    // Keep Vista Straight central cone unobstructed toward Half Dome
+  // Helper to place a distant valley pine only if clear of roadbed AND Half Dome sightline cone
+  const tryAddFarPine = (px: number, pz: number, pyOverride: number | null, scaleMin: number, scaleMax: number) => {
+    if (nearPineMatrices.length + farPineMatrices.length >= maxPines) return;
     if (pz < 40 && pz > -1050 && Math.abs(px + 268) < 28) return;
 
     const sc = scaleMin + rand() * (scaleMax - scaleMin);
@@ -507,17 +564,16 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
     _quat.setFromAxisAngle(_up, rand() * Math.PI * 2);
     _scl.set(sx, sy, sz);
     _m4.compose(_pos, _quat, _scl);
-    pineMatrices.push(_m4.clone());
 
     const tint = new THREE.Color(1, 1, 1);
     tint.offsetHSL((rand() - 0.5) * 0.04, (rand() - 0.5) * 0.08, (rand() - 0.5) * 0.14);
-    pineColors.push(tint);
+    farPineMatrices.push(_m4.clone());
+    farPineColors.push(tint);
   };
 
-  // 4a. Roadside framing evergreens flanking the Vista Straight, Switchbacks & Summit Plunge
+  // 4a. Roadside framing evergreens (detailed 3D bark + V-fold branch cards + cast shadows)
   for (let i = 0; i < trackFrames.length; i += 2) {
     const f = trackFrames[i];
-    // Skip trees inside the split fork tunnel walls
     if (f.t >= 0.415 && f.t <= 0.585) continue;
     const side = i % 4 === 0 ? -1 : 1;
     const sc = 1.25 + rand() * 1.15;
@@ -528,46 +584,43 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
     const offset = f.width * 0.5 + Math.max(10.0, maxCanopyR + 1.2) + rand() * 12.0;
     const px = f.position.x + f.binormal.x * side * offset;
     const pz = f.position.z + f.binormal.z * side * offset;
-    // Guarantee full branch-card clearance from ALL nearby segments (never clip another hairpin!)
     const info = closestRoadInfo(px, pz);
     if (info.dist < info.roadHalfW + maxCanopyR + 0.8) continue;
-    // Keep Vista Straight central cone wide open toward Half Dome
     if (pz < 40 && pz > -1050 && Math.abs(px + 268) < 26) continue;
-    // Seat firmly into the exact rendered embankment triangle so zero trunks ever float
     const ty = sampleMeshY(px, pz);
     const py = ty - 2.2;
     _pos.set(px, py, pz);
     _quat.setFromAxisAngle(_up, rand() * Math.PI * 2);
     _scl.set(sx, sy, sz);
     _m4.compose(_pos, _quat, _scl);
-    pineMatrices.push(_m4.clone());
+    nearPineMatrices.push(_m4.clone());
     const tint = new THREE.Color(1, 1, 1);
     tint.offsetHSL((rand() - 0.5) * 0.04, (rand() - 0.5) * 0.08, (rand() - 0.5) * 0.14);
-    pineColors.push(tint);
+    nearPineColors.push(tint);
   }
 
-  // 4b. Dense alpine valley forest carpet (avoiding river channel)
-  for (let k = 0; k < 680 && pineMatrices.length < maxPines; k++) {
+  // 4b. Dense alpine valley forest carpet (ultra-lightweight 4-tri crossed impostors, no shadow casting)
+  for (let k = 0; k < 680 && nearPineMatrices.length + farPineMatrices.length < maxPines; k++) {
     const px = (rand() - 0.5) * 2050 - 30;
     const pz = (rand() - 0.5) * 2050 - 60;
     const riverX = -155 + Math.sin(pz * 0.0029 + 0.4) * 185;
     if (Math.abs(px - riverX) < 62) continue;
     const ty = sampleMeshY(px, pz);
-    if (ty > 42) continue; // keep highest bare granite peaks treeless above treeline!
-    tryAddPine(px, pz, ty - 1.6, 1.45, 2.95);
+    if (ty > 42) continue;
+    tryAddFarPine(px, pz, ty - 1.6, 1.45, 2.95);
   }
 
-  const pineTrunkInst = new THREE.InstancedMesh(pineTrunkGeom, pineTrunkMat, pineMatrices.length);
+  const pineTrunkInst = new THREE.InstancedMesh(pineTrunkGeom, pineTrunkMat, nearPineMatrices.length);
   pineTrunkInst.name = 'GranitePineTrunks';
-  const pineCanopyInst = new THREE.InstancedMesh(pineCanopyGeom, pineCanopyMat, pineMatrices.length);
+  const pineCanopyInst = new THREE.InstancedMesh(pineCanopyGeom, pineCanopyMat, nearPineMatrices.length);
   pineCanopyInst.name = 'GranitePineCanopies';
   const barkTint = new THREE.Color();
-  pineMatrices.forEach((m, idx) => {
+  nearPineMatrices.forEach((m, idx) => {
     pineTrunkInst.setMatrixAt(idx, m);
     barkTint.setScalar(0.9 + ((idx * 37) % 19) * 0.012);
     pineTrunkInst.setColorAt(idx, barkTint);
     pineCanopyInst.setMatrixAt(idx, m);
-    pineCanopyInst.setColorAt(idx, pineColors[idx]);
+    pineCanopyInst.setColorAt(idx, nearPineColors[idx]);
   });
   pineTrunkInst.instanceMatrix.needsUpdate = true;
   if (pineTrunkInst.instanceColor) pineTrunkInst.instanceColor.needsUpdate = true;
@@ -581,8 +634,20 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
   pineCanopyInst.castShadow = true;
   pineCanopyInst.receiveShadow = true;
 
-  group.add(pineTrunkInst, pineCanopyInst);
-  disposables.push(pineTrunkGeom, pineTrunkMat, pineCanopyGeom, pineCanopyMat);
+  const farPineInst = new THREE.InstancedMesh(farPineGeom, farPineMat, farPineMatrices.length);
+  farPineInst.name = 'GraniteFarPines';
+  farPineMatrices.forEach((m, idx) => {
+    farPineInst.setMatrixAt(idx, m);
+    farPineInst.setColorAt(idx, farPineColors[idx]);
+  });
+  farPineInst.instanceMatrix.needsUpdate = true;
+  if (farPineInst.instanceColor) farPineInst.instanceColor.needsUpdate = true;
+  farPineInst.computeBoundingSphere();
+  farPineInst.castShadow = false;
+  farPineInst.receiveShadow = false;
+
+  group.add(pineTrunkInst, pineCanopyInst, farPineInst);
+  disposables.push(pineTrunkGeom, pineTrunkMat, pineCanopyGeom, pineCanopyMat, farPineGeom, farPineMat);
 
   // --- 5. Faceted Granite Valley Boulders ---
   const boulderGeom = new THREE.DodecahedronGeometry(1, 0);
@@ -663,33 +728,53 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
   bInst.instanceMatrix.needsUpdate = true;
   if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
   bInst.computeBoundingSphere();
-  bInst.castShadow = true;
+  bInst.castShadow = false;
   bInst.receiveShadow = true;
   group.add(bInst);
   disposables.push(boulderGeom, boulderMat);
 
-  // --- 6. Drifting Golden-Hour Alpine Pollen / Sunlight Dust Motes ---
+  // --- 6. Drifting Golden-Hour Alpine Pollen / Sunlight Dust Motes (100% GPU vertex shader) ---
   const moteCount = 240;
   const mPos = new Float32Array(moteCount * 3);
-  const mBaseY = new Float32Array(moteCount);
+  const mPhase = new Float32Array(moteCount);
   for (let i = 0; i < moteCount; i++) {
     mPos[i * 3] = (rand() - 0.5) * 1150 - 40;
-    const y = -80 + rand() * 235;
-    mPos[i * 3 + 1] = y;
-    mBaseY[i] = y;
+    mPos[i * 3 + 1] = -80 + rand() * 235;
     mPos[i * 3 + 2] = (rand() - 0.5) * 1100;
+    mPhase[i] = i * 0.7;
   }
   const mGeom = new THREE.BufferGeometry();
-  const mPosAttr = new THREE.BufferAttribute(mPos, 3);
-  mGeom.setAttribute('position', mPosAttr);
-  const mMat = new THREE.PointsMaterial({
-    color: 0xffebb8,
-    size: 2.2,
+  mGeom.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
+  mGeom.setAttribute('aPhase', new THREE.BufferAttribute(mPhase, 1));
+  const moteUniforms = {
+    uTime: { value: 0 },
+  };
+  const mMat = new THREE.ShaderMaterial({
+    uniforms: moteUniforms,
     transparent: true,
-    opacity: 0.55,
     depthWrite: false,
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      uniform float uTime;
+      void main() {
+        vec3 p = position;
+        p.y += sin(uTime * 0.45 + aPhase) * 5.2;
+        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = clamp(420.0 / max(-mvPosition.z, 20.0), 1.6, 4.8);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float alpha = (1.0 - d * 2.0) * 0.55;
+        gl_FragColor = vec4(1.0, 0.922, 0.722, alpha);
+      }
+    `,
   });
   const motes = new THREE.Points(mGeom, mMat);
+  motes.frustumCulled = false;
   group.add(motes);
   disposables.push(mGeom, mMat);
 
@@ -715,10 +800,10 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
   cliffGeom.computeVertexNormals();
   const cliffMat = new THREE.MeshStandardMaterial({
     color: 0xbbb0a0,
-    map: cliffPbr.map,
-    normalMap: cliffPbr.normalMap,
+    map: boulderPbr.map,
+    normalMap: boulderPbr.normalMap,
     normalScale: new THREE.Vector2(1.3, 1.3),
-    roughnessMap: cliffPbr.roughnessMap,
+    roughnessMap: boulderPbr.roughnessMap,
     roughness: 0.94,
     metalness: 0.02,
   });
@@ -942,12 +1027,8 @@ export function buildGraniteWorld(maxAnisotropy = 4): GraniteWorldResult {
   return {
     group,
     update: (time: number) => {
-      // Gentle golden-hour shimmer / vertical drift on sunlit pollen motes
-      const arr = mPosAttr.array as Float32Array;
-      for (let i = 0; i < moteCount; i++) {
-        arr[i * 3 + 1] = mBaseY[i] + Math.sin(time * 0.45 + i * 0.7) * 5.2;
-      }
-      mPosAttr.needsUpdate = true;
+      // Zero-CPU GPU pollen mote drift uniform update
+      moteUniforms.uTime.value = time;
 
       // Animate cascading waterfall texture scroll & rising plunge-pool mist
       if (wfTex) {

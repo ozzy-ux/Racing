@@ -10,6 +10,7 @@ import { buildCanyonWorld, CanyonWorldResult } from './canyonWorldBuilder';
 import { buildGraniteTrack } from './graniteTrackBuilder';
 import { createGraniteSky, GraniteSkyRig } from './graniteSky';
 import { buildGraniteWorld, GraniteWorldResult } from './graniteWorldBuilder';
+import { createStratifiedGranitePBR } from './granitePbrMaps';
 import { buildWorldEnvironment, WorldBuildResult } from './worldBuilder';
 import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
 import {
@@ -388,8 +389,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     // Tight texel-snapped golden-hour road shadows on Granite Pass (desktop hardware WebGL only)
     const enableGraniteShadows = isGranite && !isMobile && !isSoftwareGl;
     const graniteSunDir = new THREE.Vector3(520, 390, -1420).normalize();
-    const SHADOW_EXTENT = 78;
-    const SHADOW_MAP_SIZE = 2048;
+    const SHADOW_EXTENT = 68;
+    const SHADOW_MAP_SIZE = 1024;
     const SHADOW_TEXEL_SIZE = (SHADOW_EXTENT * 2) / SHADOW_MAP_SIZE;
     const _shadowFocus = new THREE.Vector3();
     const setShadowCasting = (obj: THREE.Object3D, enabled: boolean) => {
@@ -423,14 +424,17 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     const textures = createProceduralTextures(renderer);
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const sharedGraniteRockPbr = isGranite ? createStratifiedGranitePBR(maxAniso, 2, 2, 4427) : undefined;
     const track = isCanyon
       ? buildCanyonTrack()
       : isGranite
-        ? buildGraniteTrack(maxAniso)
+        ? buildGraniteTrack(maxAniso, sharedGraniteRockPbr)
         : buildRaceTrack(textures);
     const world: WorldBuildResult | null = isCanyon || isGranite ? null : buildWorldEnvironment({ isMobile });
     const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld() : null;
-    const graniteWorld: GraniteWorldResult | null = isGranite ? buildGraniteWorld(maxAniso) : null;
+    const graniteWorld: GraniteWorldResult | null = isGranite
+      ? buildGraniteWorld(maxAniso, sharedGraniteRockPbr)
+      : null;
 
     scene.add(track.group);
     if (world) {
@@ -1238,6 +1242,12 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const _kartUp = new THREE.Vector3();
     const _basisMat = new THREE.Matrix4();
 
+    let maxDpr = targetDpr;
+    let activeDpr = targetDpr;
+    let perfWindowTime = 0;
+    let perfWindowFrames = 0;
+    let dprCooldown = 2.0;
+
     const handleResize = () => {
       if (!container) return;
       const w = container.clientWidth || window.innerWidth;
@@ -1245,13 +1255,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      renderer.setPixelRatio(
-        isSoftwareGl
-          ? 1
-          : isMobile
-            ? Math.min(window.devicePixelRatio || 1, 1.5)
-            : Math.min(window.devicePixelRatio || 1, 1.75)
-      );
+      maxDpr = isSoftwareGl
+        ? 1
+        : isMobile
+          ? Math.min(window.devicePixelRatio || 1, 1.5)
+          : Math.min(window.devicePixelRatio || 1, 1.75);
+      activeDpr = Math.min(activeDpr, maxDpr);
+      renderer.setPixelRatio(activeDpr);
     };
     window.addEventListener('resize', handleResize);
 
@@ -1318,9 +1328,34 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       if (disposed) return;
 
       const now = performance.now();
-      const dt = Math.min(0.08, Math.max(0.001, (now - lastPerf) / 1000));
+      const rawDt = Math.max(0.001, (now - lastPerf) / 1000);
+      const dt = Math.min(0.08, rawDt);
       lastPerf = now;
       simTime += dt;
+
+      // Adaptive resolution scaling under sustained GPU load (hardware WebGL only)
+      if (!isSoftwareGl && rawDt < 0.15) {
+        if (dprCooldown > 0) {
+          dprCooldown -= rawDt;
+        } else {
+          perfWindowTime += rawDt;
+          perfWindowFrames += 1;
+          if (perfWindowTime >= 0.75) {
+            const fps = perfWindowFrames / perfWindowTime;
+            perfWindowTime = 0;
+            perfWindowFrames = 0;
+            if (fps < 47 && activeDpr > 1.0) {
+              activeDpr = Math.max(1.0, activeDpr - 0.15);
+              renderer.setPixelRatio(activeDpr);
+              dprCooldown = 1.2;
+            } else if (fps > 57 && activeDpr < maxDpr) {
+              activeDpr = Math.min(maxDpr, activeDpr + 0.1);
+              renderer.setPixelRatio(activeDpr);
+              dprCooldown = 2.0;
+            }
+          }
+        }
+      }
 
       const mode = stateRef.current.cameraMode;
       const playing = stateRef.current.isPlaying;
@@ -3124,6 +3159,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       world?.dispose();
       canyonWorld?.dispose();
       graniteWorld?.dispose();
+      sharedGraniteRockPbr?.dispose();
       canyonSky?.dispose();
       graniteSky?.dispose();
       kartRig.dispose();

@@ -12,7 +12,7 @@ import {
 } from './trackMath';
 import { TrackBuildResult } from './trackBuilder';
 import { createSeededRandom } from './seededRandom';
-import { createFoliageClusterNormalMap } from './granitePbrMaps';
+import { createFoliageClusterNormalMap, type PBRMapSet } from './granitePbrMaps';
 
 function frameToMatrix(frame: TrackFrame, yOffset = 0, out = new THREE.Matrix4()): THREE.Matrix4 {
   const right = new THREE.Vector3(frame.binormal.x, frame.binormal.y, frame.binormal.z);
@@ -451,7 +451,7 @@ function createTimberGrainPBR(size: number, rand: () => number) {
   return { color: c, normal: buildNormalMapCanvas(h, 2.4) };
 }
 
-function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
+function createGraniteRoadTextures(maxAnisotropy: number, sharedRockPbr?: PBRMapSet): GraniteRoadTextures {
   const size = 1024;
   const rand = createSeededRandom(8842);
 
@@ -487,7 +487,8 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
   drawAsphaltBase(lctx, tmpR.getContext('2d')!, tmpB.getContext('2d')!, size, createSeededRandom(9117), false);
 
   const stonePbr = createDryStonePBR(256, createSeededRandom(3105));
-  const rockPbr = createGraniteRockPBR(256, createSeededRandom(4427));
+  const hasSharedRock = Boolean(sharedRockPbr?.map && sharedRockPbr?.normalMap && sharedRockPbr?.roughnessMap);
+  const rockPbr = hasSharedRock ? null : createGraniteRockPBR(256, createSeededRandom(4427));
   const timberPbr = createTimberGrainPBR(256, createSeededRandom(5519));
 
   // Crisp Start/Finish checkered line
@@ -532,9 +533,11 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
   const stoneNormal = setup(stonePbr.normal, false, THREE.RepeatWrapping, 2, 1);
   const stoneRoughness = setup(stonePbr.rough, false, THREE.RepeatWrapping, 2, 1);
 
-  const rockMap = setup(rockPbr.color, true, THREE.RepeatWrapping, 2, 2);
-  const rockNormal = setup(rockPbr.normal, false, THREE.RepeatWrapping, 2, 2);
-  const rockRoughness = setup(rockPbr.rough, false, THREE.RepeatWrapping, 2, 2);
+  const rockMap = hasSharedRock ? sharedRockPbr!.map! : setup(rockPbr!.color, true, THREE.RepeatWrapping, 2, 2);
+  const rockNormal = hasSharedRock ? sharedRockPbr!.normalMap! : setup(rockPbr!.normal, false, THREE.RepeatWrapping, 2, 2);
+  const rockRoughness = hasSharedRock
+    ? sharedRockPbr!.roughnessMap!
+    : setup(rockPbr!.rough, false, THREE.RepeatWrapping, 2, 2);
 
   const timberMap = setup(timberPbr.color, true, THREE.RepeatWrapping, 1, 2);
   const timberNormal = setup(timberPbr.normal, false, THREE.RepeatWrapping, 1, 2);
@@ -564,9 +567,11 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
       stoneMap.dispose();
       stoneNormal.dispose();
       stoneRoughness.dispose();
-      rockMap.dispose();
-      rockNormal.dispose();
-      rockRoughness.dispose();
+      if (!hasSharedRock) {
+        rockMap.dispose();
+        rockNormal.dispose();
+        rockRoughness.dispose();
+      }
       timberMap.dispose();
       timberNormal.dispose();
       checker.dispose();
@@ -759,7 +764,7 @@ function buildSolidDeckStrip(
   return { topGeom, hullGeom };
 }
 
-export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
+export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet): TrackBuildResult {
   const group = new THREE.Group();
   group.name = 'GranitePassTrack';
 
@@ -769,7 +774,7 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   const SEGMENTS = 480;
   const frames = sampleTrackArray(SEGMENTS);
 
-  const tex = createGraniteRoadTextures(maxAnisotropy);
+  const tex = createGraniteRoadTextures(maxAnisotropy, sharedRockPbr);
   const disposables: Array<{ dispose: () => void }> = [tex];
 
   const roadMat = new THREE.MeshStandardMaterial({
@@ -1304,9 +1309,10 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   if (sRockInst.instanceColor) sRockInst.instanceColor.needsUpdate = true;
   sRockInst.computeBoundingSphere();
 
-  shrubInst.castShadow = true;
+  // Tiny ground-hugging shrubs & shoulder stones receive shadows without adding shadow-pass draw work
+  shrubInst.castShadow = false;
   shrubInst.receiveShadow = true;
-  sRockInst.castShadow = true;
+  sRockInst.castShadow = false;
   sRockInst.receiveShadow = true;
   group.add(shrubInst, sRockInst);
   disposables.push(shrubGeom, shrubMat, sRockGeom, sRockMat);
