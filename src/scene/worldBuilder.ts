@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createSeededRandom, fbm2D, hash2D, range } from './seededRandom';
+import { DAYLIGHT } from './skyAndLighting';
+import { buildNormalMapCanvas } from './granitePbrMaps';
 import {
   sampleTrackArray,
   sampleTrackAt,
@@ -65,9 +67,12 @@ const FOAM = 0xf4fbff;
 
 const WATERFALL_VERT = `
   varying vec2 vUv;
+  varying float vFogDepth;
   void main() {
     vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    vFogDepth = -mvPosition.z;
+    gl_Position = projectionMatrix * mvPosition;
   }
 `;
 
@@ -76,21 +81,700 @@ const WATERFALL_FRAG = `
   uniform vec3 uDeepColor;
   uniform vec3 uBrightColor;
   uniform vec3 uFoamColor;
+  uniform vec3 uFogColor;
+  uniform float uFogDensity;
   varying vec2 vUv;
+  varying float vFogDepth;
   void main() {
-    float flow = fract(vUv.y * 5.2 - uTime * 0.7);
-    float streak = smoothstep(0.15, 0.5, flow) * (1.0 - smoothstep(0.7, 0.98, flow));
-    float edge = smoothstep(0.0, 0.1, vUv.x) * smoothstep(1.0, 0.9, vUv.x);
-    float topFoam = smoothstep(0.9, 1.0, vUv.y);
-    float bottomFade = smoothstep(0.0, 0.12, vUv.y);
-    vec3 col = mix(uDeepColor, uBrightColor, streak * 0.38 + 0.42);
-    col = mix(col, uFoamColor, topFoam * 0.7);
-    float alpha = edge * bottomFade * 0.94;
-    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.97));
+    float f1 = fract(vUv.y * 4.4 + uTime * 0.62);
+    float f2 = fract(vUv.y * 7.8 + uTime * 0.96 + sin(vUv.x * 16.0) * 0.14);
+    float streakA = smoothstep(0.12, 0.45, f1) * (1.0 - smoothstep(0.68, 0.98, f1));
+    float streakB = smoothstep(0.22, 0.52, f2) * (1.0 - smoothstep(0.75, 0.98, f2));
+    float edge = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
+    float topFoam = smoothstep(0.84, 1.0, vUv.y);
+    float bottomFade = smoothstep(0.0, 0.24, vUv.y);
+    float centerHighlight = exp(-pow((vUv.x - 0.5) / 0.34, 2.0));
+    vec3 col = mix(uDeepColor, uBrightColor, streakA * 0.45 + streakB * 0.35 + centerHighlight * 0.25);
+    col = mix(col, uFoamColor, topFoam * 0.78 + streakB * centerHighlight * 0.32);
+    float alpha = edge * bottomFade * (0.72 + streakA * 0.18 + topFoam * 0.12);
+    // Match scene FogExp2 seamlessly
+    float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+    col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+    gl_FragColor = vec4(col, clamp(alpha * (1.0 - fogFactor * 0.45), 0.0, 0.96));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
+
+const CLOUD_SEA_VERT = `
+  varying vec2 vUv;
+  varying float vFogDepth;
+  varying float vDist;
+  void main() {
+    vUv = uv;
+    vDist = length(position.xz);
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    vFogDepth = -mvPosition.z;
+    gl_Position = projectionMatrix * mvPosition;
+  }
+`;
+
+const CLOUD_SEA_FRAG = `
+  uniform float uTime;
+  uniform vec3 uLitColor;
+  uniform vec3 uShadowColor;
+  uniform vec3 uFogColor;
+  uniform float uFogDensity;
+  uniform float uMaxRadius;
+  varying vec2 vUv;
+  varying float vFogDepth;
+  varying float vDist;
+
+  float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 4; i++) {
+      v += a * noise(p);
+      p = rot * p * 2.02;
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  void main() {
+    vec2 uv1 = vUv * 8.5 + vec2(uTime * 0.008, uTime * 0.003);
+    vec2 uv2 = vUv * 15.0 - vec2(uTime * 0.005, -uTime * 0.004);
+    float c1 = fbm(uv1);
+    float c2 = fbm(uv2 + c1 * 0.45);
+    float cloud = smoothstep(0.32, 0.78, c1 * 0.68 + c2 * 0.32);
+
+    vec3 col = mix(uShadowColor, uLitColor, smoothstep(0.28, 0.82, cloud));
+    float radialFade = 1.0 - smoothstep(uMaxRadius * 0.52, uMaxRadius * 0.98, vDist);
+    float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+    col = mix(col, uFogColor, clamp(fogFactor * 0.9, 0.0, 1.0));
+
+    float alpha = (0.36 + cloud * 0.48) * radialFade * (1.0 - fogFactor * 0.65);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.88));
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function createSoftRadialTexture(warmTint = false): THREE.CanvasTexture {
+  const s = 64;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(s * 0.5, s * 0.5, 2, s * 0.5, s * 0.5, s * 0.5);
+  if (warmTint) {
+    g.addColorStop(0.0, 'rgba(255,250,232,1.0)');
+    g.addColorStop(0.3, 'rgba(255,244,210,0.68)');
+    g.addColorStop(0.65, 'rgba(255,232,188,0.18)');
+    g.addColorStop(1.0, 'rgba(255,232,188,0.0)');
+  } else {
+    g.addColorStop(0.0, 'rgba(248,252,255,0.92)');
+    g.addColorStop(0.35, 'rgba(230,245,255,0.52)');
+    g.addColorStop(0.7, 'rgba(212,238,252,0.16)');
+    g.addColorStop(1.0, 'rgba(212,238,252,0.0)');
+  }
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, s);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates seamless weathered limestone & meadow micro-detail normal + roughness maps for Aether islands.
+ */
+function createIslandDetailPBR(): {
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  dispose: () => void;
+} {
+  const size = 256;
+  const rng = createSeededRandom(5102);
+  const hc = document.createElement('canvas');
+  hc.width = size;
+  hc.height = size;
+  const hctx = hc.getContext('2d')!;
+  const rc = document.createElement('canvas');
+  rc.width = size;
+  rc.height = size;
+  const rctx = rc.getContext('2d')!;
+
+  hctx.fillStyle = 'rgb(128,128,128)';
+  hctx.fillRect(0, 0, size, size);
+  rctx.fillStyle = 'rgb(228,228,228)';
+  rctx.fillRect(0, 0, size, size);
+
+  // Subtle horizontal bedding ledges + wrapped rocky blotches
+  for (let i = 0; i < 42; i++) {
+    const cx = rng() * size;
+    const cy = rng() * size;
+    const rx = 18 + rng() * 44;
+    const ry = 6 + rng() * 16;
+    const hv = Math.round(92 + rng() * 84);
+    const rv = Math.round(196 + rng() * 52);
+    for (let ox = -1; ox <= 1; ox++) {
+      const tx = cx + ox * size;
+      if (tx + rx < 0 || tx - rx > size) continue;
+      for (let oy = -1; oy <= 1; oy++) {
+        const ty = cy + oy * size;
+        if (ty + ry < 0 || ty - ry > size) continue;
+        hctx.fillStyle = `rgba(${hv},${hv},${hv},0.3)`;
+        hctx.beginPath();
+        hctx.ellipse(tx, ty, rx, ry, 0, 0, Math.PI * 2);
+        hctx.fill();
+        rctx.fillStyle = `rgba(${rv},${rv},${rv},0.28)`;
+        rctx.beginPath();
+        rctx.ellipse(tx, ty, rx, ry, 0, 0, Math.PI * 2);
+        rctx.fill();
+      }
+    }
+  }
+  // Fine tactile stone/soil grit
+  for (let i = 0; i < 4800; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const sz = rng() < 0.78 ? 1.5 : 2.5;
+    hctx.fillStyle = rng() < 0.5 ? 'rgba(204,204,204,0.3)' : 'rgba(62,62,62,0.3)';
+    hctx.fillRect(x, y, sz, sz);
+  }
+
+  const normalCanvas = buildNormalMapCanvas(hc, 1.85);
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(rc);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 2;
+
+  return {
+    normalMap,
+    roughnessMap,
+    dispose: () => {
+      normalMap.dispose();
+      roughnessMap.dispose();
+    },
+  };
+}
+
+/**
+ * Dilates RGB from opaque neighbors into zero-alpha pixels so alphaTest mipmaps never show dark borders.
+ */
+function bleedAlphaEdges(canvas: HTMLCanvasElement, passes = 4): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const { width: w, height: h } = canvas;
+  const img = ctx.getImageData(0, 0, w, h);
+  const src = img.data;
+  const next = new Uint8ClampedArray(src);
+  for (let p = 0; p < passes; p++) {
+    next.set(src);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        if (src[idx + 3] > 20) continue;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let count = 0;
+        for (let oy = -1; oy <= 1; oy++) {
+          const ny = y + oy;
+          if (ny < 0 || ny >= h) continue;
+          for (let ox = -1; ox <= 1; ox++) {
+            const nx = x + ox;
+            if (nx < 0 || nx >= w || (ox === 0 && oy === 0)) continue;
+            const nIdx = (ny * w + nx) * 4;
+            if (src[nIdx + 3] > 20) {
+              r += src[nIdx];
+              g += src[nIdx + 1];
+              b += src[nIdx + 2];
+              count++;
+            }
+          }
+        }
+        if (count > 0) {
+          next[idx] = Math.round(r / count);
+          next[idx + 1] = Math.round(g / count);
+          next[idx + 2] = Math.round(b / count);
+          // Keep alpha at 0 so cutout stays crisp while mip filtering averages warm leaf RGB
+        }
+      }
+    }
+    src.set(next);
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Generates seamless furrowed broadleaf oak/maple bark PBR maps (albedo, Sobel normal, roughness).
+ */
+function createBroadleafBarkPBR(): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  dispose: () => void;
+} {
+  const size = 256;
+  const rng = createSeededRandom(8421);
+  const ac = document.createElement('canvas');
+  ac.width = size;
+  ac.height = size;
+  const actx = ac.getContext('2d')!;
+  const hc = document.createElement('canvas');
+  hc.width = size;
+  hc.height = size;
+  const hctx = hc.getContext('2d')!;
+  const rc = document.createElement('canvas');
+  rc.width = size;
+  rc.height = size;
+  const rctx = rc.getContext('2d')!;
+
+  actx.fillStyle = 'rgb(168,154,140)';
+  actx.fillRect(0, 0, size, size);
+  hctx.fillStyle = 'rgb(128,128,128)';
+  hctx.fillRect(0, 0, size, size);
+  rctx.fillStyle = 'rgb(228,228,228)';
+  rctx.fillRect(0, 0, size, size);
+
+  // Interlacing vertical braided bark ridges (periodic horizontally & vertically)
+  for (let i = 0; i < 64; i++) {
+    const baseX = (i / 64) * size + (rng() - 0.5) * 6;
+    const width = 2.6 + rng() * 5.2;
+    const isDark = rng() < 0.45;
+    const av = Math.round(isDark ? 98 + rng() * 34 : 178 + rng() * 42);
+    const hv = Math.round(isDark ? 42 + rng() * 44 : 168 + rng() * 58);
+    const rv = Math.round(isDark ? 242 : 206 + rng() * 24);
+    const freq1 = Math.round(1 + rng() * 2);
+    const freq2 = Math.round(2 + rng() * 3);
+    const ph1 = rng() * Math.PI * 2;
+    const ph2 = rng() * Math.PI * 2;
+    const amp = 2 + rng() * 4.5;
+
+    for (const ox of [-size, 0, size]) {
+      actx.strokeStyle = `rgba(${av},${Math.round(av * 0.93)},${Math.round(av * 0.86)},0.46)`;
+      hctx.strokeStyle = `rgba(${hv},${hv},${hv},0.52)`;
+      rctx.strokeStyle = `rgba(${rv},${rv},${rv},0.4)`;
+      actx.lineWidth = width;
+      hctx.lineWidth = width;
+      rctx.lineWidth = width;
+      actx.beginPath();
+      hctx.beginPath();
+      rctx.beginPath();
+      for (let y = 0; y <= size; y += 8) {
+        const t = (y / size) * Math.PI * 2;
+        const px = baseX + ox + Math.sin(t * freq1 + ph1) * amp + Math.cos(t * freq2 + ph2) * amp * 0.45;
+        if (y === 0) {
+          actx.moveTo(px, y);
+          hctx.moveTo(px, y);
+          rctx.moveTo(px, y);
+        } else {
+          actx.lineTo(px, y);
+          hctx.lineTo(px, y);
+          rctx.lineTo(px, y);
+        }
+      }
+      actx.stroke();
+      hctx.stroke();
+      rctx.stroke();
+    }
+  }
+
+  // Subtle horizontal bark lenticels & lichen flecks
+  for (let i = 0; i < 42; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const rx = 5 + rng() * 14;
+    const ry = 2 + rng() * 4;
+    const isMoss = rng() < 0.35;
+    for (const ox of [-size, 0, size]) {
+      if (x + ox + rx < 0 || x + ox - rx > size) continue;
+      actx.fillStyle = isMoss ? 'rgba(138,162,102,0.22)' : 'rgba(202,196,184,0.24)';
+      actx.beginPath();
+      actx.ellipse(x + ox, y, rx, ry, 0, 0, Math.PI * 2);
+      actx.fill();
+    }
+  }
+
+  const normalCanvas = buildNormalMapCanvas(hc, 2.2);
+  const map = new THREE.CanvasTexture(ac);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(rc);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 2;
+
+  return {
+    map,
+    normalMap,
+    roughnessMap,
+    dispose: () => {
+      map.dispose();
+      normalMap.dispose();
+      roughnessMap.dispose();
+    },
+  };
+}
+
+/**
+ * Draws a single painted broadleaf silhouette in neutral warm luminance so material.color tints each species cleanly.
+ */
+function drawLeafShape(
+  ctx: CanvasRenderingContext2D,
+  len: number,
+  wid: number,
+  variant: 'oak' | 'ginkgo',
+  shade: number
+): void {
+  const baseR = Math.round(Math.min(255, shade * 255));
+  const baseG = Math.round(Math.min(255, shade * 246));
+  const baseB = Math.round(Math.min(255, shade * 224));
+  const tipR = Math.round(Math.min(255, shade * 268));
+  const tipG = Math.round(Math.min(255, shade * 254));
+  const tipB = Math.round(Math.min(255, shade * 218));
+  const grad = ctx.createLinearGradient(0, 0, 0, -len);
+  grad.addColorStop(0, `rgb(${Math.round(baseR * 0.8)},${Math.round(baseG * 0.78)},${Math.round(baseB * 0.74)})`);
+  grad.addColorStop(0.55, `rgb(${baseR},${baseG},${baseB})`);
+  grad.addColorStop(1, `rgb(${tipR},${tipG},${tipB})`);
+
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  if (variant === 'ginkgo') {
+    // Iconic scalloped fan-shaped ginkgo leaf with subtle center notch
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-wid * 0.72, -len * 0.35, -wid * 0.92, -len * 0.82);
+    ctx.quadraticCurveTo(-wid * 0.45, -len * 1.08, -wid * 0.08, -len * 0.9);
+    ctx.quadraticCurveTo(0, -len * 0.76, wid * 0.08, -len * 0.9);
+    ctx.quadraticCurveTo(wid * 0.45, -len * 1.08, wid * 0.92, -len * 0.82);
+    ctx.quadraticCurveTo(wid * 0.72, -len * 0.35, 0, 0);
+  } else {
+    // Lobed sunlit oak/maple spray leaf with crisp organic taper
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-wid * 0.65, -len * 0.14, -wid * 0.95, -len * 0.38, -wid * 0.56, -len * 0.52);
+    ctx.bezierCurveTo(-wid * 0.92, -len * 0.64, -wid * 0.68, -len * 0.84, -wid * 0.3, -len * 0.84);
+    ctx.quadraticCurveTo(-wid * 0.12, -len * 0.98, 0, -len * 1.06);
+    ctx.quadraticCurveTo(wid * 0.12, -len * 0.98, wid * 0.3, -len * 0.84);
+    ctx.bezierCurveTo(wid * 0.68, -len * 0.84, wid * 0.92, -len * 0.64, wid * 0.56, -len * 0.52);
+    ctx.bezierCurveTo(wid * 0.95, -len * 0.38, wid * 0.65, -len * 0.14, 0, 0);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle sunlit center vein for close-up botanical fidelity
+  ctx.strokeStyle = `rgba(${Math.round(baseR * 0.68)},${Math.round(baseG * 0.64)},${Math.round(baseB * 0.56)},0.52)`;
+  ctx.lineWidth = Math.max(1, wid * 0.06);
+  ctx.beginPath();
+  ctx.moveTo(0, -len * 0.06);
+  ctx.lineTo(0, -len * 0.78);
+  ctx.stroke();
+}
+
+/**
+ * Generates an alpha-tested painted spray of overlapping broadleaf leaves radiating from fine twigs.
+ */
+function createLeafClusterTexture(variant: 'oak' | 'ginkgo', seed: number): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const rng = createSeededRandom(seed);
+
+  // Delicate forked inner woody twig tying the spray visually to the branch
+  ctx.strokeStyle = 'rgb(112,86,62)';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.5, s * 0.92);
+  ctx.quadraticCurveTo(s * 0.48, s * 0.62, s * 0.5, s * 0.36);
+  ctx.stroke();
+  ctx.lineWidth = 2.6;
+  for (const dir of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(s * 0.5, s * 0.68);
+    ctx.quadraticCurveTo(s * (0.5 + dir * 0.16), s * 0.56, s * (0.5 + dir * 0.28), s * 0.44);
+    ctx.stroke();
+  }
+
+  // Two overlapping depth passes: darker shadowed inner leaves first, bright sunlit outer leaves on top
+  const passes = [
+    { count: 22, shadeMin: 0.62, shadeMax: 0.78, lenMin: 34, lenMax: 48, spread: 0.36 },
+    { count: 24, shadeMin: 0.84, shadeMax: 1.0, lenMin: 26, lenMax: 42, spread: 0.34 },
+  ];
+  for (const p of passes) {
+    for (let i = 0; i < p.count; i++) {
+      const ang = (i / p.count) * Math.PI * 2 + (rng() - 0.5) * 0.55;
+      const dist = s * (0.04 + Math.pow(rng(), 0.78) * p.spread);
+      const px = s * 0.5 + Math.cos(ang) * dist * 1.08;
+      const py = s * 0.52 + Math.sin(ang) * dist * 0.94;
+      const len = p.lenMin + rng() * (p.lenMax - p.lenMin);
+      const wid = len * (variant === 'ginkgo' ? 0.58 + rng() * 0.16 : 0.46 + rng() * 0.14);
+      const rot = Math.atan2(py - s * 0.56, px - s * 0.5) + Math.PI * 0.5 + (rng() - 0.5) * 0.75;
+      const shade = p.shadeMin + rng() * (p.shadeMax - p.shadeMin);
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(rot);
+      drawLeafShape(ctx, len, wid, variant, shade);
+      ctx.restore();
+    }
+  }
+
+  bleedAlphaEdges(c, 5);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Generates delicate arching meadow grass blades with occasional sunlit cream/amber wildflower blooms.
+ */
+function createGrassTuftTexture(): THREE.CanvasTexture {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const rng = createSeededRandom(3319);
+
+  for (let i = 0; i < 18; i++) {
+    const bx = s * (0.2 + rng() * 0.6);
+    const lean = (bx - s * 0.5) * 0.95 + (rng() - 0.5) * 28;
+    const h = s * (0.42 + rng() * 0.46);
+    const w = 3.2 + rng() * 3.0;
+    const g = ctx.createLinearGradient(bx, s, bx + lean, s - h);
+    g.addColorStop(0, 'rgb(92,118,52)');
+    g.addColorStop(0.55, 'rgb(142,174,82)');
+    g.addColorStop(1, 'rgb(198,214,122)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(bx - w * 0.5, s);
+    ctx.quadraticCurveTo(bx + lean * 0.35 - w * 0.25, s - h * 0.55, bx + lean, s - h);
+    ctx.quadraticCurveTo(bx + lean * 0.35 + w * 0.35, s - h * 0.55, bx + w * 0.5, s);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle cream or golden wildflower dot at the tip of a few blades
+    if (i % 5 === 0) {
+      ctx.fillStyle = i % 10 === 0 ? 'rgb(252,244,210)' : 'rgb(246,204,96)';
+      ctx.beginPath();
+      ctx.arc(bx + lean, s - h + 3, 4.2 + rng() * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  bleedAlphaEdges(c, 4);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 2;
+  return tex;
+}
+
+/**
+ * Builds a smoothly curved, tapering woody limb or root along a CatmullRomCurve3 with clean cylindrical UVs.
+ */
+function createTaperedLimbGeometry(
+  points: THREE.Vector3[],
+  rStart: number,
+  rEnd: number,
+  radialSegs: number,
+  tubularSegs: number,
+  flareRoot = 0
+): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const totalLen = Math.max(0.1, curve.getLength());
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const indices: number[] = [];
+
+  const tangent = new THREE.Vector3();
+  const prevNormal = new THREE.Vector3(1, 0, 0);
+  const normal = new THREE.Vector3();
+  const binormal = new THREE.Vector3();
+  const p = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const t = i / tubularSegs;
+    curve.getPointAt(t, p);
+    curve.getTangentAt(t, tangent).normalize();
+    if (i === 0) {
+      const ref = Math.abs(tangent.x) < 0.85 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      binormal.crossVectors(tangent, ref).normalize();
+      normal.crossVectors(binormal, tangent).normalize();
+    } else {
+      binormal.crossVectors(tangent, prevNormal);
+      if (binormal.lengthSq() < 1e-6) {
+        binormal.crossVectors(tangent, new THREE.Vector3(0, 0, 1));
+      }
+      binormal.normalize();
+      normal.crossVectors(binormal, tangent).normalize();
+    }
+    prevNormal.copy(normal);
+
+    const rootBoost = flareRoot > 0 ? Math.pow(Math.max(0, 1 - t * 3.8), 2) * flareRoot : 0;
+    const rad = THREE.MathUtils.lerp(rStart, rEnd, t) + rootBoost;
+    const vCoord = t * totalLen * 0.14;
+
+    for (let j = 0; j <= radialSegs; j++) {
+      const u = j / radialSegs;
+      const a = u * Math.PI * 2;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const vx = p.x + (normal.x * cos + binormal.x * sin) * rad;
+      const vy = p.y + (normal.y * cos + binormal.y * sin) * rad;
+      const vz = p.z + (normal.z * cos + binormal.z * sin) * rad;
+      pos.push(vx, vy, vz);
+      uv.push(u, vCoord);
+    }
+  }
+
+  const stride = radialSegs + 1;
+  for (let i = 0; i < tubularSegs; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = (i + 1) * stride + (j + 1);
+      const d = i * stride + (j + 1);
+      indices.push(a, d, b, b, d, c);
+    }
+  }
+
+  // Cap limb tip cleanly
+  if (rEnd > 0.01) {
+    const tipCenterIdx = pos.length / 3;
+    const tipPt = curve.getPointAt(1);
+    pos.push(tipPt.x, tipPt.y, tipPt.z);
+    uv.push(0.5, totalLen * 0.14);
+    const lastRing = tubularSegs * stride;
+    for (let j = 0; j < radialSegs; j++) {
+      indices.push(lastRing + j, lastRing + j + 1, tipCenterIdx);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Gently cupped & arched botanical foliage card so leaf pads catch sunlight across curved planes.
+ */
+function createCuppedCardGeometry(width: number, height: number, segs: number, bow: number): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(width, height, segs, segs);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const nx = x / Math.max(0.1, width * 0.5);
+    const ny = y / Math.max(0.1, height * 0.5);
+    const arch = (1 - nx * nx * 0.55 - ny * ny * 0.45) * bow;
+    pos.setZ(i, arch);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Generates clean triplanar-style box UVs so limestone normal maps wrap evenly across cliffs & meadows.
+ */
+function assignBoxUVs(geo: THREE.BufferGeometry, uvScale = 0.032): void {
+  if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+  const pos = geo.getAttribute('position');
+  const nrm = geo.getAttribute('normal');
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const ax = Math.abs(nrm.getX(i));
+    const ay = Math.abs(nrm.getY(i));
+    const az = Math.abs(nrm.getZ(i));
+    if (ay >= ax && ay >= az) {
+      uv[i * 2] = x * uvScale;
+      uv[i * 2 + 1] = z * uvScale;
+    } else if (ax >= az) {
+      uv[i * 2] = z * uvScale;
+      uv[i * 2 + 1] = y * uvScale;
+    } else {
+      uv[i * 2] = x * uvScale;
+      uv[i * 2 + 1] = y * uvScale;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+function createArchedWaterfallGeometry(width: number, drop: number): THREE.BufferGeometry {
+  const segX = 5;
+  const segY = 14;
+  const geom = new THREE.PlaneGeometry(width, drop, segX, segY);
+  const pos = geom.getAttribute('position');
+  const outBow = Math.min(width * 1.45, drop * 0.14);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i); // +drop/2 at top lip -> -drop/2 at bottom
+    const t = Math.max(0, Math.min(1, 0.5 - y / Math.max(1, drop))); // 0 at lip, 1 at bottom
+    const uNorm = x / Math.max(0.5, width * 0.5); // -1..1
+    // Gentle outward parabolic arch + slight convex curtain bulge across width
+    const archZ = (1 - Math.pow(1 - t, 1.85)) * outBow + (1 - uNorm * uNorm) * width * 0.14;
+    // Slight fanning expansion as water falls into mist
+    const fanX = x * (1 + t * 0.24);
+    pos.setXYZ(i, fanX, y, archZ);
+  }
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function paintVertexGradient(
+  geo: THREE.BufferGeometry,
+  colorAt: (x: number, y: number, z: number, nx: number, ny: number, nz: number) => THREE.Color
+): void {
+  if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+  const pos = geo.getAttribute('position');
+  const nrm = geo.getAttribute('normal');
+  const colors = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    c.copy(colorAt(pos.getX(i), pos.getY(i), pos.getZ(i), nrm.getX(i), nrm.getY(i), nrm.getZ(i)));
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
 
 function toFlat(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const flat = geo.index ? geo.toNonIndexed() : geo;
@@ -99,10 +783,11 @@ function toFlat(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   return flat;
 }
 
-/** Normalizes attributes and merges non-indexed BufferGeometries into one draw call, disposing inputs. */
+/** Normalizes attributes and merges BufferGeometries into one draw call, disposing inputs. */
 function mergeNormalized(
   geoms: THREE.BufferGeometry[],
-  keepColor: boolean
+  keepColor: boolean,
+  keepUv = false
 ): THREE.BufferGeometry | null {
   if (geoms.length === 0) return null;
   const prepared: THREE.BufferGeometry[] = [];
@@ -111,7 +796,11 @@ function mergeNormalized(
     const g = raw.index ? raw.toNonIndexed() : raw;
     if (g !== raw) raw.dispose();
     if (!g.getAttribute('normal')) g.computeVertexNormals();
-    if (g.getAttribute('uv')) g.deleteAttribute('uv');
+    if (keepUv) {
+      if (!g.getAttribute('uv')) assignBoxUVs(g, 0.032);
+    } else if (g.getAttribute('uv')) {
+      g.deleteAttribute('uv');
+    }
     if (keepColor) {
       if (!g.getAttribute('color')) {
         const count = g.getAttribute('position').count;
@@ -422,12 +1111,12 @@ function buildIslandGeometry(radius: number, depth: number, segments: number, se
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  const flat = toFlat(geo);
+  geo.computeVertexNormals();
   const scratch = new THREE.Color();
-  paintFaces(flat, (x, y, z, _nx, ny, _nz) => {
+  paintVertexGradient(geo, (x, y, z, _nx, ny, _nz) => {
     const jitter = fbm2D(x * 0.075, z * 0.075 + y * 0.05, 2, seed + 3);
     // Upward-facing rolling meadow cap
-    if (ny > 0.55 && y > -radius * 0.04) {
+    if (ny > 0.52 && y > -radius * 0.04) {
       const crest = THREE.MathUtils.clamp((y - radius * 0.02) / (radius * 0.16), 0, 1);
       scratch.copy(GRASS_DARK).lerp(GRASS, 0.35 + crest * 0.5 + (jitter - 0.5) * 0.28);
       if (crest > 0.65) scratch.offsetHSL(-0.015, 0.03, 0.04);
@@ -461,65 +1150,236 @@ function buildIslandGeometry(radius: number, depth: number, segments: number, se
     } else {
       scratch.copy(ROCK_DEEP).lerp(ROCK_DARK, strataWave * 0.65);
     }
-    // Subtle sunlit flat ledge top accent vs cool darkened overhang crease
     if (ny > 0.28) {
       scratch.lerp(ROCK_LIT, 0.32);
     } else if (ny < -0.32) {
       scratch.lerp(ROCK_DEEP, 0.38);
     }
-    // Subtle per-facet stone variation so every triangle stays distinct under real lighting
-    scratch.offsetHSL(0, (jitter - 0.5) * 0.02, (jitter - 0.5) * 0.08);
+    scratch.offsetHSL(0, (jitter - 0.5) * 0.02, (jitter - 0.5) * 0.06);
     return scratch;
   });
-  flat.computeBoundingSphere();
-  return flat;
+  assignBoxUVs(geo, 0.032);
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 function createRoundTree(
   height: number,
   rng: () => number,
   trunkMat: THREE.Material,
-  canopyMats: THREE.Material[]
+  canopyMats: THREE.Material[],
+  tier: 'hero' | 'mid' | 'horizon',
+  isMobile: boolean
 ): THREE.Group {
   const g = new THREE.Group();
-  const trunkH = height * 0.34;
-  const trunk = new THREE.Mesh(toFlat(new THREE.CylinderGeometry(height * 0.04, height * 0.062, trunkH, 5)), trunkMat);
-  trunk.position.y = trunkH * 0.5;
-  g.add(trunk);
+  const rBase = height * range(rng, 0.056, 0.072);
+  const leanX = range(rng, -height * 0.14, height * 0.14);
+  const leanZ = range(rng, -height * 0.14, height * 0.14);
+  const trunkTopY = height * range(rng, 0.52, 0.62);
+  const radSegs = tier === 'hero' ? 8 : 6;
+  const tubSegs = tier === 'hero' ? 7 : 5;
 
+  // Curved wind-swept trunk with flared base settling firmly into the meadow
+  const trunkPts = [
+    new THREE.Vector3(0, -height * 0.06, 0),
+    new THREE.Vector3(leanX * 0.25, trunkTopY * 0.34, leanZ * 0.25),
+    new THREE.Vector3(leanX * 0.72 + range(rng, -height * 0.04, height * 0.04), trunkTopY * 0.72, leanZ * 0.68),
+    new THREE.Vector3(leanX, trunkTopY, leanZ),
+  ];
+  const trunkGeo = createTaperedLimbGeometry(trunkPts, rBase, rBase * 0.42, radSegs, tubSegs, rBase * 0.48);
+  g.add(new THREE.Mesh(trunkGeo, trunkMat));
+
+  // Flared surface roots anchoring hero & mid trees onto rolling hills
+  const rootCount = tier === 'hero' ? 4 : tier === 'mid' ? 2 : 0;
+  for (let i = 0; i < rootCount; i++) {
+    const a = (i / rootCount) * Math.PI * 2 + rng() * 0.5;
+    const reach = rBase * range(rng, 2.2, 3.3);
+    const rootPts = [
+      new THREE.Vector3(Math.cos(a) * rBase * 0.35, height * 0.045, Math.sin(a) * rBase * 0.35),
+      new THREE.Vector3(Math.cos(a) * reach * 0.55, -height * 0.015, Math.sin(a) * reach * 0.55),
+      new THREE.Vector3(Math.cos(a) * reach, -height * 0.09, Math.sin(a) * reach),
+    ];
+    g.add(new THREE.Mesh(createTaperedLimbGeometry(rootPts, rBase * 0.52, rBase * 0.12, 5, 3), trunkMat));
+  }
+
+  // Spreading gnarled broadleaf boughs forming a layered airy crown
+  const boughCount = tier === 'horizon' ? 3 : isMobile ? 4 : 5;
   const canopyMat = canopyMats[Math.floor(rng() * canopyMats.length)];
-  const blobs = 3;
-  for (let i = 0; i < blobs; i++) {
-    const s = height * range(rng, 0.26, 0.36) * (i === 0 ? 1.12 : 0.86);
-    const canopy = new THREE.Mesh(toFlat(new THREE.IcosahedronGeometry(s, 0)), canopyMat);
-    canopy.position.set(
-      range(rng, -height * 0.12, height * 0.14),
-      trunkH + height * range(rng, 0.16, 0.34),
-      range(rng, -height * 0.12, height * 0.12)
+  const padCenters: Array<{ pos: THREE.Vector3; radius: number }> = [];
+  const crownCenter = new THREE.Vector3(leanX, height * 0.68, leanZ);
+  let canopyMaxR = height * 0.35;
+
+  for (let i = 0; i < boughCount; i++) {
+    const yaw = (i / boughCount) * Math.PI * 2 + range(rng, -0.35, 0.35);
+    const forkT = range(rng, 0.46, 0.88);
+    const startX = leanX * forkT;
+    const startY = trunkTopY * forkT;
+    const startZ = leanZ * forkT;
+    const reach = height * range(rng, 0.28, 0.46);
+    const lift = height * range(rng, 0.16, 0.34);
+
+    const mid = new THREE.Vector3(
+      startX + Math.cos(yaw) * reach * 0.52,
+      startY + lift * 0.45 + range(rng, -height * 0.04, height * 0.04),
+      startZ + Math.sin(yaw) * reach * 0.52
     );
-    canopy.scale.set(range(rng, 1.0, 1.28), range(rng, 0.82, 1.08), range(rng, 0.96, 1.2));
-    canopy.rotation.set(rng() * 0.6, rng() * Math.PI, rng() * 0.4);
-    g.add(canopy);
+    const end = new THREE.Vector3(
+      startX + Math.cos(yaw) * reach,
+      startY + lift,
+      startZ + Math.sin(yaw) * reach
+    );
+    const bR = rBase * range(rng, 0.36, 0.48) * (1.15 - forkT * 0.35);
+    g.add(
+      new THREE.Mesh(
+        createTaperedLimbGeometry([new THREE.Vector3(startX, startY, startZ), mid, end], bR, bR * 0.22, tier === 'hero' ? 6 : 5, 4),
+        trunkMat
+      )
+    );
+    padCenters.push({ pos: end, radius: height * range(rng, 0.24, 0.34) });
+    canopyMaxR = Math.max(canopyMaxR, end.distanceTo(crownCenter) + height * 0.2);
+
+    // Secondary forked sub-twig for hero trees on desktop
+    if (tier === 'hero' && !isMobile) {
+      const subYaw = yaw + (i % 2 === 0 ? 0.62 : -0.62);
+      const subEnd = new THREE.Vector3(
+        mid.x + Math.cos(subYaw) * reach * 0.52,
+        mid.y + lift * 0.54,
+        mid.z + Math.sin(subYaw) * reach * 0.52
+      );
+      g.add(
+        new THREE.Mesh(
+          createTaperedLimbGeometry([mid.clone(), subEnd], bR * 0.48, bR * 0.14, 4, 2),
+          trunkMat
+        )
+      );
+      padCenters.push({ pos: subEnd, radius: height * range(rng, 0.18, 0.25) });
+    }
+  }
+
+  // Crown apex leader bough & foliage pad
+  const apexEnd = new THREE.Vector3(
+    leanX + range(rng, -height * 0.08, height * 0.08),
+    height * range(rng, 0.78, 0.9),
+    leanZ + range(rng, -height * 0.08, height * 0.08)
+  );
+  g.add(
+    new THREE.Mesh(
+      createTaperedLimbGeometry([new THREE.Vector3(leanX, trunkTopY * 0.9, leanZ), apexEnd], rBase * 0.42, rBase * 0.14, 5, 3),
+      trunkMat
+    )
+  );
+  padCenters.push({ pos: apexEnd, radius: height * range(rng, 0.3, 0.4) });
+
+  // Layered cupped alpha-tested broadleaf cluster cards with sunlit-top to warm-shadowed-underside AO
+  const cardSegs = tier === 'hero' && !isMobile ? 2 : 1;
+  const cardsPerPad = tier === 'horizon' ? 2 : isMobile ? 3 : 4;
+  const tmpCol = new THREE.Color();
+  const mat4 = new THREE.Matrix4();
+  const euler = new THREE.Euler();
+  const quat = new THREE.Quaternion();
+  const unitScale = new THREE.Vector3(1, 1, 1);
+
+  for (const pad of padCenters) {
+    for (let k = 0; k < cardsPerPad; k++) {
+      const sz = pad.radius * range(rng, 1.55, 2.15);
+      const card = createCuppedCardGeometry(sz, sz * range(rng, 0.85, 1.08), cardSegs, sz * 0.18);
+      // Fan cards across varied horizontal/tilted orientations so canopy feels lush from every angle
+      const yaw = (k / cardsPerPad) * Math.PI * 2 + rng() * 0.65;
+      const pitch = k === 0 ? -Math.PI * 0.44 + range(rng, -0.22, 0.22) : range(rng, -0.95, 0.72);
+      euler.set(pitch, yaw, range(rng, -0.45, 0.45));
+      quat.setFromEuler(euler);
+      const offset = new THREE.Vector3(
+        range(rng, -pad.radius * 0.32, pad.radius * 0.32),
+        range(rng, -pad.radius * 0.12, pad.radius * 0.28),
+        range(rng, -pad.radius * 0.32, pad.radius * 0.32)
+      );
+      mat4.compose(pad.pos.clone().add(offset), quat, unitScale);
+      card.applyMatrix4(mat4);
+      card.computeVertexNormals();
+
+      // Baked crown sunlight + inner-bough occlusion gradient
+      paintVertexGradient(card, (x, y, z) => {
+        const hT = THREE.MathUtils.clamp((y - trunkTopY * 0.65) / Math.max(0.1, height * 0.55), 0, 1);
+        const radT = THREE.MathUtils.clamp(Math.hypot(x - crownCenter.x, y - crownCenter.y, z - crownCenter.z) / Math.max(0.1, canopyMaxR), 0, 1);
+        const lit = THREE.MathUtils.clamp(hT * 0.68 + radT * 0.42, 0, 1);
+        tmpCol.setRGB(0.56 + lit * 0.58, 0.48 + lit * 0.58, 0.42 + lit * 0.52);
+        return tmpCol;
+      });
+      g.add(new THREE.Mesh(card, canopyMat));
+    }
   }
   return g;
 }
 
-function createBareTree(height: number, rng: () => number, bareMat: THREE.Material): THREE.Group {
+/**
+ * Wind-sculpted bare deadwood oak snag with gnarled curved trunk and forked tapering limbs.
+ */
+function createBareTree(
+  height: number,
+  rng: () => number,
+  bareMat: THREE.Material,
+  tier: 'hero' | 'mid' | 'horizon'
+): THREE.Group {
   const g = new THREE.Group();
-  const trunkH = height * 0.72;
-  const trunk = new THREE.Mesh(toFlat(new THREE.CylinderGeometry(height * 0.025, height * 0.045, trunkH, 5)), bareMat);
-  trunk.position.y = trunkH * 0.5;
-  g.add(trunk);
+  const rBase = height * 0.044;
+  const leanX = range(rng, -height * 0.2, height * 0.2);
+  const leanZ = range(rng, -height * 0.2, height * 0.2);
+  const trunkPts = [
+    new THREE.Vector3(0, -height * 0.05, 0),
+    new THREE.Vector3(leanX * 0.32, height * 0.28, leanZ * 0.24),
+    new THREE.Vector3(leanX * 0.78, height * 0.62, leanZ * 0.85),
+    new THREE.Vector3(leanX * 1.05, height * 0.92, leanZ * 0.96),
+  ];
+  g.add(new THREE.Mesh(createTaperedLimbGeometry(trunkPts, rBase, rBase * 0.14, tier === 'hero' ? 7 : 5, 6, rBase * 0.42), bareMat));
 
-  const branches = 5;
+  const branches = tier === 'horizon' ? 3 : 5;
   for (let i = 0; i < branches; i++) {
-    const len = height * range(rng, 0.22, 0.38);
-    const branch = new THREE.Mesh(toFlat(new THREE.CylinderGeometry(height * 0.012, height * 0.02, len, 4)), bareMat);
-    const yaw = (i / branches) * Math.PI * 2 + rng() * 0.4;
-    const tilt = range(rng, 0.45, 0.95);
-    branch.position.set(Math.cos(yaw) * len * 0.28, trunkH * range(rng, 0.62, 0.92), Math.sin(yaw) * len * 0.28);
-    branch.rotation.set(Math.sin(yaw) * tilt, 0, -Math.cos(yaw) * tilt);
-    g.add(branch);
+    const t = range(rng, 0.38, 0.84);
+    const sx = leanX * t;
+    const sy = height * t * 0.9;
+    const sz = leanZ * t;
+    const yaw = (i / branches) * Math.PI * 2 + rng() * 0.5;
+    const reach = height * range(rng, 0.22, 0.38);
+    const rise = height * range(rng, 0.14, 0.32);
+    const mid = new THREE.Vector3(
+      sx + Math.cos(yaw) * reach * 0.56,
+      sy + rise * 0.38 + range(rng, -height * 0.05, height * 0.05),
+      sz + Math.sin(yaw) * reach * 0.56
+    );
+    const end = new THREE.Vector3(sx + Math.cos(yaw) * reach, sy + rise, sz + Math.sin(yaw) * reach);
+    const br = rBase * range(rng, 0.32, 0.46) * (1.2 - t * 0.5);
+    g.add(new THREE.Mesh(createTaperedLimbGeometry([new THREE.Vector3(sx, sy, sz), mid, end], br, br * 0.12, 5, 4), bareMat));
+
+    if (tier !== 'horizon') {
+      const fYaw = yaw + (i % 2 === 0 ? 0.58 : -0.58);
+      const fEnd = new THREE.Vector3(
+        mid.x + Math.cos(fYaw) * reach * 0.48,
+        mid.y + rise * 0.65,
+        mid.z + Math.sin(fYaw) * reach * 0.48
+      );
+      g.add(new THREE.Mesh(createTaperedLimbGeometry([mid.clone(), fEnd], br * 0.45, br * 0.1, 4, 2), bareMat));
+    }
+  }
+  return g;
+}
+
+/**
+ * Crossed botanical meadow grass-blade & wildflower tuft card placed near tree roots and boulders.
+ */
+function createGrassTuft(size: number, rng: () => number, grassMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const c = new THREE.Color();
+  const shade = range(rng, 0.88, 1.08);
+  for (let i = 0; i < 2; i++) {
+    const geo = new THREE.PlaneGeometry(size, size * 0.72, 1, 1);
+    geo.translate(0, size * 0.32, 0);
+    geo.rotateY(i * Math.PI * 0.5 + range(rng, -0.22, 0.22));
+    paintVertexGradient(geo, (_x, y) => {
+      const t = THREE.MathUtils.clamp(y / Math.max(0.1, size * 0.72), 0, 1);
+      c.setRGB((0.68 + t * 0.38) * shade, (0.72 + t * 0.34) * shade, (0.58 + t * 0.36) * shade);
+      return c;
+    });
+    g.add(new THREE.Mesh(geo, grassMat));
   }
   return g;
 }
@@ -551,40 +1411,40 @@ function cleavePolyhedron(
 }
 
 function createBoulder(size: number, rng: () => number, boulderMat: THREE.Material): THREE.Mesh {
-  const geo = toFlat(new THREE.DodecahedronGeometry(size, 0));
-  cleavePolyhedron(geo, Math.floor(rng() * 9999), 0.36, true);
-  geo.scale(1.08 + rng() * 0.18, 0.66 + rng() * 0.24, 0.88 + rng() * 0.22);
+  const geo = new THREE.IcosahedronGeometry(size, 1);
+  cleavePolyhedron(geo, Math.floor(rng() * 9999), 0.32, true);
+  geo.scale(1.08 + rng() * 0.18, 0.64 + rng() * 0.22, 0.88 + rng() * 0.22);
   geo.computeVertexNormals();
   const scratch = new THREE.Color();
-  paintFaces(geo, (_x, _y, _z, _nx, ny) => {
-    // Natural normal-based shading instead of alternating checkerboard light/dark triangles
-    if (ny > 0.35) scratch.copy(BOULDER).offsetHSL(0, 0, 0.03);
+  const moss = new THREE.Color(0x88a458);
+  paintVertexGradient(geo, (_x, _y, _z, _nx, ny) => {
+    if (ny > 0.55) scratch.copy(BOULDER).lerp(moss, THREE.MathUtils.clamp((ny - 0.55) * 1.15, 0, 0.48));
+    else if (ny > 0.25) scratch.copy(BOULDER).offsetHSL(0, 0, 0.03);
     else if (ny < -0.25) scratch.copy(BOULDER_DARK).offsetHSL(0, 0, -0.05);
-    else scratch.copy(BOULDER_DARK).lerp(BOULDER, 0.38 + rng() * 0.28);
-    scratch.offsetHSL(0, (rng() - 0.5) * 0.02, (rng() - 0.5) * 0.05);
+    else scratch.copy(BOULDER_DARK).lerp(BOULDER, 0.42 + ny * 0.22);
     return scratch;
   });
+  assignBoxUVs(geo, 0.055);
   return new THREE.Mesh(geo, boulderMat);
 }
 
 function createCliffChunk(size: number, rng: () => number, chunkMat: THREE.Material): THREE.Mesh {
-  const geo = toFlat(new THREE.DodecahedronGeometry(size, 0));
-  cleavePolyhedron(geo, Math.floor(rng() * 9999), 0.44, true);
+  const geo = new THREE.IcosahedronGeometry(size, 1);
+  cleavePolyhedron(geo, Math.floor(rng() * 9999), 0.38, true);
   geo.scale(1.22 + rng() * 0.28, 0.62 + rng() * 0.42, 0.78 + rng() * 0.32);
   geo.computeVertexNormals();
   const scratch = new THREE.Color();
-  paintFaces(geo, (_x, _y, _z, _nx, ny) => {
-    // Cool slate/limestone strata shading with subtle bottom AO (real lights handle facet direction)
-    if (ny > 0.25) scratch.copy(ROCK).lerp(ROCK_LIT, 0.45);
+  paintVertexGradient(geo, (_x, _y, _z, _nx, ny) => {
+    if (ny > 0.25) scratch.copy(ROCK).lerp(ROCK_LIT, 0.42);
     else if (ny < -0.25) scratch.copy(ROCK_DEEP).lerp(ROCK_DARK, 0.35);
-    else scratch.copy(ROCK_MID).lerp(ROCK, rng() * 0.6);
-    scratch.offsetHSL(0, 0, (rng() - 0.5) * 0.06);
+    else scratch.copy(ROCK_MID).lerp(ROCK, 0.35 + ny * 0.25);
     return scratch;
   });
+  assignBoxUVs(geo, 0.038);
   return new THREE.Mesh(geo, chunkMat);
 }
 
-/** Two-tier sculpted faceted rock fang matching the stepped slate cliff silhouette. */
+/** Two-tier sculpted smooth rock fang matching the stepped slate cliff silhouette. */
 function createHangingSpire(
   radius: number,
   height: number,
@@ -592,25 +1452,25 @@ function createHangingSpire(
   mat: THREE.Material
 ): THREE.Mesh {
   const seed = Math.floor(rng() * 9999);
-  const segs = 7;
+  const segs = 10;
   const ringTop: THREE.Vector3[] = [];
   const ringMid: THREE.Vector3[] = [];
   const ringLow: THREE.Vector3[] = [];
   const step = (Math.PI * 2) / segs;
 
   for (let i = 0; i < segs; i++) {
-    const a = i * step + (hash2D(i, 1, seed) - 0.5) * step * 0.38;
-    const notch = hash2D(i, 2, seed) > 0.72 ? 0.78 : 1.0;
+    const a = i * step + (hash2D(i, 1, seed) - 0.5) * step * 0.34;
+    const notch = hash2D(i, 2, seed) > 0.74 ? 0.8 : 1.0;
     const rTop = radius * (0.86 + hash2D(i, 3, seed) * 0.32) * notch;
     ringTop.push(new THREE.Vector3(Math.cos(a) * rTop, height * 0.5, Math.sin(a) * rTop));
 
-    const aMid = a + (hash2D(i, 4, seed) - 0.5) * step * 0.32;
-    const rMid = radius * (0.58 + hash2D(i, 5, seed) * 0.34) * (i % 3 === 0 ? 0.85 : 1.0);
-    const yMid = height * (0.04 + (hash2D(i, 6, seed) - 0.5) * 0.14);
+    const aMid = a + (hash2D(i, 4, seed) - 0.5) * step * 0.28;
+    const rMid = radius * (0.58 + hash2D(i, 5, seed) * 0.32) * (i % 3 === 0 ? 0.86 : 1.0);
+    const yMid = height * (0.04 + (hash2D(i, 6, seed) - 0.5) * 0.12);
     ringMid.push(new THREE.Vector3(Math.cos(aMid) * rMid, yMid, Math.sin(aMid) * rMid));
 
-    const aLow = aMid + (hash2D(i, 7, seed) - 0.5) * step * 0.28;
-    const rLow = radius * (0.24 + hash2D(i, 8, seed) * 0.2);
+    const aLow = aMid + (hash2D(i, 7, seed) - 0.5) * step * 0.24;
+    const rLow = radius * (0.24 + hash2D(i, 8, seed) * 0.18);
     const yLow = height * (-0.28 + (hash2D(i, 9, seed) - 0.5) * 0.1);
     ringLow.push(new THREE.Vector3(Math.cos(aLow) * rLow, yLow, Math.sin(aLow) * rLow));
   }
@@ -633,42 +1493,54 @@ function createHangingSpire(
     pushTri(positions, ringLow[i], ringLow[j], tip);
   }
 
-  const raw = new THREE.BufferGeometry();
-  raw.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  const geo = toFlat(raw);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
   const scratch = new THREE.Color();
-  paintFaces(geo, (_x, y, _z, _nx, ny) => {
+  paintVertexGradient(geo, (_x, y, _z, _nx, ny) => {
     const f = THREE.MathUtils.clamp((height * 0.5 - y) / height, 0, 1);
     scratch.copy(ROCK_MID).lerp(ROCK_DEEP, f * 0.85);
     if (ny > 0.22) scratch.lerp(ROCK_LIT, 0.28);
     else if (ny < -0.3) scratch.lerp(ROCK_DEEP, 0.25);
-    scratch.offsetHSL(0, 0, (rng() - 0.5) * 0.06);
     return scratch;
   });
+  assignBoxUVs(geo, 0.036);
   return new THREE.Mesh(geo, mat);
 }
 
-function createCloud(width: number, rng: () => number, cloudMat: THREE.Material): THREE.Mesh {
-  const puffs = 6 + Math.floor(rng() * 3);
+/** Smooth billowing cumulus cloud with sunlit cream top & cool sky-blue underside shading. */
+function createCloud(width: number, rng: () => number, cloudMat: THREE.Material, isMobile: boolean): THREE.Mesh {
+  const puffs = (isMobile ? 5 : 7) + Math.floor(rng() * 3);
   const parts: THREE.BufferGeometry[] = [];
   const mat4 = new THREE.Matrix4();
   const pos = new THREE.Vector3();
   const quat = new THREE.Quaternion();
   const scale = new THREE.Vector3();
+  const cTop = new THREE.Color(0xffffff);
+  const cMid = new THREE.Color(0xeef6fc);
+  const cBot = new THREE.Color(0xbcd8ee);
+  const tmpC = new THREE.Color();
+
   for (let i = 0; i < puffs; i++) {
-    const s = width * range(rng, 0.22, 0.4);
-    const g = toFlat(new THREE.IcosahedronGeometry(s, 1));
-    pos.set(
-      range(rng, -width * 0.42, width * 0.42),
-      range(rng, -s * 0.08, s * 0.16),
-      range(rng, -width * 0.24, width * 0.24)
-    );
-    scale.set(1.15, 0.7, 1);
+    const s = width * range(rng, 0.22, 0.42);
+    const g = new THREE.IcosahedronGeometry(s, isMobile ? 1 : 2);
+    const px = range(rng, -width * 0.42, width * 0.42);
+    const py = range(rng, -s * 0.06, s * 0.24);
+    const pz = range(rng, -width * 0.24, width * 0.24);
+    pos.set(px, py, pz);
+    scale.set(1.18, 0.66, 1.04);
     mat4.compose(pos, quat, scale);
     g.applyMatrix4(mat4);
+    g.computeVertexNormals();
+    paintVertexGradient(g, (_x, y, _z, _nx, ny) => {
+      const t = THREE.MathUtils.clamp((ny * 0.6 + (y / Math.max(1, width * 0.3)) * 0.4) * 0.5 + 0.5, 0, 1);
+      if (t < 0.45) tmpC.copy(cBot).lerp(cMid, t / 0.45);
+      else tmpC.copy(cMid).lerp(cTop, (t - 0.45) / 0.55);
+      return tmpC;
+    });
     parts.push(g);
   }
-  const merged = mergeNormalized(parts, false) ?? new THREE.IcosahedronGeometry(width * 0.3, 1);
+  const merged = mergeNormalized(parts, true, false) ?? new THREE.IcosahedronGeometry(width * 0.3, 1);
   return new THREE.Mesh(merged, cloudMat);
 }
 
@@ -690,13 +1562,15 @@ function buildFloatingIsland(
   spec: IslandSpec,
   islandMat: THREE.Material,
   waterfallMat: THREE.ShaderMaterial,
-  foamMat: THREE.Material,
+  mistSpriteMat: THREE.SpriteMaterial,
   trunkMat: THREE.Material,
   bareMat: THREE.Material,
   canopyMats: THREE.Material[],
   boulderMat: THREE.Material,
+  grassMat: THREE.Material,
   propBuckets: Map<THREE.Material, THREE.BufferGeometry[]>,
-  disposables: { geoms: THREE.BufferGeometry[]; mats: THREE.Material[] }
+  disposables: { geoms: THREE.BufferGeometry[]; mats: THREE.Material[] },
+  isMobile: boolean
 ): { group: THREE.Group; waterfallLipWorld?: THREE.Vector3 } {
   const rng = createSeededRandom(spec.seed);
   const islandGroup = new THREE.Group();
@@ -709,7 +1583,7 @@ function buildFloatingIsland(
   const quat = new THREE.Quaternion();
   const unitScale = new THREE.Vector3(1, 1, 1);
 
-  const segments = spec.tier === 'horizon' ? 11 : spec.tier === 'hero' ? 16 : 13;
+  const segments = spec.tier === 'horizon' ? 14 : spec.tier === 'hero' ? 22 : 18;
   rockParts.push(buildIslandGeometry(spec.radius, spec.depth, segments, spec.seed));
 
   const cliffRocks = spec.tier === 'horizon' ? 3 : spec.tier === 'hero' ? 8 : 5;
@@ -764,8 +1638,8 @@ function buildFloatingIsland(
     rockParts.push(shard.geometry);
   }
 
-  // Merge the entire island body + cliff slabs + hanging spires + floating shards into 1 frustum-cullable draw call
-  const mergedIsland = mergeNormalized(rockParts, true);
+  // Merge the entire island body + cliff slabs + hanging spires + floating shards into 1 frustum-cullable draw call (preserving box UVs for normal/roughness!)
+  const mergedIsland = mergeNormalized(rockParts, true, true);
   if (mergedIsland) {
     disposables.geoms.push(mergedIsland);
     islandGroup.add(new THREE.Mesh(mergedIsland, islandMat));
@@ -776,19 +1650,26 @@ function buildFloatingIsland(
 
   const treeCount = spec.treeCount ?? 0;
   for (let i = 0; i < treeCount; i++) {
-    const treeH = range(rng, spec.radius * 0.34, spec.radius * 0.56);
-    const tree = createRoundTree(treeH, rng, trunkMat, canopyMats);
-    const tPos = placeOnGrass(islandGroup, spec, rng, 0.08, 0.52);
-    tree.position.set(tPos.x, tPos.y - treeH * 0.04, tPos.z);
+    const treeH = range(rng, spec.radius * 0.36, spec.radius * 0.58);
+    const tree = createRoundTree(treeH, rng, trunkMat, canopyMats, spec.tier, isMobile);
+    const tPos = placeOnGrass(islandGroup, spec, rng, 0.08, 0.54);
+    tree.position.set(tPos.x, tPos.y - treeH * 0.02, tPos.z);
     tree.rotation.y = rng() * Math.PI * 2;
     propGroup.add(tree);
+
+    // Subtle grass tuft nestled around hero & mid tree roots
+    if (spec.tier !== 'horizon' && (spec.tier === 'hero' || i % 2 === 0)) {
+      const tuft = createGrassTuft(spec.radius * range(rng, 0.09, 0.14), rng, grassMat);
+      tuft.position.set(tPos.x + range(rng, -2.5, 2.5), tPos.y - 0.15, tPos.z + range(rng, -2.5, 2.5));
+      propGroup.add(tuft);
+    }
   }
 
   if (spec.landmark === 'bare' || spec.tier === 'hero') {
-    const bareH = spec.radius * range(rng, 0.62, 0.82);
-    const bare = createBareTree(bareH, rng, bareMat);
+    const bareH = spec.radius * range(rng, 0.6, 0.8);
+    const bare = createBareTree(bareH, rng, bareMat, spec.tier);
     const edge = placeOnGrass(islandGroup, spec, rng, 0.42, 0.62);
-    bare.position.set(edge.x, edge.y - bareH * 0.03, edge.z);
+    bare.position.set(edge.x, edge.y - bareH * 0.02, edge.z);
     bare.rotation.y = rng() * Math.PI;
     propGroup.add(bare);
   }
@@ -804,6 +1685,15 @@ function buildFloatingIsland(
     propGroup.add(rock);
   }
 
+  const meadowTufts = spec.tier === 'hero' ? (isMobile ? 7 : 12) : spec.tier === 'mid' ? 4 : 0;
+  for (let i = 0; i < meadowTufts; i++) {
+    const tuft = createGrassTuft(spec.radius * range(rng, 0.08, 0.13), rng, grassMat);
+    const pos = placeOnGrass(islandGroup, spec, rng, 0.1, 0.72);
+    tuft.position.set(pos.x, pos.y - 0.18, pos.z);
+    tuft.rotation.y = rng() * Math.PI;
+    propGroup.add(tuft);
+  }
+
   let waterfallLipWorld: THREE.Vector3 | undefined;
   if (spec.hasWaterfall) {
     const drop = spec.waterfallDrop ?? spec.depth * 1.7;
@@ -811,25 +1701,26 @@ function buildFloatingIsland(
     const angle = spec.waterfallAngle ?? 0;
     const dirX = Math.cos(angle);
     const dirZ = Math.sin(angle);
-    const lipR = islandLipRadius(spec.radius, spec.seed, angle) * 1.045;
+    const lipR = islandLipRadius(spec.radius, spec.seed, angle) * 1.02;
     const lx = dirX * lipR;
     const lz = dirZ * lipR;
     const yaw = Math.atan2(dirX, dirZ);
-    const topY = islandTopHeight(spec.radius, spec.seed, lx, lz) - spec.radius * 0.02;
-    const wfGeom = new THREE.PlaneGeometry(width, drop, 1, 1);
+    const topY = islandTopHeight(spec.radius, spec.seed, lx, lz) - spec.radius * 0.015;
+    const wfGeom = createArchedWaterfallGeometry(width, drop);
     disposables.geoms.push(wfGeom);
 
-    const wfA = new THREE.Mesh(wfGeom, waterfallMat);
-    wfA.position.set(lx, topY - drop * 0.5, lz);
-    wfA.rotation.y = yaw;
-    wfA.renderOrder = 3;
+    const wfMain = new THREE.Mesh(wfGeom, waterfallMat);
+    wfMain.position.set(lx, topY - drop * 0.5, lz);
+    wfMain.rotation.y = yaw;
+    wfMain.renderOrder = 3;
+    islandGroup.add(wfMain);
 
-    const wfB = new THREE.Mesh(wfGeom, waterfallMat);
-    wfB.position.set(lx, topY - drop * 0.5, lz);
-    wfB.rotation.y = yaw + Math.PI * 0.5;
-    wfB.scale.x = 0.55;
-    wfB.renderOrder = 3;
-    islandGroup.add(wfA, wfB);
+    const wfInner = new THREE.Mesh(wfGeom, waterfallMat);
+    wfInner.position.set(lx + dirX * 0.45, topY - drop * 0.48, lz + dirZ * 0.45);
+    wfInner.rotation.y = yaw;
+    wfInner.scale.set(0.62, 0.94, 0.86);
+    wfInner.renderOrder = 3;
+    islandGroup.add(wfInner);
 
     const lipRockX = lx - dirX * width * 0.85;
     const lipRockZ = lz - dirZ * width * 0.85;
@@ -837,16 +1728,19 @@ function buildFloatingIsland(
     lipRock.position.set(lipRockX, islandTopHeight(spec.radius, spec.seed, lipRockX, lipRockZ) + width * 0.06, lipRockZ);
     propGroup.add(lipRock);
 
-    const splashCount = spec.tier === 'horizon' ? 2 : 4;
-    for (let i = 0; i < splashCount; i++) {
-      const puff = new THREE.Mesh(toFlat(new THREE.IcosahedronGeometry(width * range(rng, 0.28, 0.48), 0)), foamMat);
-      puff.position.set(
-        lx + dirX * range(rng, 0.4, 1.6) + range(rng, -width * 0.35, width * 0.35),
-        topY - drop + range(rng, 0.6, 2.4),
-        lz + dirZ * range(rng, 0.4, 1.6) + range(rng, -width * 0.35, width * 0.35)
+    // Soft radial mist puffs billowing below the plunge lip (replaces faceted foam balls)
+    const mistCount = spec.tier === 'horizon' ? 2 : isMobile ? 3 : 5;
+    for (let i = 0; i < mistCount; i++) {
+      const sprite = new THREE.Sprite(mistSpriteMat);
+      const ms = width * range(rng, 1.35, 2.35);
+      sprite.scale.set(ms, ms * range(rng, 0.72, 1.05), 1);
+      sprite.position.set(
+        lx + dirX * width * range(rng, 0.8, 1.7) + range(rng, -width * 0.5, width * 0.5),
+        topY - drop * range(rng, 0.86, 1.04),
+        lz + dirZ * width * range(rng, 0.8, 1.7) + range(rng, -width * 0.5, width * 0.5)
       );
-      puff.scale.y = 0.5;
-      propGroup.add(puff);
+      sprite.renderOrder = 4;
+      islandGroup.add(sprite);
     }
 
     waterfallLipWorld = new THREE.Vector3(spec.x + lx, spec.y, spec.z + lz);
@@ -868,18 +1762,31 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
   const disposables = { geoms: [] as THREE.BufferGeometry[], mats: [] as THREE.Material[] };
   const trackSamples: TrackFrame[] = sampleTrackArray(320);
 
+  const islandPbr = createIslandDetailPBR();
+  const barkPbr = createBroadleafBarkPBR();
+  const leafTexOak = createLeafClusterTexture('oak', 9012);
+  const leafTexGinkgo = createLeafClusterTexture('ginkgo', 9487);
+  const grassTex = createGrassTuftTexture();
+  const mistTex = createSoftRadialTexture(false);
+  const pollenTex = createSoftRadialTexture(true);
+
   const islandMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.9,
+    normalMap: islandPbr.normalMap,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughnessMap: islandPbr.roughnessMap,
+    roughness: 1.0,
     metalness: 0.02,
-    flatShading: true,
+    flatShading: false,
   });
   const waterfallMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uDeepColor: { value: new THREE.Color(WATER_DEEP) },
       uBrightColor: { value: new THREE.Color(WATER_BRIGHT) },
-      uFoamColor: { value: new THREE.Color(0xf4fbff) },
+      uFoamColor: { value: new THREE.Color(FOAM) },
+      uFogColor: { value: new THREE.Color(DAYLIGHT.fogColor) },
+      uFogDensity: { value: DAYLIGHT.fogDensity },
     },
     vertexShader: WATERFALL_VERT,
     fragmentShader: WATERFALL_FRAG,
@@ -887,29 +1794,71 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const trunkMat = new THREE.MeshStandardMaterial({ color: TRUNK, roughness: 0.88, metalness: 0.02, flatShading: true });
-  const bareMat = new THREE.MeshStandardMaterial({ color: BARE, roughness: 0.9, metalness: 0.02, flatShading: true });
+  const mistSpriteMat = new THREE.SpriteMaterial({
+    map: mistTex,
+    color: 0xf0f9ff,
+    transparent: true,
+    opacity: 0.54,
+    depthWrite: false,
+  });
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(TRUNK).lerp(new THREE.Color(0xffffff), 0.35),
+    map: barkPbr.map,
+    normalMap: barkPbr.normalMap,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: barkPbr.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.02,
+    flatShading: false,
+  });
+  const bareMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(BARE).lerp(new THREE.Color(0xd2cfc7), 0.45),
+    map: barkPbr.map,
+    normalMap: barkPbr.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: barkPbr.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.02,
+    flatShading: false,
+  });
   const canopyMats = CANOPY.map(
-    (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.84, metalness: 0.02, flatShading: true })
+    (color, idx) =>
+      new THREE.MeshStandardMaterial({
+        color,
+        map: idx % 2 === 0 ? leafTexGinkgo : leafTexOak,
+        vertexColors: true,
+        alphaTest: 0.4,
+        side: THREE.DoubleSide,
+        roughness: 0.72,
+        metalness: 0.02,
+        flatShading: false,
+      })
   );
+  const grassMat = new THREE.MeshStandardMaterial({
+    map: grassTex,
+    vertexColors: true,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.85,
+    metalness: 0.0,
+    flatShading: false,
+  });
   const boulderMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.92,
+    normalMap: islandPbr.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: islandPbr.roughnessMap,
+    roughness: 1.0,
     metalness: 0.02,
-    flatShading: true,
+    flatShading: false,
   });
   const cloudMat = new THREE.MeshLambertMaterial({
     color: CLOUD,
-    flatShading: true,
-  });
-  const foamMat = new THREE.MeshLambertMaterial({
-    color: FOAM,
-    flatShading: true,
-    transparent: true,
-    opacity: 0.88,
+    vertexColors: true,
+    flatShading: false,
   });
   const propBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  disposables.mats.push(islandMat, waterfallMat, trunkMat, bareMat, ...canopyMats, boulderMat, cloudMat, foamMat);
+  disposables.mats.push(islandMat, waterfallMat, mistSpriteMat, trunkMat, bareMat, ...canopyMats, grassMat, boulderMat, cloudMat);
 
   const heroSpecs: IslandSpec[] = [
     {
@@ -1016,13 +1965,15 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         spec,
         islandMat,
         waterfallMat,
-        foamMat,
+        mistSpriteMat,
         trunkMat,
         bareMat,
         canopyMats,
         boulderMat,
+        grassMat,
         propBuckets,
-        disposables
+        disposables,
+        isMobile
       ).group
     );
   }
@@ -1066,13 +2017,15 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         },
         islandMat,
         waterfallMat,
-        foamMat,
+        mistSpriteMat,
         trunkMat,
         bareMat,
         canopyMats,
         boulderMat,
+        grassMat,
         propBuckets,
-        disposables
+        disposables,
+        isMobile
       ).group
     );
     midPlaced++;
@@ -1101,21 +2054,25 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
         },
         islandMat,
         waterfallMat,
-        foamMat,
+        mistSpriteMat,
         trunkMat,
         bareMat,
         canopyMats,
         boulderMat,
+        grassMat,
         propBuckets,
-        disposables
+        disposables,
+        isMobile
       ).group
     );
   }
 
-  // Emit one merged draw call per shared prop material (trees, canopies, bare branches, boulders, foam)
+  // Emit one merged draw call per shared prop material (bark, ginkgo/oak canopies, grass tufts, boulders)
   for (const [mat, parts] of propBuckets.entries()) {
-    const needsColor = mat === boulderMat || mat === islandMat;
-    const merged = mergeNormalized(parts, needsColor);
+    const isCanopy = canopyMats.includes(mat as THREE.MeshStandardMaterial);
+    const needsColor = mat === boulderMat || mat === islandMat || mat === grassMat || isCanopy;
+    const needsUv = mat === boulderMat || mat === islandMat || mat === trunkMat || mat === bareMat || mat === grassMat || isCanopy;
+    const merged = mergeNormalized(parts, needsColor, needsUv);
     if (!merged) continue;
     disposables.geoms.push(merged);
     const batchMesh = new THREE.Mesh(merged, mat);
@@ -1130,7 +2087,7 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     const band = i % 3;
     const angle = rng() * Math.PI * 2;
     const dist = band === 0 ? range(rng, 80 * S, 640 * S) : band === 1 ? range(rng, 220 * S, 780 * S) : range(rng, 120 * S, 560 * S);
-    const cloud = createCloud(range(rng, band === 2 ? 42 : 26, band === 2 ? 70 : 48) * S, rng, cloudMat);
+    const cloud = createCloud(range(rng, band === 2 ? 42 : 26, band === 2 ? 70 : 48) * S, rng, cloudMat, isMobile);
     let cx = Math.cos(angle) * dist;
     let cz = Math.sin(angle) * dist - 20 * S;
     const cy = band === 0 ? range(rng, -150 * S, -96 * S) : band === 1 ? range(rng, 96 * S, 176 * S) : range(rng, -188 * S, -158 * S);
@@ -1148,35 +2105,147 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     cloudEntries.push({ obj: cloud, baseX: cx, speed: range(rng, 0.8, 2.2) });
   }
 
-  const seaGeo = toFlat(new THREE.CircleGeometry(980 * S, 28));
+  // Seamless animated billowing fBM cloud sea plane (replaces sharp-edged faceted circle)
+  const seaRadius = 1120 * S;
+  const seaGeo = new THREE.PlaneGeometry(seaRadius * 2, seaRadius * 2, 1, 1);
   seaGeo.rotateX(-Math.PI / 2);
-  const seaPos = seaGeo.getAttribute('position');
-  for (let i = 0; i < seaPos.count; i++) {
-    const x = seaPos.getX(i);
-    const z = seaPos.getZ(i);
-    seaPos.setY(i, fbm2D(x * 0.004, z * 0.004, 3, 9101) * 22 * S);
-  }
-  seaGeo.computeVertexNormals();
   disposables.geoms.push(seaGeo);
-  const seaMat = new THREE.MeshStandardMaterial({
-    color: 0xc5deec,
-    roughness: 0.98,
-    metalness: 0,
-    flatShading: true,
+  const seaMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uLitColor: { value: new THREE.Color(0xf8fcff) },
+      uShadowColor: { value: new THREE.Color(0x9bc4df) },
+      uFogColor: { value: new THREE.Color(DAYLIGHT.fogColor) },
+      uFogDensity: { value: DAYLIGHT.fogDensity },
+      uMaxRadius: { value: seaRadius },
+    },
+    vertexShader: CLOUD_SEA_VERT,
+    fragmentShader: CLOUD_SEA_FRAG,
     transparent: true,
-    opacity: 0.42,
+    depthWrite: false,
   });
   disposables.mats.push(seaMat);
   const seaMesh = new THREE.Mesh(seaGeo, seaMat);
-  seaMesh.position.set(0, -196 * S, -20 * S);
+  seaMesh.position.set(0, -182 * S, -20 * S);
   seaMesh.name = 'CloudSeaFloor';
   group.add(seaMesh);
 
+  // Delicate soaring white sky birds lazily gliding around the hero floating islands (nose-first +Z)
+  const birdMat = new THREE.MeshStandardMaterial({
+    color: 0xf7fbff,
+    roughness: 0.72,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const birdBodyGeom = new THREE.ConeGeometry(0.42, 2.4, 6);
+  birdBodyGeom.rotateX(Math.PI * 0.5);
+  const rWingShape = new THREE.Shape();
+  rWingShape.moveTo(0, 0.55);
+  rWingShape.quadraticCurveTo(1.8, 0.78, 3.6, -0.35);
+  rWingShape.quadraticCurveTo(1.9, -0.55, 0, -0.62);
+  rWingShape.closePath();
+  const rWingGeom = new THREE.ShapeGeometry(rWingShape, 6);
+  rWingGeom.rotateX(Math.PI * 0.5);
+  const lWingShape = new THREE.Shape();
+  lWingShape.moveTo(0, 0.55);
+  lWingShape.quadraticCurveTo(-1.8, 0.78, -3.6, -0.35);
+  lWingShape.quadraticCurveTo(-1.9, -0.55, 0, -0.62);
+  lWingShape.closePath();
+  const lWingGeom = new THREE.ShapeGeometry(lWingShape, 6);
+  lWingGeom.rotateX(Math.PI * 0.5);
+  disposables.geoms.push(birdBodyGeom, rWingGeom, lWingGeom);
+  disposables.mats.push(birdMat);
+
+  interface SkyBird {
+    root: THREE.Group;
+    leftW: THREE.Mesh;
+    rightW: THREE.Mesh;
+    centerX: number;
+    centerZ: number;
+    baseY: number;
+    rad: number;
+    speed: number;
+    phase: number;
+    flapFreq: number;
+  }
+  const birds: SkyBird[] = [];
+  const birdCount = isMobile ? 8 : 14;
+  for (let i = 0; i < birdCount; i++) {
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(birdBodyGeom, birdMat));
+    const rightW = new THREE.Mesh(rWingGeom, birdMat);
+    const leftW = new THREE.Mesh(lWingGeom, birdMat);
+    root.add(rightW, leftW);
+    const sc = range(rng, 1.35, 2.35);
+    root.scale.setScalar(sc);
+    const anchor = heroSpecs[i % 3];
+    group.add(root);
+    birds.push({
+      root,
+      leftW,
+      rightW,
+      centerX: anchor.x + range(rng, -40, 40),
+      centerZ: anchor.z + range(rng, -40, 40),
+      baseY: anchor.y + range(rng, 42, 118) * S,
+      rad: range(rng, 58, 138) * S,
+      speed: range(rng, 0.14, 0.26) * (i % 2 === 0 ? 1 : -1),
+      phase: rng() * Math.PI * 2,
+      flapFreq: range(rng, 2.2, 3.4),
+    });
+  }
+
+  // Soft sunlit floating pollen/mist motes
+  const moteCount = isMobile ? 110 : 210;
+  const mPos = new Float32Array(moteCount * 3);
+  const mRand = createSeededRandom(7731);
+  for (let i = 0; i < moteCount; i++) {
+    mPos[i * 3] = (mRand() - 0.5) * 620 * S;
+    mPos[i * 3 + 1] = -40 * S + mRand() * 175 * S;
+    mPos[i * 3 + 2] = (mRand() - 0.5) * 620 * S - 20 * S;
+  }
+  const moteGeom = new THREE.BufferGeometry();
+  moteGeom.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
+  const moteMat = new THREE.PointsMaterial({
+    size: 4.8 * S,
+    map: pollenTex,
+    color: 0xfff8dc,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.44,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  disposables.geoms.push(moteGeom);
+  disposables.mats.push(moteMat);
+  const pollenMotes = new THREE.Points(moteGeom, moteMat);
+  pollenMotes.name = 'AetherPollenMotes';
+  group.add(pollenMotes);
+
   const update = (time: number) => {
     waterfallMat.uniforms.uTime.value = time;
+    seaMat.uniforms.uTime.value = time;
+    pollenMotes.rotation.y = time * 0.009;
+    pollenMotes.position.y = Math.sin(time * 0.35) * 5;
     for (let i = 0; i < cloudEntries.length; i++) {
       const c = cloudEntries[i];
       c.obj.position.x = c.baseX + Math.sin(time * 0.045 * c.speed + i * 1.7) * 22;
+    }
+    for (let i = 0; i < birds.length; i++) {
+      const b = birds[i];
+      const ang = b.phase + time * b.speed;
+      const x = b.centerX + Math.cos(ang) * b.rad;
+      const z = b.centerZ + Math.sin(ang) * b.rad;
+      const y = b.baseY + Math.sin(time * 0.55 + b.phase) * 9;
+      const vx = -Math.sin(ang) * b.speed;
+      const vz = Math.cos(ang) * b.speed;
+      b.root.position.set(x, y, z);
+      b.root.rotation.set(0, Math.atan2(vx, vz), Math.sign(b.speed) * 0.18);
+      // Graceful slow gliding with occasional gentle wingbeats
+      const glideCycle = Math.sin(time * 0.35 + b.phase);
+      const flapAmp = glideCycle > 0.25 ? 0.36 : 0.06;
+      const flap = Math.sin(time * b.flapFreq + b.phase) * flapAmp + 0.08;
+      b.rightW.rotation.z = flap;
+      b.leftW.rotation.z = -flap;
     }
   };
 
@@ -1218,6 +2287,13 @@ export function buildWorldEnvironment(options?: { isMobile?: boolean }): WorldBu
     anchors,
     update,
     dispose: () => {
+      islandPbr.dispose();
+      barkPbr.dispose();
+      leafTexOak.dispose();
+      leafTexGinkgo.dispose();
+      grassTex.dispose();
+      mistTex.dispose();
+      pollenTex.dispose();
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry?.dispose();

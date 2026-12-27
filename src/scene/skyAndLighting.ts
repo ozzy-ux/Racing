@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { WORLD_SCALE } from './trackMath';
 
 export interface DaylightConfig {
@@ -70,8 +69,36 @@ const SKY_FRAG = `
   uniform vec3 uSunColor;
   uniform vec3 uSunDir;
   uniform float uSunSize;
+  uniform float uTime;
 
   varying vec3 vWorldDir;
+
+  float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 3; i++) {
+      v += a * noise(p);
+      p = rot * p * 2.04;
+      a *= 0.5;
+    }
+    return v;
+  }
 
   void main() {
     vec3 d = normalize(vWorldDir);
@@ -90,12 +117,31 @@ const SKY_FRAG = `
 
     vec3 sd = normalize(uSunDir);
     float sunDot = max(0.0, dot(d, sd));
-    float halo = pow(sunDot, 12.0) * 0.28 + pow(sunDot, 72.0) * 0.32;
+    float halo = pow(sunDot, 7.0) * 0.28 + pow(sunDot, 42.0) * 0.42;
     col += uSunColor * halo;
 
     float discDist = length(d - sd);
-    float disc = 1.0 - smoothstep(uSunSize * 0.82, uSunSize * 1.08, discDist);
-    col = mix(col, uSunColor * 1.2, disc);
+    float disc = 1.0 - smoothstep(uSunSize * 0.78, uSunSize * 1.12, discDist);
+    col = mix(col, uSunColor * 1.35, disc);
+
+    // Subtle sunlit high-altitude cirrus wisps + drifting horizon cumulus bank
+    if (y > 0.015) {
+      vec2 cirrusUv = d.xz / (y + 0.24) * 1.55 + vec2(uTime * 0.0045, -uTime * 0.002);
+      float cirrus = fbm(cirrusUv * vec2(1.4, 2.2));
+      float cirrusMask = smoothstep(0.46, 0.82, cirrus) * smoothstep(0.04, 0.22, y) * (1.0 - smoothstep(0.58, 0.94, y));
+      vec3 cirrusCol = mix(vec3(0.92, 0.96, 1.0), uSunColor * 1.08, pow(sunDot, 3.0) * 0.65);
+      col = mix(col, cirrusCol, cirrusMask * 0.34);
+
+      // Soft horizon cumulus band framing the distant archipelago
+      float az = atan(d.x, d.z);
+      vec2 cumUv = vec2(az * 2.8 + uTime * 0.003, y * 11.5);
+      float cum = fbm(cumUv + vec2(1.7, 0.4));
+      float cumBand = smoothstep(0.48, 0.78, cum) * smoothstep(0.01, 0.06, y) * (1.0 - smoothstep(0.11, 0.24, y));
+      vec3 cumShadow = mix(vec3(0.68, 0.83, 0.94), vec3(0.84, 0.91, 0.97), 0.5);
+      vec3 cumLit = mix(vec3(0.98, 0.99, 1.0), uSunColor * 1.06, pow(sunDot, 2.4) * 0.55);
+      vec3 cumCol = mix(cumShadow, cumLit, smoothstep(0.04, 0.14, y));
+      col = mix(col, cumCol, cumBand * 0.52);
+    }
 
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
@@ -121,6 +167,7 @@ export function createSkyAndLighting(
       uSunColor: { value: new THREE.Color(m.sunColor) },
       uSunDir: { value: new THREE.Vector3(...m.sunDir).normalize() },
       uSunSize: { value: m.sunSize },
+      uTime: { value: 0 },
     },
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
@@ -147,15 +194,32 @@ export function createSkyAndLighting(
   rimLight.position.set(-m.sunDir[0] * 360, 140, -m.sunDir[2] * 360);
   scene.add(rimLight);
 
+  // Bake sunlit sky-dome PMREM reflections directly (replaces indoor RoomEnvironment)
   let envTarget: THREE.WebGLRenderTarget | null = null;
   if (!skipEnvironment) {
+    const envScene = new THREE.Scene();
+    const envSphereGeom = new THREE.SphereGeometry(50, 32, 20);
+    const envSphere = new THREE.Mesh(envSphereGeom, skyMat);
+    envScene.add(envSphere);
+
+    // Subtle warm sunlit meadow/timber bounce from below so underside metals stay lively
+    const groundBounceGeom = new THREE.CircleGeometry(42, 20);
+    groundBounceGeom.rotateX(-Math.PI * 0.5);
+    const groundBounceMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xcab490).multiplyScalar(0.55),
+    });
+    const groundBounce = new THREE.Mesh(groundBounceGeom, groundBounceMat);
+    groundBounce.position.y = -24;
+    envScene.add(groundBounce);
+
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    envTarget = pmremGenerator.fromScene(envScene, 0.025);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.48;
-    roomEnv.dispose();
+    scene.environmentIntensity = 0.62;
     pmremGenerator.dispose();
+    envSphereGeom.dispose();
+    groundBounceGeom.dispose();
+    groundBounceMat.dispose();
   }
 
   renderer.toneMappingExposure = m.exposure;
@@ -166,7 +230,9 @@ export function createSkyAndLighting(
     hemiLight,
     rimLight,
     fog,
-    update: () => {},
+    update: (time: number) => {
+      skyMat.uniforms.uTime.value = time;
+    },
     dispose: () => {
       scene.environment = null;
       envTarget?.dispose();
