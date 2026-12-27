@@ -1,8 +1,10 @@
 import { memo } from 'react';
 import { ChevronDown, ChevronUp, Compass, Pause, Play, Warehouse } from 'lucide-react';
 import { CameraMode } from '../scene/SkyTrackViewport';
+import { ArenaId } from '../scene/trackMath';
 
 interface ControlDockProps {
+  arenaId: ArenaId;
   cameraMode: CameraMode;
   isPlaying: boolean;
   autoTour: boolean;
@@ -10,6 +12,7 @@ interface ControlDockProps {
   distanceMeters: number;
   totalLengthMeters: number;
   collapsed: boolean;
+  onArenaChange: (arena: ArenaId) => void;
   onCameraModeChange: (mode: CameraMode) => void;
   onTogglePlay: () => void;
   onToggleAutoTour: () => void;
@@ -18,16 +21,19 @@ interface ControlDockProps {
   onToggleCollapsed: () => void;
 }
 
-const CAMERA_ITEMS: Array<{ id: CameraMode; label: string }> = [
-  { id: 'drive', label: 'Drive' },
-  { id: 'overview', label: 'Overview' },
-  { id: 'flythrough', label: 'Flythrough' },
-  { id: 'overpass', label: 'Overpass' },
-  { id: 'arch', label: 'Arch' },
-  { id: 'waterfall', label: 'Waterfall' },
-];
+function getCameraItems(arenaId: ArenaId): Array<{ id: CameraMode; label: string }> {
+  return [
+    { id: 'drive', label: 'Drive' },
+    { id: 'overview', label: 'Overview' },
+    { id: 'flythrough', label: 'Flythrough' },
+    { id: 'overpass', label: arenaId === 'canyon' ? 'Helix' : 'Overpass' },
+    { id: 'arch', label: arenaId === 'canyon' ? 'Switch' : 'Arch' },
+    { id: 'waterfall', label: arenaId === 'canyon' ? 'Hairpin' : 'Waterfall' },
+  ];
+}
 
 export const ControlDock = memo(function ControlDock({
+  arenaId,
   cameraMode,
   isPlaying,
   autoTour,
@@ -35,6 +41,7 @@ export const ControlDock = memo(function ControlDock({
   distanceMeters,
   totalLengthMeters,
   collapsed,
+  onArenaChange,
   onCameraModeChange,
   onTogglePlay,
   onToggleAutoTour,
@@ -43,6 +50,7 @@ export const ControlDock = memo(function ControlDock({
   onToggleCollapsed,
 }: ControlDockProps) {
   const showScrubber = cameraMode === 'flythrough';
+  const cameraItems = getCameraItems(arenaId);
 
   return (
     <div
@@ -81,7 +89,7 @@ export const ControlDock = memo(function ControlDock({
             aria-label="Camera views"
             className="flex shrink-0 items-center gap-1"
           >
-            {CAMERA_ITEMS.map((item) => {
+            {cameraItems.map((item) => {
               const active = cameraMode === item.id;
               return (
                 <button
@@ -96,6 +104,33 @@ export const ControlDock = memo(function ControlDock({
                   }`}
                 >
                   {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Track arena"
+            className="flex shrink-0 items-center gap-0.5 rounded-lg border border-white/12 bg-white/[0.04] p-0.5"
+          >
+            {(['aether', 'canyon'] as const).map((id) => {
+              const active = arenaId === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onArenaChange(id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ${
+                    active
+                      ? id === 'canyon'
+                        ? 'bg-amber-400 text-[#071022]'
+                        : 'bg-cyan-400 text-[#071022]'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {id === 'canyon' ? 'Canyon' : 'Aether'}
                 </button>
               );
             })}

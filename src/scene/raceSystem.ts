@@ -1,10 +1,12 @@
 import {
-  BOOST_PADS,
-  getTrackRampOffsetAt,
+  getActiveBoostPads,
+  getActiveTrackGap,
+  getActiveTrackSplit,
+  getTrackSplitProfileAt,
+  getTrackSurfaceOffsetAt,
   getTrackWidthAt,
   isInTrackGap,
   sampleTrackAt,
-  TRACK_GAP_JUMP,
 } from './trackMath';
 import { DRIVE_CONSTANTS } from './drivePhysics';
 
@@ -355,9 +357,10 @@ export function stepAiRacer(
   }
 
   // Target upcoming boost pads aggressively
+  const activePads = getActiveBoostPads();
   const padLookAheadT = 58 / Math.max(1, totalLengthMeters);
-  for (let i = 0; i < BOOST_PADS.length; i++) {
-    const pad = BOOST_PADS[i];
+  for (let i = 0; i < activePads.length; i++) {
+    const pad = activePads[i];
     const dtAhead = wrappedDeltaT(ai.t, pad.t);
     if (dtAhead > 0 && dtAhead < padLookAheadT) {
       ai.targetLateral = pad.lateralCenter;
@@ -398,10 +401,32 @@ export function stepAiRacer(
     }
   }
 
-  // Line up near center when approaching the skybridge jump ramp
-  const dtToJump = wrappedDeltaT(ai.t, TRACK_GAP_JUMP.rampStartT);
-  if (dtToJump > 0 && dtToJump < 38 / Math.max(1, totalLengthMeters)) {
-    ai.targetLateral *= 0.4;
+  // Choose left (safe lower) or right (upper boost) lane on forked split sectors
+  const activeSplit = getActiveTrackSplit();
+  const splitProfile = getTrackSplitProfileAt(ai.t);
+  if (activeSplit) {
+    const dtToFork = wrappedDeltaT(ai.t, activeSplit.startT);
+    const inForkZone =
+      (dtToFork >= 0 && dtToFork < 0.03) ||
+      (ai.t >= activeSplit.startT && ai.t <= activeSplit.medianEndT);
+    if (inForkZone) {
+      const preferredSign = (ai.id.charCodeAt(ai.id.length - 1) % 2 === 0) ? 1 : -1;
+      if (splitProfile?.medianActive) {
+        const committed = ai.lateral >= 0 ? 1 : -1;
+        ai.targetLateral = committed * 9.2;
+      } else {
+        ai.targetLateral = preferredSign * 9.2;
+      }
+    }
+  }
+
+  // Line up near center when approaching a skybridge / crest jump ramp
+  const activeGap = getActiveTrackGap();
+  if (activeGap) {
+    const dtToJump = wrappedDeltaT(ai.t, activeGap.rampStartT);
+    if (dtToJump > 0 && dtToJump < 46 / Math.max(1, totalLengthMeters)) {
+      ai.targetLateral *= 0.3;
+    }
   }
 
   ai.targetLateral = Math.max(-maxLat, Math.min(maxLat, ai.targetLateral));
@@ -420,7 +445,15 @@ export function stepAiRacer(
   }
   ai.bumpLatVel = bumpLatVel;
   const totalLatVel = steerLatVel + bumpLatVel;
+  const prevAiLat = ai.lateral;
   ai.lateral = Math.max(-maxLat, Math.min(maxLat, ai.lateral + totalLatVel * dt));
+
+  if (splitProfile && splitProfile.medianActive && !ai.airborne) {
+    const laneLimit = splitProfile.medianHalfWidth + 1.05;
+    if (Math.abs(ai.lateral) < laneLimit) {
+      ai.lateral = (prevAiLat >= 0 ? 1 : -1) * laneLimit;
+    }
+  }
 
   // If shoved solidly against the track wall, bounce off slightly & scrub speed
   if ((ai.lateral === maxLat && bumpLatVel > 2.5) || (ai.lateral === -maxLat && bumpLatVel < -2.5)) {
@@ -454,8 +487,8 @@ export function stepAiRacer(
 
   // Check boost pad overlap for AI too
   if (!ai.airborne && ai.padCooldown <= 0 && ai.speed > 6) {
-    for (let i = 0; i < BOOST_PADS.length; i++) {
-      const pad = BOOST_PADS[i];
+    for (let i = 0; i < activePads.length; i++) {
+      const pad = activePads[i];
       if (Math.abs(wrappedDeltaT(ai.t, pad.t)) <= (pad.lengthMeters * 0.5 + 1.5) / totalLengthMeters) {
         if (Math.abs(ai.lateral - pad.lateralCenter) <= pad.widthMeters * 0.5 + 1.0) {
           ai.boostTimer = Math.max(ai.boostTimer, 1.35);
@@ -472,17 +505,17 @@ export function stepAiRacer(
   ai.t = ((ai.t + dT) % 1 + 1) % 1;
   ai.lapProgress += dT;
 
-  // AI skybridge ramp jump arc so rivals fly cleanly across the chasm
-  if (!ai.airborne && prevT <= TRACK_GAP_JUMP.gapStartT && ai.t > TRACK_GAP_JUMP.gapStartT && dT > 0) {
+  // AI skybridge ramp jump arc so rivals fly cleanly across the chasm when arena has one
+  if (activeGap && !ai.airborne && prevT <= activeGap.gapStartT && ai.t > activeGap.gapStartT && dT > 0) {
     ai.airborne = true;
-    ai.airHeight = TRACK_GAP_JUMP.rampHeightMeters;
+    ai.airHeight = activeGap.rampHeightMeters;
     ai.airVelY = Math.max(11.0, Math.min(15.2, ai.speed * 0.16 + 2.2));
   }
   if (ai.airborne) {
     ai.airVelY = (ai.airVelY ?? 0) - DRIVE_CONSTANTS.JUMP_GRAVITY * dt;
     ai.airHeight = (ai.airHeight ?? 0) + ai.airVelY * dt;
     if (!isInTrackGap(ai.t)) {
-      const groundH = getTrackRampOffsetAt(ai.t);
+      const groundH = getTrackSurfaceOffsetAt(ai.t, ai.lateral);
       if (ai.airHeight <= groundH) {
         ai.airHeight = groundH;
         ai.airVelY = 0;
@@ -490,7 +523,7 @@ export function stepAiRacer(
       }
     }
   } else {
-    ai.airHeight = getTrackRampOffsetAt(ai.t);
+    ai.airHeight = getTrackSurfaceOffsetAt(ai.t, ai.lateral);
   }
 
   const finishT = DRIVE_CONSTANTS.FINISH_T;

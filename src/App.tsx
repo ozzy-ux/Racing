@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SkyTrackViewport, DriveTelemetry, PowerUpActions, CameraMode } from './scene/SkyTrackViewport';
-import { getTrackMetadata } from './scene/trackMath';
+import { ArenaId, getArenaDisplayName, getTrackMetadata, setActiveArena } from './scene/trackMath';
 import { DriveInput } from './scene/drivePhysics';
 import { ControlDock } from './components/ControlDock';
 import { DriveHud } from './components/DriveHud';
 import { GarageModal } from './components/GarageModal';
 import { LandscapeGuard } from './components/LandscapeGuard';
 import { DEFAULT_PLAYER_VEHICLE_ID, isValidRacerId } from './scene/driftVehicles';
+
+function readInitialArena(): ArenaId {
+  if (typeof window === 'undefined') return 'aether';
+  const param = new URLSearchParams(window.location.search).get('arena');
+  if (param === 'canyon' || param === 'aether') return param;
+  try {
+    const stored = window.localStorage.getItem('aether_circuit_arena_id');
+    if (stored === 'canyon' || stored === 'aether') return stored;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'aether';
+}
 
 function readInitialCamera(): CameraMode {
   if (typeof window === 'undefined') return 'drive';
@@ -86,7 +99,13 @@ const INITIAL_TELEMETRY: DriveTelemetry = {
 };
 
 export default function App() {
-  const trackMeta = useMemo(() => getTrackMetadata(), []);
+  const [arenaId, setArenaId] = useState<ArenaId>(() => {
+    const initial = readInitialArena();
+    setActiveArena(initial);
+    return initial;
+  });
+  setActiveArena(arenaId);
+  const trackMeta = useMemo(() => getTrackMetadata(arenaId), [arenaId]);
   const [cameraMode, setCameraMode] = useState<CameraMode>(readInitialCamera);
   const [driverId, setDriverId] = useState<string>(readInitialDriver);
   const [paintByVehicle, setPaintByVehicle] = useState<Record<string, string>>(readInitialPaints);
@@ -109,6 +128,20 @@ export default function App() {
     }
   });
   const [telemetry, setTelemetry] = useState<DriveTelemetry>(INITIAL_TELEMETRY);
+
+  const handleSelectArena = useCallback((nextArena: ArenaId) => {
+    setActiveArena(nextArena);
+    setArenaId(nextArena);
+    setTelemetry(INITIAL_TELEMETRY);
+    setProgressT(0.015);
+    setDistanceMeters(0.015 * getTrackMetadata(nextArena).totalLengthMeters);
+    setScrubTarget(null);
+    try {
+      window.localStorage.setItem('aether_circuit_arena_id', nextArena);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   const handleSelectDriver = useCallback((id: string) => {
     setDriverId(id);
@@ -167,10 +200,11 @@ export default function App() {
 
   // Sync key state attributes to body for accessible/automated state checks
   useEffect(() => {
+    document.body.dataset.arena = arenaId;
     document.body.dataset.cameraMode = cameraMode;
     document.body.dataset.driver = driverId;
     document.body.dataset.trackLength = String(Math.round(trackMeta.totalLengthMeters));
-  }, [cameraMode, driverId, trackMeta.totalLengthMeters]);
+  }, [arenaId, cameraMode, driverId, trackMeta.totalLengthMeters]);
 
   const handleReset = useCallback(() => {
     setResetCounter((c) => c + 1);
@@ -266,6 +300,7 @@ export default function App() {
     <main className="relative h-screen w-screen overflow-hidden bg-[#090d1e]">
       {/* Isolated Full-Viewport 3D WebGL Canvas */}
       <SkyTrackViewport
+        arenaId={arenaId}
         cameraMode={cameraMode}
         driverId={driverId}
         paintColor={paintByVehicle[driverId]}
@@ -285,12 +320,12 @@ export default function App() {
       {/* Minimal Top-Left Display Title & Unboxed Track Specs */}
       <header className="pointer-events-none fixed left-4 top-4 z-10 max-w-sm pl-[env(safe-area-inset-left,0px)] sm:left-6 sm:top-5">
         <h1 className="hud-text-shadow font-display text-xl font-bold tracking-wide text-white sm:text-3xl">
-          Aether Circuit
+          {getArenaDisplayName(arenaId)}
         </h1>
         <p className="hud-text-shadow mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-100/95 sm:gap-2 sm:text-xs">
           <span className="font-mono-tabular">{kmLabel} km</span>
           <span aria-hidden="true">·</span>
-          <span>Low-Poly Sky Circuit</span>
+          <span>{arenaId === 'canyon' ? 'Road Preview' : 'Low-Poly Sky Circuit'}</span>
           <span aria-hidden="true">·</span>
           <span className="font-mono-tabular">{elevLabel}m elevation</span>
         </p>
@@ -306,6 +341,7 @@ export default function App() {
       {/* Driving HUD (Speedometer, Garage Button, Touch Controls, Reset) */}
       {cameraMode === 'drive' && (
         <DriveHud
+          arenaId={arenaId}
           telemetry={telemetry}
           driverId={driverId}
           paintColor={paintByVehicle[driverId]}
@@ -320,6 +356,7 @@ export default function App() {
 
       {/* Unified Collapsible Bottom Control Dock */}
       <ControlDock
+        arenaId={arenaId}
         cameraMode={cameraMode}
         isPlaying={isPlaying}
         autoTour={autoTour}
@@ -327,6 +364,7 @@ export default function App() {
         distanceMeters={distanceMeters}
         totalLengthMeters={trackMeta.totalLengthMeters}
         collapsed={dockCollapsed}
+        onArenaChange={handleSelectArena}
         onCameraModeChange={handleCameraModeChange}
         onTogglePlay={handleTogglePlay}
         onToggleAutoTour={handleToggleAutoTour}

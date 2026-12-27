@@ -138,3 +138,63 @@ test('turns have generous radius with zero pinched or folded inner shoulders', (
   );
 });
 
+test('space canyon arena satisfies distinct compact corkscrew & switchback invariants', async () => {
+  const { setActiveArena, getActiveTrackGap, getActiveTrackSplit, getActiveBoostPads } = await import('./trackMath');
+  try {
+    setActiveArena('canyon');
+    const meta = getTrackMetadata('canyon');
+    assert.ok(
+      meta.totalLengthMeters >= 2300 && meta.totalLengthMeters <= 2800,
+      `Expected compact Space Canyon ~2545m, got ${meta.totalLengthMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.minTrackWidthMeters >= 16.0 && meta.maxTrackWidthMeters <= 23.0,
+      `Expected taut technical width 16.5-22.5m, got ${meta.minTrackWidthMeters.toFixed(1)}..${meta.maxTrackWidthMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.elevationSpanMeters >= 115,
+      `Expected dramatic corkscrew elevation >= 115m, got ${meta.elevationSpanMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.cumulativeTurnDegrees >= 800,
+      `Expected high turn density >= 800 deg, got ${meta.cumulativeTurnDegrees.toFixed(1)} deg`
+    );
+    assert.equal(getActiveTrackGap(), null, 'Space Canyon must not duplicate Aether chasm jump');
+    assert.equal(getActiveTrackSplit(), null, 'Space Canyon split path removed');
+    assert.ok(getActiveBoostPads().length >= 5, 'Space Canyon should include boost pads');
+
+    const start = sampleTrackAt(0);
+    const end = sampleTrackAt(0.9999);
+    const posGap = Math.hypot(
+      start.position.x - end.position.x,
+      start.position.y - end.position.y,
+      start.position.z - end.position.z
+    );
+    assert.ok(posGap < 1.5, `Expected closed loop seam < 1.5m, got ${posGap.toFixed(3)}m`);
+
+    const N = 360;
+    const frames = sampleTrackArray(N);
+    let leftTurns = 0;
+    let rightTurns = 0;
+    for (let i = 0; i < N; i++) {
+      if (frames[i].curvature < -0.003) leftTurns++;
+      else if (frames[i].curvature > 0.003) rightTurns++;
+      for (let j = i + 25; j < N; j++) {
+        if (N - (j - i) < 25) continue;
+        const a = frames[i].position;
+        const b = frames[j].position;
+        const hDist = Math.hypot(a.x - b.x, a.z - b.z);
+        const vDist = Math.abs(a.y - b.y);
+        if (hDist < 28) {
+          assert.ok(
+            vDist >= 24,
+            `Helix clearance violation h=${hDist.toFixed(1)}m v=${vDist.toFixed(1)}m between ${i} and ${j}`
+          );
+        }
+      }
+    }
+    assert.ok(leftTurns >= N * 0.3 && rightTurns >= N * 0.3, `Expected balanced L/R turns, got L=${leftTurns} R=${rightTurns}`);
+  } finally {
+    setActiveArena('aether');
+  }
+});

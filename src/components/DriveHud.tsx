@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { DriveTelemetry, PowerUpActions } from '../scene/SkyTrackViewport';
+import { ArenaId } from '../scene/trackMath';
 import { DRIVE_CONSTANTS, DriveInput, getDriftTier } from '../scene/drivePhysics';
 import { getRacerMeta } from '../scene/driftVehicles';
 import {
@@ -29,6 +30,7 @@ import {
 import { TrackMinimap } from './TrackMinimap';
 
 interface DriveHudProps {
+  arenaId: ArenaId;
   telemetry: DriveTelemetry;
   driverId: string;
   paintColor?: string;
@@ -72,6 +74,7 @@ function formatLapTime(ms: number): string {
 const hexColor = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
 
 export function DriveHud({
+  arenaId,
   telemetry,
   driverId,
   paintColor,
@@ -308,8 +311,9 @@ export function DriveHud({
         )}
       </div>
 
-      {/* Compact Figure-8 Track Mini-Map with AI Rivals */}
+      {/* Compact Track Mini-Map with AI Rivals */}
       <TrackMinimap
+        arenaId={arenaId}
         progressT={telemetry.t}
         boosting={telemetry.boosting}
         isTouchDevice={isTouchDevice}

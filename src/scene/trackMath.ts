@@ -41,6 +41,26 @@ export interface TrackMetadata {
   landmarks: TrackLandmark[];
 }
 
+export type ArenaId = 'aether' | 'canyon';
+
+export interface TrackGapDef {
+  rampStartT: number;
+  gapStartT: number;
+  gapEndT: number;
+  landEndT: number;
+  rampHeightMeters: number;
+}
+
+export interface TrackSplitDef {
+  startT: number;
+  medianStartT: number;
+  medianEndT: number;
+  endT: number;
+  medianHalfWidth: number;
+  lowerDropMeters: number;
+  upperRiseMeters: number;
+}
+
 export const TRACK_WIDTH = 22; // Nominal reference road width (meters)
 export const TRACK_DECK_THICKNESS = 4.6;
 
@@ -48,7 +68,7 @@ export const TRACK_DECK_THICKNESS = 4.6;
  * Skybridge Gap Jump definition (shared by geometry builder, drive physics, and AI).
  * Leading boost pad launches racers off a rising lip straight over the lower underpass chasm.
  */
-export const TRACK_GAP_JUMP = {
+export const TRACK_GAP_JUMP: TrackGapDef = {
   rampStartT: 0.739,
   gapStartT: 0.7445,
   gapEndT: 0.755,
@@ -79,18 +99,42 @@ const WIDTH_PROFILE: readonly { t: number; width: number }[] = [
   { t: 0.945, width: 24.8 }, // Back onto Start/Finish straight
 ];
 
-export function getTrackWidthAt(tInput: number): number {
+/**
+ * Space Canyon Blind Crest Jump & Landing Drop (Mesa Ridge apex).
+ * Leading boost pad launches racers ~40-58m across a ~30m open chasm onto the downhill chute.
+ */
+export const CANYON_GAP_JUMP: TrackGapDef = {
+  rampStartT: 0.78,
+  gapStartT: 0.7865,
+  gapEndT: 0.796,
+  landEndT: 0.804,
+  rampHeightMeters: 2.8,
+};
+
+const CANYON_WIDTH_PROFILE: readonly { t: number; width: number }[] = [
+  { t: 0.0, width: 22.5 },   // Elevated Launch Straight (compact 6-kart grid)
+  { t: 0.1, width: 21.5 },   // Entering 360° Descending Glass Helix
+  { t: 0.22, width: 18.8 },  // Upper corkscrew spiral (tight banking!)
+  { t: 0.34, width: 17.6 },  // Deep helix plunging over lower deck
+  { t: 0.45, width: 18.0 },  // Exiting corkscrew into valley
+  { t: 0.56, width: 20.5 },  // Fast bottom sweep before hairpins
+  { t: 0.66, width: 16.8 },  // South Cliff Switchback 1 (tight right-to-left whip!)
+  { t: 0.78, width: 16.5 },  // Canyon Wall Switchback 2 (sharp counter-turn!)
+  { t: 0.89, width: 19.5 },  // Final climbing hairpin slingshot
+  { t: 0.96, width: 22.5 },  // Back onto elevated Launch Straight
+];
+
+function evalWidthProfile(profile: readonly { t: number; width: number }[], tInput: number): number {
   const t = wrapMod(tInput, 1);
-  const n = WIDTH_PROFILE.length;
+  const n = profile.length;
   for (let i = 0; i < n; i++) {
-    const a = WIDTH_PROFILE[i];
-    const b = WIDTH_PROFILE[(i + 1) % n];
+    const a = profile[i];
+    const b = profile[(i + 1) % n];
     const bT = i + 1 === n ? b.t + 1 : b.t;
     const tAdj = i + 1 === n && t < a.t ? t + 1 : t;
     if (tAdj >= a.t && tAdj <= bT) {
       const span = Math.max(1e-6, bT - a.t);
       const u = (tAdj - a.t) / span;
-      // Cosine ease for silky C1 width transitions
       const s = 0.5 - 0.5 * Math.cos(u * Math.PI);
       return a.width + (b.width - a.width) * s;
     }
@@ -98,24 +142,92 @@ export function getTrackWidthAt(tInput: number): number {
   return TRACK_WIDTH;
 }
 
-/**
- * Returns whether normalized parameter `t` lies inside the open gap of the skybridge jump.
- */
-export function isInTrackGap(tInput: number): boolean {
-  const t = wrapMod(tInput, 1);
-  return t > TRACK_GAP_JUMP.gapStartT && t < TRACK_GAP_JUMP.gapEndT;
+export function getTrackWidthAt(tInput: number): number {
+  return evalWidthProfile(getActiveSpec().widthProfile, tInput);
 }
 
 /**
- * Returns the vertical ramp offset (in meters along track normal) for the skybridge jump launch lip.
+ * Returns whether normalized parameter `t` lies inside an open deck gap on the active arena.
+ */
+export function isInTrackGap(tInput: number): boolean {
+  const gap = getActiveSpec().gapJump;
+  if (!gap) return false;
+  const t = wrapMod(tInput, 1);
+  return t > gap.gapStartT && t < gap.gapEndT;
+}
+
+/**
+ * Returns the vertical ramp offset (in meters along track normal) for the active arena's jump launch lip.
  */
 export function getTrackRampOffsetAt(tInput: number): number {
+  const gap = getActiveSpec().gapJump;
+  if (!gap) return 0;
   const t = wrapMod(tInput, 1);
-  const { rampStartT, gapStartT, rampHeightMeters } = TRACK_GAP_JUMP;
+  const { rampStartT, gapStartT, rampHeightMeters } = gap;
   if (t < rampStartT || t > gapStartT) return 0;
   const u = (t - rampStartT) / (gapStartT - rampStartT);
-  // Crisp upward launch curve (smooth entry, punchy lip)
   return rampHeightMeters * (u * u * (1.35 - 0.35 * u));
+}
+
+export interface TrackSplitProfile {
+  blend: number; // 0 outside split .. 1 full vertical/horizontal split
+  lowerY: number;
+  upperY: number;
+  medianActive: boolean;
+  medianHalfWidth: number;
+}
+
+function smoothstep01(u: number): number {
+  const c = Math.max(0, Math.min(1, u));
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Returns the active split-deck profile at parameter `t`, or null when outside a split sector.
+ */
+export function getTrackSplitProfileAt(tInput: number): TrackSplitProfile | null {
+  const split = getActiveSpec().splitPath;
+  if (!split) return null;
+  const t = wrapMod(tInput, 1);
+  if (t < split.startT || t > split.endT) return null;
+
+  let blend = 1;
+  if (t < split.medianStartT) {
+    blend = smoothstep01((t - split.startT) / Math.max(1e-5, split.medianStartT - split.startT));
+  } else if (t > split.medianEndT) {
+    blend = smoothstep01((split.endT - t) / Math.max(1e-5, split.endT - split.medianEndT));
+  }
+
+  return {
+    blend,
+    lowerY: split.lowerDropMeters * blend,
+    upperY: split.upperRiseMeters * blend,
+    medianActive: t >= split.medianStartT && t <= split.medianEndT,
+    medianHalfWidth: split.medianHalfWidth,
+  };
+}
+
+/**
+ * Returns the vertical deck split offset (m along track normal) for a given (t, lateral).
+ * Left side (lateral < 0) rides the Lower Safe Deck; right side (lateral > 0) climbs the Upper Boost Deck.
+ */
+export function getTrackSplitOffsetAt(tInput: number, lateral: number): number {
+  const profile = getTrackSplitProfileAt(tInput);
+  if (!profile) return 0;
+  if (profile.medianActive) {
+    return lateral >= 0 ? profile.upperY : profile.lowerY;
+  }
+  // Smooth fork entry/rejoin cross-slope transition between centerline and committed lane
+  const laneSign = Math.max(-1, Math.min(1, lateral / 3.2));
+  const w = laneSign * 0.5 + 0.5;
+  return profile.lowerY + (profile.upperY - profile.lowerY) * w;
+}
+
+/**
+ * Combined vertical road surface offset (ramp jump lip + high/low split deck elevation).
+ */
+export function getTrackSurfaceOffsetAt(tInput: number, lateral: number): number {
+  return getTrackRampOffsetAt(tInput) + getTrackSplitOffsetAt(tInput, lateral);
 }
 
 export function getLateralBounds(width: number): { halfWidth: number; maxLateral: number; fallOffLateral: number } {
@@ -194,6 +306,48 @@ const CONTROL_POINTS: readonly Vec3[] = [
   { x: -202, y: 28, z: 182 },
 ];
 
+export const CANYON_BOOST_PADS: readonly BoostPadDef[] = [
+  { id: 'canyon_pad_launch', t: 0.088, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
+  { id: 'canyon_pad_helix_mid', t: 0.265, lengthMeters: 20, lateralCenter: 2.5, widthMeters: 6.8 },
+  { id: 'canyon_pad_helix_exit', t: 0.47, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.2 },
+  { id: 'canyon_pad_switch_mid', t: 0.68, lengthMeters: 18, lateralCenter: 0, widthMeters: 6.4 },
+  { id: 'canyon_pad_final', t: 0.942, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
+];
+
+/**
+ * Arena #2 ("Space Canyon"): Tight Technical Corkscrew & Switchback Glass Canyon (~2.5 km).
+ * Completely distinct driving skill from Aether Circuit (no figure-8, no chasm jump):
+ * - Elevated launch straight -> true 360° descending glass helix corkscrew (stacked 100m+ vertically!)
+ * - Balanced LEFT/RIGHT alpine switchback hairpins demanding late braking & Tier-1/Tier-2 drift chains
+ * - See-through tinted glass road with flush open edges (zero fake fences)
+ */
+const CANYON_CONTROL_POINTS: readonly Vec3[] = [
+  // Launch straight (+X along z=130, y=54)
+  { x: -85, y: 54, z: 130 },
+  { x: 0, y: 54, z: 130 },
+  { x: 95, y: 54, z: 130 },
+
+  // 360° Descending Glass Helix Corkscrew (LEFT-handed plunging spiral, zero collision!)
+  { x: 200, y: 46, z: 85 },
+  { x: 235, y: 26, z: -8 },
+  { x: 188, y: 4, z: -92 },
+  { x: 96, y: -18, z: -92 },
+  { x: 54, y: -38, z: -8 },
+  { x: 95, y: -54, z: 76 },
+
+  // Bottom exit whipping RIGHT into balanced South Cliff Switchbacks!
+  { x: 215, y: -58, z: 95 },
+  { x: 314, y: -58, z: 162 },
+  { x: 280, y: -52, z: 258 },
+  { x: 155, y: -42, z: 274 },
+  { x: 32, y: -26, z: 218 },
+  { x: -85, y: -10, z: 270 },
+  { x: -212, y: 6, z: 222 },
+  { x: -264, y: 28, z: 145 },
+  { x: -232, y: 46, z: 108 },
+  { x: -162, y: 52, z: 124 },
+];
+
 // Uniform world scale multiplier relative to the base ~2.12 km layout (~3.50 km target circuit)
 export const WORLD_SCALE = 1.65;
 
@@ -201,11 +355,102 @@ export const WORLD_SCALE = 1.65;
 const SCALE_XZ = 0.78 * WORLD_SCALE;
 const SCALE_Y = 0.92 * WORLD_SCALE;
 
-const SCALED_POINTS: readonly Vec3[] = CONTROL_POINTS.map((p) => ({
-  x: p.x * SCALE_XZ,
-  y: p.y * SCALE_Y,
-  z: p.z * SCALE_XZ,
-}));
+// Scale factor tuned so Space Canyon lands right around ~2,500 m (compact technical corkscrew!)
+const CANYON_SCALE_XZ = 1.31;
+const CANYON_SCALE_Y = 1.20;
+
+interface ArenaTrackSpec {
+  id: ArenaId;
+  name: string;
+  scaledPoints: readonly Vec3[];
+  widthProfile: readonly { t: number; width: number }[];
+  boostPads: readonly BoostPadDef[];
+  gapJump: TrackGapDef | null;
+  splitPath: TrackSplitDef | null;
+  maxBankDeg: number;
+  bankScale: number;
+  relaxPasses: number;
+  buildLandmarks: (findClosestT: (target: Vec3) => number) => TrackLandmark[];
+}
+
+const ARENA_SPECS: Record<ArenaId, ArenaTrackSpec> = {
+  aether: {
+    id: 'aether',
+    name: 'Aether Circuit',
+    scaledPoints: CONTROL_POINTS.map((p) => ({
+      x: p.x * SCALE_XZ,
+      y: p.y * SCALE_Y,
+      z: p.z * SCALE_XZ,
+    })),
+    widthProfile: WIDTH_PROFILE,
+    boostPads: BOOST_PADS,
+    gapJump: TRACK_GAP_JUMP,
+    splitPath: null,
+    maxBankDeg: 38,
+    bankScale: 40 * WORLD_SCALE,
+    relaxPasses: 260,
+    buildLandmarks: (findClosestT) => [
+      { id: 'start', label: 'Start Gate', t: 0.04 },
+      { id: 'falls', label: 'Waterfall Sweep', t: findClosestT({ x: 325 * SCALE_XZ, y: -4 * SCALE_Y, z: 22 * SCALE_XZ }) },
+      { id: 'overpass_low', label: 'Lower Underpass', t: findClosestT({ x: 38 * SCALE_XZ, y: -4 * SCALE_Y, z: -18 * SCALE_XZ }) },
+      { id: 'crystal_arch', label: 'Crystal Arch', t: findClosestT({ x: -130 * SCALE_XZ, y: 62 * SCALE_Y, z: -275 * SCALE_XZ }) },
+      { id: 'overpass_high', label: 'Skybridge Overpass', t: findClosestT({ x: 40 * SCALE_XZ, y: 50 * SCALE_Y, z: -18 * SCALE_XZ }) },
+    ],
+  },
+  canyon: {
+    id: 'canyon',
+    name: 'Space Canyon',
+    scaledPoints: CANYON_CONTROL_POINTS.map((p) => ({
+      x: p.x * CANYON_SCALE_XZ,
+      y: p.y * CANYON_SCALE_Y,
+      z: p.z * CANYON_SCALE_XZ,
+    })),
+    widthProfile: CANYON_WIDTH_PROFILE,
+    boostPads: CANYON_BOOST_PADS,
+    gapJump: null,
+    splitPath: null,
+    maxBankDeg: 40,
+    bankScale: 48 * WORLD_SCALE,
+    relaxPasses: 145,
+    buildLandmarks: (findClosestT) => [
+      { id: 'start', label: 'Launch Straight', t: 0.04 },
+      { id: 'helix', label: 'Glass Corkscrew', t: findClosestT({ x: 188 * CANYON_SCALE_XZ, y: 4 * CANYON_SCALE_Y, z: -92 * CANYON_SCALE_XZ }) },
+      { id: 'valley', label: 'Helix Exit', t: findClosestT({ x: 314 * CANYON_SCALE_XZ, y: -58 * CANYON_SCALE_Y, z: 162 * CANYON_SCALE_XZ }) },
+      { id: 'switchback', label: 'Switchbacks', t: findClosestT({ x: 32 * CANYON_SCALE_XZ, y: -26 * CANYON_SCALE_Y, z: 218 * CANYON_SCALE_XZ }) },
+      { id: 'hairpin', label: 'Final Hairpin', t: findClosestT({ x: -264 * CANYON_SCALE_XZ, y: 28 * CANYON_SCALE_Y, z: 145 * CANYON_SCALE_XZ }) },
+    ],
+  },
+};
+
+let activeArena: ArenaId = 'aether';
+
+function getActiveSpec(): ArenaTrackSpec {
+  return ARENA_SPECS[activeArena];
+}
+
+export function getActiveArena(): ArenaId {
+  return activeArena;
+}
+
+export function setActiveArena(id: ArenaId): void {
+  activeArena = id;
+}
+
+export function getActiveBoostPads(): readonly BoostPadDef[] {
+  return getActiveSpec().boostPads;
+}
+
+export function getActiveTrackGap(): TrackGapDef | null {
+  return getActiveSpec().gapJump;
+}
+
+export function getActiveTrackSplit(): TrackSplitDef | null {
+  return getActiveSpec().splitPath;
+}
+
+export function getArenaDisplayName(id: ArenaId = activeArena): string {
+  return ARENA_SPECS[id].name;
+}
 
 function vAdd(a: Vec3, b: Vec3): Vec3 {
   return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
@@ -275,8 +520,7 @@ function centripetalCatmullRom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u: number
   return lerpP(B1, B2, t1, t2);
 }
 
-function evalControlCurve(u: number): Vec3 {
-  const pts = SCALED_POINTS;
+function evalControlCurve(pts: readonly Vec3[], u: number): Vec3 {
   const n = pts.length;
   const wrapped = wrapMod(u, 1) * n;
   const seg = Math.floor(wrapped) % n;
@@ -314,15 +558,15 @@ interface TrackCache {
   metadata: TrackMetadata;
 }
 
-let cachedTrack: TrackCache | null = null;
+const cachedTracks: Partial<Record<ArenaId, TrackCache>> = {};
 
-function buildTrackCache(): TrackCache {
+function buildTrackCache(spec: ArenaTrackSpec): TrackCache {
   // Sample closed centripetal spline and apply gentle closed Laplacian relaxation
   // so tight corners open cleanly with zero cusps, bumps, or folded shoulders.
   let ring: Vec3[] = Array.from({ length: SMOOTH_RING_SAMPLES }, (_, i) =>
-    evalControlCurve(i / SMOOTH_RING_SAMPLES)
+    evalControlCurve(spec.scaledPoints, i / SMOOTH_RING_SAMPLES)
   );
-  for (let pass = 0; pass < 260; pass++) {
+  for (let pass = 0; pass < spec.relaxPasses; pass++) {
     const next: Vec3[] = new Array(SMOOTH_RING_SAMPLES);
     for (let i = 0; i < SMOOTH_RING_SAMPLES; i++) {
       const p = ring[wrapMod(i - 1, SMOOTH_RING_SAMPLES)];
@@ -394,8 +638,8 @@ function buildTrackCache(): TrackCache {
     cumulativeTurnRad += Math.abs(da);
   }
 
-  // Wide dual-pass curvature smoothing -> silky steep arcade banking (up to 38 deg!)
-  const MAX_BANK_RAD = (38 * Math.PI) / 180;
+  // Wide dual-pass curvature smoothing -> silky steep arcade banking
+  const MAX_BANK_RAD = (spec.maxBankDeg * Math.PI) / 180;
   const smoothBank = new Array<number>(N).fill(0);
   const windowA = 20;
   for (let i = 0; i < N; i++) {
@@ -404,7 +648,7 @@ function buildTrackCache(): TrackCache {
       sum += rawCurvature[wrapMod(i + k, N)];
     }
     const avgK = sum / (windowA * 2 + 1);
-    smoothBank[i] = Math.max(-MAX_BANK_RAD, Math.min(MAX_BANK_RAD, avgK * 40 * WORLD_SCALE));
+    smoothBank[i] = Math.max(-MAX_BANK_RAD, Math.min(MAX_BANK_RAD, avgK * spec.bankScale));
   }
 
   const bankAngles = new Array<number>(N).fill(0);
@@ -454,7 +698,7 @@ function buildTrackCache(): TrackCache {
   let minW = Infinity;
   let maxW = -Infinity;
   for (let i = 0; i < N; i++) {
-    const w = getTrackWidthAt(i / N);
+    const w = evalWidthProfile(spec.widthProfile, i / N);
     if (w < minW) minW = w;
     if (w > maxW) maxW = w;
   }
@@ -478,13 +722,7 @@ function buildTrackCache(): TrackCache {
         z: (minZ + maxZ) * 0.5,
       },
     },
-    landmarks: [
-      { id: 'start', label: 'Start Gate', t: 0.04 },
-      { id: 'falls', label: 'Waterfall Sweep', t: findClosestT({ x: 325 * SCALE_XZ, y: -4 * SCALE_Y, z: 22 * SCALE_XZ }) },
-      { id: 'overpass_low', label: 'Lower Underpass', t: findClosestT({ x: 38 * SCALE_XZ, y: -4 * SCALE_Y, z: -18 * SCALE_XZ }) },
-      { id: 'crystal_arch', label: 'Crystal Arch', t: findClosestT({ x: -130 * SCALE_XZ, y: 62 * SCALE_Y, z: -275 * SCALE_XZ }) },
-      { id: 'overpass_high', label: 'Skybridge Overpass', t: findClosestT({ x: 40 * SCALE_XZ, y: 50 * SCALE_Y, z: -18 * SCALE_XZ }) },
-    ],
+    landmarks: spec.buildLandmarks(findClosestT),
   };
 
   return {
@@ -514,15 +752,17 @@ function distToRawU(targetDist: number, arcLengths: number[]): number {
   return (idx - 1 + f) / ARC_SAMPLES;
 }
 
-export function getTrackCache(): TrackCache {
-  if (!cachedTrack) {
-    cachedTrack = buildTrackCache();
+export function getTrackCache(id: ArenaId = activeArena): TrackCache {
+  let cache = cachedTracks[id];
+  if (!cache) {
+    cache = buildTrackCache(ARENA_SPECS[id]);
+    cachedTracks[id] = cache;
   }
-  return cachedTrack;
+  return cache;
 }
 
-export function getTrackMetadata(): TrackMetadata {
-  return getTrackCache().metadata;
+export function getTrackMetadata(id: ArenaId = activeArena): TrackMetadata {
+  return getTrackCache(id).metadata;
 }
 
 export function sampleTrackAt(tInput: number): TrackFrame {

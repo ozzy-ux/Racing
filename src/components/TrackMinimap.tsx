@@ -1,8 +1,9 @@
 import { memo, useMemo } from 'react';
-import { BOOST_PADS, sampleTrackArray, sampleTrackAt } from '../scene/trackMath';
+import { ArenaId, getActiveBoostPads, sampleTrackArray, sampleTrackAt } from '../scene/trackMath';
 import type { RivalMinimapPoint } from '../scene/SkyTrackViewport';
 
 interface TrackMinimapProps {
+  arenaId: ArenaId;
   progressT: number;
   boosting: boolean;
   isTouchDevice: boolean;
@@ -14,6 +15,7 @@ const VIEW_H = 104;
 const PAD = 12;
 
 export const TrackMinimap = memo(function TrackMinimap({
+  arenaId,
   progressT,
   boosting,
   isTouchDevice,
@@ -52,7 +54,7 @@ export const TrackMinimap = memo(function TrackMinimap({
     const sFrame = sampleTrackAt(0.04);
     const start = proj(sFrame.position.x, sFrame.position.z);
 
-    const pads = BOOST_PADS.map((pad) => {
+    const pads = getActiveBoostPads().map((pad) => {
       const pf = sampleTrackAt(pad.t);
       return {
         id: pad.id,
@@ -64,7 +66,7 @@ export const TrackMinimap = memo(function TrackMinimap({
     });
 
     return { pathD: d, startPt: start, padPts: pads, project: proj };
-  }, []);
+  }, [arenaId]);
 
   const kartFrame = sampleTrackAt(progressT);
   const kartPt = project(kartFrame.position.x, kartFrame.position.z);

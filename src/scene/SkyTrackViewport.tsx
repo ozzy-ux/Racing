@@ -4,9 +4,20 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createProceduralTextures } from './textures';
 import { buildRaceTrack } from './trackBuilder';
-import { buildWorldEnvironment } from './worldBuilder';
+import { buildCanyonTrack, createCanyonSkyPreview, CanyonSkyPreviewRig } from './canyonTrackBuilder';
+import { buildWorldEnvironment, WorldBuildResult } from './worldBuilder';
 import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
-import { getLateralBounds, getTrackMetadata, isInTrackGap, sampleTrackAt, WORLD_SCALE } from './trackMath';
+import {
+  ArenaId,
+  getLateralBounds,
+  getTrackMetadata,
+  getTrackSplitProfileAt,
+  getTrackSurfaceOffsetAt,
+  isInTrackGap,
+  sampleTrackAt,
+  setActiveArena,
+  WORLD_SCALE,
+} from './trackMath';
 import { createInitialDriveState, DRIVE_CONSTANTS, DriveInput, stepDrivePhysics } from './drivePhysics';
 import {
   createAnyKartRig,
@@ -107,6 +118,7 @@ export interface DriveTelemetry {
 }
 
 export interface SkyTrackViewportProps {
+  arenaId: ArenaId;
   cameraMode: CameraMode;
   driverId: string;
   paintColor?: string;
@@ -156,6 +168,7 @@ function triggerHaptic(pattern: number | number[]): void {
 }
 
 export const SkyTrackViewport = memo(function SkyTrackViewport({
+  arenaId,
   cameraMode,
   driverId,
   paintColor,
@@ -251,6 +264,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const container = mountRef.current;
     if (!container) return;
 
+    setActiveArena(arenaId);
+    const isCanyon = arenaId === 'canyon';
+
     const isSoftwareGl = detectSoftwareGl();
     const isMobile = detectMobileGpu();
     const width = container.clientWidth || window.innerWidth;
@@ -290,9 +306,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, 4200);
-    // Establishing hero shot framing the full figure-8 circuit, start gate, islands, and waterfalls
-    const overviewCamPos = new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
-    const overviewTarget = new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
+    // Establishing hero shot framing the full circuit
+    const overviewCamPos = isCanyon
+      ? new THREE.Vector3(240, 420, 660)
+      : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
+    const overviewTarget = isCanyon
+      ? new THREE.Vector3(25, -8, 120)
+      : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
     camera.position.copy(overviewCamPos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -313,16 +333,35 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     };
     controls.addEventListener('start', onControlStart);
 
-    // Build sky, lighting, procedural textures, 3.5 km low-poly track, and archipelago world
+    // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon road-first preview uses clean starry sky)
     const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl);
+    let canyonSky: CanyonSkyPreviewRig | null = null;
+    if (isCanyon) {
+      skyRig.skyMesh.visible = false;
+      canyonSky = createCanyonSkyPreview();
+      scene.add(canyonSky.group);
+      scene.fog = canyonSky.fog;
+      skyRig.keyLight.color.setHex(0xeaf2ff);
+      skyRig.keyLight.intensity = 2.45;
+      skyRig.keyLight.position.set(420, 620, 340);
+      skyRig.hemiLight.color.setHex(0x88b4ff);
+      skyRig.hemiLight.groundColor.setHex(0x3a2a54);
+      skyRig.hemiLight.intensity = 1.48;
+      skyRig.rimLight.color.setHex(0xfde68a);
+      skyRig.rimLight.intensity = 0.78;
+      renderer.toneMappingExposure = 1.08;
+    }
+
     const textures = createProceduralTextures(renderer);
-    const track = buildRaceTrack(textures);
-    const world = buildWorldEnvironment({ isMobile });
+    const track = isCanyon ? buildCanyonTrack() : buildRaceTrack(textures);
+    const world: WorldBuildResult | null = isCanyon ? null : buildWorldEnvironment({ isMobile });
 
     scene.add(track.group);
-    scene.add(world.group);
+    if (world) {
+      scene.add(world.group);
+    }
 
-    const trackMeta = getTrackMetadata();
+    const trackMeta = getTrackMetadata(arenaId);
     const totalLen = trackMeta.totalLengthMeters;
 
     const disposeObject3D = (obj: THREE.Object3D) => {
@@ -371,16 +410,25 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     scene.add(lockOnReticle);
 
     // Mount all 8 Blur-style sculptural pickups across 14 strategic 3-lane rows (42 nodes)
-    const pickups = createInitialPickups();
+    const pickups = createInitialPickups()
+      .filter((pk) => !isInTrackGap(pk.t))
+      .map((pk) => {
+        const sp = getTrackSplitProfileAt(pk.t);
+        if (sp?.medianActive && Math.abs(pk.lateral) < sp.medianHalfWidth + 1.8) {
+          return { ...pk, lateral: pk.id.charCodeAt(pk.id.length - 1) % 2 === 0 ? 9.2 : -9.2 };
+        }
+        return pk;
+      });
     const pickupSpawns = pickups.map((pk) => {
       const f = sampleTrackAt(pk.t);
+      const lift = getTrackSurfaceOffsetAt(pk.t, pk.lateral);
       return {
         id: pk.id,
         type: pk.type,
         position: new THREE.Vector3(
-          f.position.x + f.binormal.x * pk.lateral,
-          f.position.y + f.binormal.y * pk.lateral,
-          f.position.z + f.binormal.z * pk.lateral
+          f.position.x + f.binormal.x * pk.lateral + f.normal.x * lift,
+          f.position.y + f.binormal.y * pk.lateral + f.normal.y * lift,
+          f.position.z + f.binormal.z * pk.lateral + f.normal.z * lift
         ),
         normal: new THREE.Vector3(f.normal.x, f.normal.y, f.normal.z).normalize(),
       };
@@ -989,15 +1037,43 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     }
 
     // Camera preset targets derived from actual scene landmarks
-    const presets: Record<Exclude<CameraMode, 'drive' | 'flythrough' | 'orbit'>, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
-      overview: { pos: overviewCamPos, target: overviewTarget },
-      overpass: { pos: world.anchors.overpassCamPos, target: world.anchors.overpassTarget },
-      arch: {
-        pos: world.anchors.archCamPos,
-        target: world.anchors.archTarget,
-      },
-      waterfall: { pos: world.anchors.waterfallCamPos, target: world.anchors.waterfallTarget },
+    const makeCanyonCam = (tPos: number, backMeters: number, liftMeters: number, sideMeters: number, lookAheadT: number) => {
+      const f = sampleTrackAt(tPos);
+      const tgt = sampleTrackAt(lookAheadT);
+      return {
+        pos: new THREE.Vector3(
+          f.position.x - f.tangent.x * backMeters + f.binormal.x * sideMeters + f.normal.x * liftMeters,
+          f.position.y - f.tangent.y * backMeters + f.binormal.y * sideMeters + f.normal.y * liftMeters,
+          f.position.z - f.tangent.z * backMeters + f.binormal.z * sideMeters + f.normal.z * liftMeters
+        ),
+        target: new THREE.Vector3(
+          tgt.position.x + tgt.normal.x * 3.5,
+          tgt.position.y + tgt.normal.y * 3.5,
+          tgt.position.z + tgt.normal.z * 3.5
+        ),
+      };
     };
+
+    const presets: Record<Exclude<CameraMode, 'drive' | 'flythrough' | 'orbit'>, { pos: THREE.Vector3; target: THREE.Vector3 }> =
+      world !== null
+        ? {
+            overview: { pos: overviewCamPos, target: overviewTarget },
+            overpass: { pos: world.anchors.overpassCamPos, target: world.anchors.overpassTarget },
+            arch: {
+              pos: world.anchors.archCamPos,
+              target: world.anchors.archTarget,
+            },
+            waterfall: { pos: world.anchors.waterfallCamPos, target: world.anchors.waterfallTarget },
+          }
+        : {
+            overview: { pos: overviewCamPos, target: overviewTarget },
+            // Helix (360° descending see-through glass corkscrew!)
+            overpass: makeCanyonCam(0.185, 32, 18, -14, 0.255),
+            // Switchbacks (balanced LEFT/RIGHT canyon cliff whips!)
+            arch: makeCanyonCam(0.665, 34, 16, -12, 0.725),
+            // Hairpin (tight climbing slingshot back onto launch straight!)
+            waterfall: makeCanyonCam(0.848, 30, 15, -12, 0.905),
+          };
 
     // Place camera immediately on the initial preset (drive handles its own snap on first tick)
     if (
@@ -1127,7 +1203,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
       // Advance animated sky, waterfalls, floating spires, cloud drift, boost pads, rails, chevrons & pickups
       skyRig.update(simTime);
-      world.update(simTime);
+      canyonSky?.update(simTime);
+      world?.update(simTime);
       track.update(simTime);
 
       // Update pickup respawn timers and animations across ALL camera views
@@ -1709,12 +1786,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             continue;
           }
 
-          // Place projectile mesh on spline surface
+          // Place projectile mesh on spline surface (accounting for split & ramp height)
           const pf = sampleTrackAt(p.t);
+          const pLift =
+            getTrackSurfaceOffsetAt(p.t, p.lateral) + (p.kind === 'mine' || p.kind === 'shock' ? 0.08 : 1.15);
           lp.mesh.position.set(
-            pf.position.x + pf.binormal.x * p.lateral + pf.normal.x * (p.kind === 'mine' || p.kind === 'shock' ? 0.08 : 1.15),
-            pf.position.y + pf.binormal.y * p.lateral + pf.normal.y * (p.kind === 'mine' || p.kind === 'shock' ? 0.08 : 1.15),
-            pf.position.z + pf.binormal.z * p.lateral + pf.normal.z * (p.kind === 'mine' || p.kind === 'shock' ? 0.08 : 1.15)
+            pf.position.x + pf.binormal.x * p.lateral + pf.normal.x * pLift,
+            pf.position.y + pf.binormal.y * p.lateral + pf.normal.y * pLift,
+            pf.position.z + pf.binormal.z * p.lateral + pf.normal.z * pLift
           );
           _kartUp.set(pf.normal.x, pf.normal.y, pf.normal.z).normalize();
           _kartFwd.set(pf.tangent.x, pf.tangent.y, pf.tangent.z).normalize();
@@ -1834,10 +1913,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           }
 
           const wf = sampleTrackAt(w.t);
+          const wLift = getTrackSurfaceOffsetAt(w.t, w.lateral) + 1.15;
           lw.mesh.position.set(
-            wf.position.x + wf.binormal.x * w.lateral + wf.normal.x * 1.15,
-            wf.position.y + wf.binormal.y * w.lateral + wf.normal.y * 1.15,
-            wf.position.z + wf.binormal.z * w.lateral + wf.normal.z * 1.15
+            wf.position.x + wf.binormal.x * w.lateral + wf.normal.x * wLift,
+            wf.position.y + wf.binormal.y * w.lateral + wf.normal.y * wLift,
+            wf.position.z + wf.binormal.z * w.lateral + wf.normal.z * wLift
           );
           _kartUp.set(wf.normal.x, wf.normal.y, wf.normal.z).normalize();
           _kartFwd.set(wf.tangent.x, wf.tangent.y, wf.tangent.z).normalize();
@@ -2715,7 +2795,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       bumperRack.dispose();
       audio.dispose();
       track.dispose();
-      world.dispose();
+      world?.dispose();
+      canyonSky?.dispose();
       kartRig.dispose();
       kartEffects.dispose();
       skyRig.dispose();
@@ -2725,7 +2806,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [arenaId]);
 
   if (contextLost) {
     return (

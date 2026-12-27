@@ -1,10 +1,11 @@
 import {
-  BOOST_PADS,
+  getActiveBoostPads,
+  getActiveTrackGap,
   getLateralBounds,
-  getTrackRampOffsetAt,
+  getTrackSplitProfileAt,
+  getTrackSurfaceOffsetAt,
   isInTrackGap,
   sampleTrackAt,
-  TRACK_GAP_JUMP,
   TRACK_WIDTH,
 } from './trackMath';
 
@@ -307,6 +308,7 @@ export function stepDrivePhysics(
     dl -= driftSlip * Math.abs(speed) * 0.31 * dt;
   }
 
+  const prevLateral = lateral;
   lateral += dl;
 
   // Advance arc-length position around closed circuit
@@ -315,14 +317,31 @@ export function stepDrivePhysics(
   t = ((t + dT) % 1 + 1) % 1;
   lapProgress += dT;
 
-  // --- Skybridge Gap Jump Ramp Launch & Ballistic Airtime ---
+  // --- Skybridge / Mesa Ridge Gap Jump Ramp Launch & Ballistic Airtime ---
   const nextFrame = sampleTrackAt(t);
-  const crossingGapStart =
-    prevT <= TRACK_GAP_JUMP.gapStartT && t > TRACK_GAP_JUMP.gapStartT && dT > 0;
+  const splitProfile = getTrackSplitProfileAt(t);
+  if (splitProfile && splitProfile.medianActive && !airborne) {
+    const laneLimit = splitProfile.medianHalfWidth + 1.05;
+    if (Math.abs(lateral) < laneLimit) {
+      const committedSide = prevLateral >= 0 ? 1 : -1;
+      lateral = committedSide * laneLimit;
+      if (Math.abs(speed) > 12) {
+        speed *= 1 - Math.min(0.18, dt * 0.65);
+        wallHitTimer = Math.max(wallHitTimer, 0.14);
+      }
+    }
+  }
 
-  if (!airborne && crossingGapStart) {
+  const activeGap = getActiveTrackGap();
+  const crossingGapStart =
+    activeGap !== null &&
+    prevT <= activeGap.gapStartT &&
+    t > activeGap.gapStartT &&
+    dT > 0;
+
+  if (!airborne && crossingGapStart && activeGap) {
     airborne = true;
-    airHeight = TRACK_GAP_JUMP.rampHeightMeters;
+    airHeight = getTrackSurfaceOffsetAt(activeGap.gapStartT, lateral);
     airVelY = Math.max(5.0, Math.min(15.2, speed * 0.16 + 1.6));
     driftDir = 0;
     driftCharge = 0;
@@ -331,7 +350,7 @@ export function stepDrivePhysics(
   } else if (!airborne && isInTrackGap(t)) {
     // Reversing/creeping slowly onto the open chasm drops straight in
     airborne = true;
-    airHeight = Math.max(0, getTrackRampOffsetAt(prevT));
+    airHeight = Math.max(0, getTrackSurfaceOffsetAt(prevT, lateral));
     airVelY = Math.max(0, speed * 0.12);
   }
 
@@ -351,7 +370,7 @@ export function stepDrivePhysics(
         lastBoostTier = 0;
       }
     } else {
-      const groundH = getTrackRampOffsetAt(t);
+      const groundH = getTrackSurfaceOffsetAt(t, lateral);
       if (airHeight <= groundH) {
         airHeight = groundH;
         airVelY = 0;
@@ -360,7 +379,7 @@ export function stepDrivePhysics(
       }
     }
   } else {
-    airHeight = getTrackRampOffsetAt(t);
+    airHeight = getTrackSurfaceOffsetAt(t, lateral);
   }
 
   // Dynamic open-edge danger zone based on local variable track width!
@@ -403,8 +422,9 @@ export function stepDrivePhysics(
   // Check overlap with glowing track boost pads
   if (boostPadCooldown <= 0 && speed > 4) {
     const kartHalfW = 1.15;
-    for (let i = 0; i < BOOST_PADS.length; i++) {
-      const pad = BOOST_PADS[i];
+    const activePads = getActiveBoostPads();
+    for (let i = 0; i < activePads.length; i++) {
+      const pad = activePads[i];
       let dtPad = Math.abs(t - pad.t);
       if (dtPad > 0.5) dtPad = 1 - dtPad;
       const halfLenT = (pad.lengthMeters * 0.5 + 1.8) / Math.max(1, totalLengthMeters);
