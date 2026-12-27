@@ -249,13 +249,15 @@ export function createAiRacers(
   playerDriverId: string
 ): AiRacerState[] {
   const candidates = availableDrivers.filter((d) => d.driverId !== playerDriverId);
-  const paces = [1.06, 1.03, 1.005, 0.985, 0.96];
+  const paces = [1.065, 1.04, 1.02, 1.0, 0.985, 0.968, 0.952];
   const gridSlots: Array<{ t: number; lateral: number }> = [
-    { t: 0.0175, lateral: 4.5 },
-    { t: 0.0185, lateral: -4.5 },
-    { t: 0.0205, lateral: 4.5 },
-    { t: 0.0215, lateral: -4.5 },
-    { t: 0.0235, lateral: 0.0 },
+    { t: 0.018, lateral: 4.5 },
+    { t: 0.0195, lateral: -4.5 },
+    { t: 0.022, lateral: 4.5 },
+    { t: 0.0235, lateral: -4.5 },
+    { t: 0.026, lateral: 4.5 },
+    { t: 0.0275, lateral: -4.5 },
+    { t: 0.03, lateral: 0.0 },
   ];
 
   return gridSlots.map((slot, i) => {

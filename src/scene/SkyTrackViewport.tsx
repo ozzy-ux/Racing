@@ -28,6 +28,8 @@ import {
   createAnyKartRig,
   DRIFT_VEHICLES,
   ExtendedKartRig,
+  getVehicleHalfExtents,
+  getVehicleShieldScale,
   getRacerMeta,
   hexStringToNumber,
 } from './driftVehicles';
@@ -383,6 +385,42 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       renderer.toneMappingExposure = 1.08;
     }
 
+    // Tight texel-snapped golden-hour road shadows on Granite Pass (desktop hardware WebGL only)
+    const enableGraniteShadows = isGranite && !isMobile && !isSoftwareGl;
+    const graniteSunDir = new THREE.Vector3(520, 390, -1420).normalize();
+    const SHADOW_EXTENT = 78;
+    const SHADOW_MAP_SIZE = 2048;
+    const SHADOW_TEXEL_SIZE = (SHADOW_EXTENT * 2) / SHADOW_MAP_SIZE;
+    const _shadowFocus = new THREE.Vector3();
+    const setShadowCasting = (obj: THREE.Object3D, enabled: boolean) => {
+      obj.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+          const isTransparent = Boolean(mat && 'transparent' in mat && mat.transparent);
+          const isBasic = Boolean(mat && mat.type === 'MeshBasicMaterial');
+          if (!isTransparent && !isBasic) {
+            mesh.castShadow = enabled;
+          }
+        }
+      });
+    };
+    if (enableGraniteShadows) {
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      skyRig.keyLight.castShadow = true;
+      skyRig.keyLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+      skyRig.keyLight.shadow.camera.left = -SHADOW_EXTENT;
+      skyRig.keyLight.shadow.camera.right = SHADOW_EXTENT;
+      skyRig.keyLight.shadow.camera.top = SHADOW_EXTENT;
+      skyRig.keyLight.shadow.camera.bottom = -SHADOW_EXTENT;
+      skyRig.keyLight.shadow.camera.near = 10;
+      skyRig.keyLight.shadow.camera.far = 360;
+      skyRig.keyLight.shadow.bias = -0.0006;
+      skyRig.keyLight.shadow.normalBias = 0.045;
+      scene.add(skyRig.keyLight.target);
+    }
+
     const textures = createProceduralTextures(renderer);
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const track = isCanyon
@@ -433,6 +471,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       maxAnisotropy,
     });
     let playerShieldDome = createShieldDome();
+    playerShieldDome.scale.setScalar(getVehicleShieldScale(stateRef.current.driverId));
     const bumperRack = createBumperPowerUpRack();
     const anchorBumperRack = (rig: ExtendedKartRig) => {
       rig.group.updateMatrixWorld(true);
@@ -449,6 +488,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const audio = createRaceAudio(stateRef.current.muted);
     setMutedFnRef.current = (m: boolean) => audio.setMuted(m);
     const lockOnReticle = createLockOnReticle();
+    if (enableGraniteShadows) setShadowCasting(kartRig.group, true);
     scene.add(kartRig.group);
     scene.add(kartEffects.group);
     scene.add(lockOnReticle);
@@ -513,6 +553,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       aiEntities = states.map((st) => {
         const rig = createAnyKartRig(st.driverId, { maxAnisotropy });
         const shieldDome = createShieldDome();
+        shieldDome.scale.setScalar(getVehicleShieldScale(st.driverId));
+        if (enableGraniteShadows) setShadowCasting(rig.group, true);
         rig.group.add(shieldDome);
         scene.add(rig.group);
         return {
@@ -618,7 +660,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     let camPunchDip = 0;
     let camDriftSway = 0;
     let camTunnelBlend = 0;
-    let prevPlayerPos = 6;
+    let prevPlayerPos = 8;
     let screenFlash: DriveTelemetry['screenFlash'] = null;
     let flashTimer = 0;
     let flashId = 0;
@@ -1033,8 +1075,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       kartRig = createAnyKartRig(nextId, { paintHex, maxAnisotropy });
       anchorBumperRack(kartRig);
       playerShieldDome = createShieldDome();
+      playerShieldDome.scale.setScalar(getVehicleShieldScale(nextId));
       kartRig.group.add(playerShieldDome);
       kartRig.group.add(bumperRack.group);
+      if (enableGraniteShadows) setShadowCasting(kartRig.group, true);
       scene.add(kartRig.group);
       // Avoid duplicating player's chosen vehicle among AI rivals
       if (aiEntities.some((e) => e.state.driverId === nextId)) {
@@ -1071,7 +1115,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       camPunchDip = 0;
       camDriftSway = 0;
       camTunnelBlend = 0;
-      prevPlayerPos = 6;
+      prevPlayerPos = 8;
       screenFlash = null;
       flashTimer = 0;
       lastLockedId = null;
@@ -1297,6 +1341,18 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       canyonWorld?.update(simTime);
       graniteWorld?.update(simTime);
       track.update(simTime);
+
+      // Keep Granite Pass's tight shadow frustum centered on the car (drive) or view target, snapped to texels
+      if (enableGraniteShadows) {
+        const focusSrc = mode === 'drive' ? _kartPos : controls.target;
+        _shadowFocus.set(
+          Math.round(focusSrc.x / SHADOW_TEXEL_SIZE) * SHADOW_TEXEL_SIZE,
+          Math.round(focusSrc.y / SHADOW_TEXEL_SIZE) * SHADOW_TEXEL_SIZE,
+          Math.round(focusSrc.z / SHADOW_TEXEL_SIZE) * SHADOW_TEXEL_SIZE
+        );
+        skyRig.keyLight.target.position.copy(_shadowFocus);
+        skyRig.keyLight.position.copy(_shadowFocus).addScaledVector(graniteSunDir, 155);
+      }
 
       // Update pickup respawn timers and animations across ALL camera views
       for (let i = 0; i < pickups.length; i++) {
@@ -1649,11 +1705,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
 
         // Blur-style rectangular car-to-car collision & momentum impulse transfer (player vs AIs, AI vs AI)
         if (bumpCooldown > 0) bumpCooldown = Math.max(0, bumpCooldown - dt);
-        const CAR_HALF_W = 1.12;
-        const CAR_HALF_L = 2.32;
-        const CAR_WIDTH = CAR_HALF_W * 2;
-        const CAR_LENGTH = CAR_HALF_L * 2;
-        const CAR_CLEARANCE_Y = 1.95;
+        const pExt = getVehicleHalfExtents(stateRef.current.driverId);
+        const CAR_CLEARANCE_Y = 2.25;
         const pMass = getVehicleMass(stateRef.current.driverId);
         const pY = driveState.airHeight ?? 0;
         const pLatVelEst =
@@ -1665,12 +1718,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           const ai = aiEntities[i].state;
           if ((ai.fallTimer ?? 0) > 0 || (ai.respawnDropTimer ?? 0) > 0) continue;
           const aiMass = getVehicleMass(ai.driverId);
+          const aiExt = getVehicleHalfExtents(ai.driverId);
           const ds = wrappedDeltaT(driveState.t, ai.t) * totalLen; // >0 means AI is ahead of player
           const dl = ai.lateral - driveState.lateral; // >0 means AI is right of player
           const dy = Math.abs((ai.airHeight ?? 0) - pY);
 
-          const overlapS = CAR_LENGTH - Math.abs(ds);
-          const overlapL = CAR_WIDTH - Math.abs(dl);
+          const overlapS = pExt.halfL + aiExt.halfL - Math.abs(ds);
+          const overlapL = pExt.halfW + aiExt.halfW - Math.abs(dl);
           if (fallTimer === 0 && overlapS > 0 && overlapL > 0 && dy < CAR_CLEARANCE_Y) {
             const invSum = 1 / (pMass + aiMass);
             const pShare = aiMass * invSum; // lighter player moves more when hitting heavy rival
@@ -1806,10 +1860,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             if ((b.fallTimer ?? 0) > 0 || (b.respawnDropTimer ?? 0) > 0) continue;
             const dy2 = Math.abs((b.airHeight ?? 0) - (ai.airHeight ?? 0));
             if (dy2 >= CAR_CLEARANCE_Y) continue;
+            const bExt = getVehicleHalfExtents(b.driverId);
             const ds2 = wrappedDeltaT(ai.t, b.t) * totalLen;
             const dl2 = b.lateral - ai.lateral;
-            const ovS2 = CAR_LENGTH - Math.abs(ds2);
-            const ovL2 = CAR_WIDTH - Math.abs(dl2);
+            const ovS2 = aiExt.halfL + bExt.halfL - Math.abs(ds2);
+            const ovL2 = aiExt.halfW + bExt.halfW - Math.abs(dl2);
             if (ovS2 > 0 && ovL2 > 0) {
               const bMass = getVehicleMass(b.driverId);
               const invSum2 = 1 / (aiMass + bMass);

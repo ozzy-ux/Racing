@@ -256,6 +256,26 @@ export function getDriftVehicleMeta(id: string): DriftVehicleMeta | undefined {
   return DRIFT_VEHICLES.find((v) => v.id === id);
 }
 
+/**
+ * Class-based collision half-extents (meters) matching the normalized visual footprint.
+ */
+export function getVehicleHalfExtents(id: string): { halfW: number; halfL: number } {
+  const cls = getDriftVehicleMeta(id)?.vehicleClass ?? 'compact';
+  if (cls === 'heavy') return { halfW: 1.28, halfL: 2.75 };
+  if (cls === 'medium') return { halfW: 1.12, halfL: 2.32 };
+  return { halfW: 1.0, halfL: 2.04 };
+}
+
+/**
+ * Shield dome scale multiplier so larger trucks/buses stay cleanly enclosed inside the bubble.
+ */
+export function getVehicleShieldScale(id: string): number {
+  const cls = getDriftVehicleMeta(id)?.vehicleClass ?? 'compact';
+  if (cls === 'heavy') return 1.18;
+  if (cls === 'medium') return 1.0;
+  return 0.9;
+}
+
 export function getRacerMeta(id: string, paintHex?: string): RacerMeta {
   const drift = getDriftVehicleMeta(id);
   if (drift) {
@@ -317,9 +337,9 @@ export function createDriftKartRig(
   const group = new THREE.Group();
   group.name = `DriftVehicle_${resolvedId}`;
 
-  // Normalize footprint to harmonize cleanly with the 22 m Aether Circuit track & shield dome
+  // Authentic class-based size separation: compact cars stay nimble, heavy trucks/buses feel chunky
   const baseScale =
-    meta.vehicleClass === 'heavy' ? 1.24 : meta.vehicleClass === 'medium' ? 1.38 : 1.46;
+    meta.vehicleClass === 'heavy' ? 1.54 : meta.vehicleClass === 'medium' ? 1.38 : 1.28;
 
   const squashPivot = new THREE.Group();
   squashPivot.scale.setScalar(baseScale);

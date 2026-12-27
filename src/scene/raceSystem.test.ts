@@ -82,10 +82,13 @@ test('AI racers never duplicate player driver, stay inside road bounds, and rank
     { driverId: 'elephant', name: 'Elephant', primaryColor: 0x8c7cf0 },
     { driverId: 'frog', name: 'Frog', primaryColor: 0x43c65e },
     { driverId: 'lion', name: 'Lion', primaryColor: 0xf4a236 },
+    { driverId: 'rabbit', name: 'Rabbit', primaryColor: 0xe85f9d },
+    { driverId: 'bear', name: 'Bear', primaryColor: 0x3b849b },
   ];
   const ais = createAiRacers(roster, 'fox');
-  assert.equal(ais.length, 5);
+  assert.equal(ais.length, 7);
   assert.ok(ais.every((a) => a.driverId !== 'fox'));
+  assert.equal(new Set(ais.map((a) => a.driverId)).size, 7);
 
   const pickups = createInitialPickups();
   for (let i = 0; i < 120; i++) {

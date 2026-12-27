@@ -72,10 +72,67 @@ const GRANITE_BOOST_FRAG = `
 interface GraniteRoadTextures {
   roadMap: THREE.CanvasTexture;
   roadRoughness: THREE.CanvasTexture;
-  roadBump: THREE.CanvasTexture;
+  roadNormal: THREE.CanvasTexture;
   laneMap: THREE.CanvasTexture;
+  stoneMap: THREE.CanvasTexture;
+  stoneNormal: THREE.CanvasTexture;
+  stoneRoughness: THREE.CanvasTexture;
+  rockMap: THREE.CanvasTexture;
+  rockNormal: THREE.CanvasTexture;
+  rockRoughness: THREE.CanvasTexture;
+  timberMap: THREE.CanvasTexture;
+  timberNormal: THREE.CanvasTexture;
   checker: THREE.CanvasTexture;
   dispose: () => void;
+}
+
+/**
+ * Generates a tileable tangent-space normal map canvas from a grayscale height canvas using a Sobel filter.
+ */
+function buildNormalMapCanvas(heightCanvas: HTMLCanvasElement, strength: number): HTMLCanvasElement {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const hctx = heightCanvas.getContext('2d')!;
+  const src = hctx.getImageData(0, 0, w, h).data;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const octx = outCanvas.getContext('2d')!;
+  const dst = octx.createImageData(w, h);
+  const d = dst.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const nx = -dx;
+      const ny = -dy;
+      const nz = 1.0;
+      const invLen = 1.0 / Math.hypot(nx, ny, nz);
+      const idx = (y * w + x) * 4;
+      d[idx] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      d[idx + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      d[idx + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      d[idx + 3] = 255;
+    }
+  }
+  octx.putImageData(dst, 0, 0);
+  return outCanvas;
 }
 
 function drawAsphaltBase(
@@ -86,91 +143,315 @@ function drawAsphaltBase(
   rand: () => number,
   includeCenterLine: boolean
 ) {
-  // Warm mountain asphalt with sandy-ochre gravel shoulders on both outer edges
+  // Warm mountain asphalt with sandy-ochre gravel shoulders & dust bleed on both edges
   const grad = ctx.createLinearGradient(0, 0, size, 0);
-  grad.addColorStop(0.0, '#967c5c');
-  grad.addColorStop(0.09, '#ab9170');
-  grad.addColorStop(0.115, '#595858');
-  grad.addColorStop(0.5, '#3d3f44');
-  grad.addColorStop(0.885, '#595858');
-  grad.addColorStop(0.91, '#ab9170');
-  grad.addColorStop(1.0, '#967c5c');
+  grad.addColorStop(0.0, '#8f7250');
+  grad.addColorStop(0.085, '#ad906c');
+  grad.addColorStop(0.115, '#7e6f5c');
+  grad.addColorStop(0.138, '#555250');
+  grad.addColorStop(0.5, '#3b3d42');
+  grad.addColorStop(0.862, '#555250');
+  grad.addColorStop(0.885, '#7e6f5c');
+  grad.addColorStop(0.915, '#ad906c');
+  grad.addColorStop(1.0, '#8f7250');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
+  // Stronger roughness contrast: chalky matte gravel (~0.96) vs weathered asphalt (~0.82) vs sun-catching tire ruts (~0.48)
   const rGrad = rctx.createLinearGradient(0, 0, size, 0);
-  rGrad.addColorStop(0.0, 'rgb(245,245,245)');
-  rGrad.addColorStop(0.11, 'rgb(238,238,238)');
-  rGrad.addColorStop(0.13, 'rgb(212,212,212)');
-  rGrad.addColorStop(0.5, 'rgb(198,198,198)');
-  rGrad.addColorStop(0.87, 'rgb(212,212,212)');
-  rGrad.addColorStop(0.89, 'rgb(238,238,238)');
-  rGrad.addColorStop(1.0, 'rgb(245,245,245)');
+  rGrad.addColorStop(0.0, 'rgb(248,248,248)');
+  rGrad.addColorStop(0.11, 'rgb(240,240,240)');
+  rGrad.addColorStop(0.135, 'rgb(218,218,218)');
+  rGrad.addColorStop(0.5, 'rgb(202,202,202)');
+  rGrad.addColorStop(0.865, 'rgb(218,218,218)');
+  rGrad.addColorStop(0.89, 'rgb(240,240,240)');
+  rGrad.addColorStop(1.0, 'rgb(248,248,248)');
   rctx.fillStyle = rGrad;
   rctx.fillRect(0, 0, size, size);
 
   bctx.fillStyle = 'rgb(128,128,128)';
   bctx.fillRect(0, 0, size, size);
 
-  // Subtle darker rubbered racing tire tracks
-  for (const bandX of [size * 0.3, size * 0.7]) {
-    const laneG = ctx.createLinearGradient(bandX - 54, 0, bandX + 54, 0);
-    laneG.addColorStop(0.0, 'rgba(18, 18, 22, 0)');
-    laneG.addColorStop(0.3, 'rgba(18, 18, 22, 0.34)');
-    laneG.addColorStop(0.7, 'rgba(18, 18, 22, 0.34)');
-    laneG.addColorStop(1.0, 'rgba(18, 18, 22, 0)');
-    ctx.fillStyle = laneG;
-    ctx.fillRect(bandX - 54, 0, 108, size);
-
-    rctx.fillStyle = 'rgba(164, 164, 164, 0.45)';
-    rctx.fillRect(bandX - 36, 0, 72, size);
+  // Subtle longitudinal asphalt repair patches (lived-in mountain highway detail)
+  for (let p = 0; p < 5; p++) {
+    const px = size * (0.16 + rand() * 0.52);
+    const py = rand() * size;
+    const pw = size * (0.06 + rand() * 0.12);
+    const ph = size * (0.09 + rand() * 0.18);
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(26, 27, 30, 0.22)' : 'rgba(92, 88, 84, 0.16)';
+    ctx.fillRect(px, py, pw, ph);
+    rctx.fillStyle = 'rgba(170,170,170,0.3)';
+    rctx.fillRect(px, py, pw, ph);
+    bctx.fillStyle = 'rgba(142,142,142,0.35)';
+    bctx.fillRect(px, py, pw, ph);
   }
 
-  // Asphalt micro-aggregate & gravel shoulder pebbles
-  for (let i = 0; i < 7200; i++) {
+  // Sun-catching rubbered racing tire tracks with worn-in smoothness
+  for (const bandX of [size * 0.295, size * 0.705]) {
+    const laneG = ctx.createLinearGradient(bandX - size * 0.1, 0, bandX + size * 0.1, 0);
+    laneG.addColorStop(0.0, 'rgba(16, 16, 20, 0)');
+    laneG.addColorStop(0.28, 'rgba(16, 16, 20, 0.36)');
+    laneG.addColorStop(0.72, 'rgba(16, 16, 20, 0.36)');
+    laneG.addColorStop(1.0, 'rgba(16, 16, 20, 0)');
+    ctx.fillStyle = laneG;
+    ctx.fillRect(bandX - size * 0.1, 0, size * 0.2, size);
+
+    const rrG = rctx.createLinearGradient(bandX - size * 0.08, 0, bandX + size * 0.08, 0);
+    rrG.addColorStop(0.0, 'rgba(122, 122, 122, 0)');
+    rrG.addColorStop(0.35, 'rgba(118, 118, 118, 0.85)');
+    rrG.addColorStop(0.65, 'rgba(118, 118, 118, 0.85)');
+    rrG.addColorStop(1.0, 'rgba(122, 122, 122, 0)');
+    rctx.fillStyle = rrG;
+    rctx.fillRect(bandX - size * 0.08, 0, size * 0.16, size);
+  }
+
+  // Asphalt micro-aggregate & tactile gravel shoulder pebbles
+  const speckCount = Math.round(24000 * (size / 1024));
+  for (let i = 0; i < speckCount; i++) {
     const x = Math.floor(rand() * size);
     const y = Math.floor(rand() * size);
-    const onGravel = x < size * 0.11 || x > size * 0.89;
-    const s = onGravel ? (rand() < 0.65 ? 2 : 3) : rand() < 0.82 ? 1 : 2;
-    const light = rand() > 0.46;
+    const onGravel = x < size * 0.115 || x > size * 0.885;
+    const s = onGravel ? (rand() < 0.55 ? 3 : rand() < 0.8 ? 4 : 5) : rand() < 0.78 ? 1 : 2;
+    const light = rand() > 0.45;
     if (onGravel) {
-      ctx.fillStyle = light ? 'rgba(218, 198, 168, 0.22)' : 'rgba(92, 72, 50, 0.26)';
-      bctx.fillStyle = light ? 'rgba(185,185,185,0.55)' : 'rgba(85,85,85,0.5)';
+      ctx.fillStyle = light ? 'rgba(224, 202, 168, 0.28)' : 'rgba(84, 62, 40, 0.34)';
+      bctx.fillStyle = light ? 'rgba(220,220,220,0.72)' : 'rgba(54,54,54,0.68)';
     } else {
-      ctx.fillStyle = light ? 'rgba(195, 192, 185, 0.055)' : 'rgba(16, 17, 20, 0.08)';
-      bctx.fillStyle = light ? 'rgba(148,148,148,0.35)' : 'rgba(104,104,104,0.35)';
+      ctx.fillStyle = light ? 'rgba(202, 196, 188, 0.065)' : 'rgba(14, 15, 18, 0.095)';
+      bctx.fillStyle = light ? 'rgba(162,162,162,0.42)' : 'rgba(92,92,92,0.42)';
     }
     ctx.fillRect(x, y, s, s);
     bctx.fillRect(x, y, s, s);
   }
 
-  // Crisp painted white mountain shoulder lines inside the gravel strip
-  ctx.fillStyle = '#f3eee4';
-  ctx.fillRect(Math.round(size * 0.12), 0, 9, size);
-  ctx.fillRect(Math.round(size * 0.88) - 9, 0, 9, size);
-  rctx.fillStyle = 'rgb(176,176,176)';
-  rctx.fillRect(Math.round(size * 0.12), 0, 9, size);
-  rctx.fillRect(Math.round(size * 0.88) - 9, 0, 9, size);
+  // Crisp painted tar-sealed mountain highway cracks (tile-friendly fade)
+  ctx.lineWidth = Math.max(1.5, size * 0.0022);
+  bctx.lineWidth = ctx.lineWidth * 1.4;
+  rctx.lineWidth = ctx.lineWidth * 1.8;
+  for (let c = 0; c < 14; c++) {
+    let cx = size * (0.14 + rand() * 0.72);
+    let cy = rand() * size;
+    const steps = 8 + Math.floor(rand() * 14);
+    ctx.strokeStyle = 'rgba(20, 20, 24, 0.48)';
+    bctx.strokeStyle = 'rgba(58, 58, 58, 0.55)';
+    rctx.strokeStyle = 'rgba(104, 104, 104, 0.55)'; // glossy dark tar seal!
+    ctx.beginPath();
+    bctx.beginPath();
+    rctx.beginPath();
+    ctx.moveTo(cx, cy);
+    bctx.moveTo(cx, cy);
+    rctx.moveTo(cx, cy);
+    for (let s = 0; s < steps; s++) {
+      cx += (rand() - 0.5) * size * 0.025;
+      cy += (rand() - 0.25) * size * 0.032;
+      ctx.lineTo(cx, cy);
+      bctx.lineTo(cx, cy);
+      rctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+    bctx.stroke();
+    rctx.stroke();
+  }
+
+  // Weathered painted white mountain shoulder lines inside the gravel strip
+  const lineW = Math.round(size * 0.017);
+  ctx.fillStyle = '#efe9dc';
+  ctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
+  ctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
+  rctx.fillStyle = 'rgb(168,168,168)';
+  rctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
+  rctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
+  bctx.fillStyle = 'rgb(154,154,154)';
+  bctx.fillRect(Math.round(size * 0.12), 0, lineW, size);
+  bctx.fillRect(Math.round(size * 0.88) - lineW, 0, lineW, size);
 
   if (includeCenterLine) {
     // Classic golden-amber dashed highway centerline
+    const dashW = Math.round(size * 0.019);
+    const dashStep = Math.round(size * 0.25);
     ctx.fillStyle = '#eab308';
-    const cx = Math.round(size * 0.5) - 5;
-    for (let y = 0; y < size; y += 128) {
-      ctx.fillRect(cx, y + 18, 10, 74);
+    rctx.fillStyle = 'rgb(166,166,166)';
+    const cx = Math.round(size * 0.5) - Math.round(dashW * 0.5);
+    for (let y = 0; y < size; y += dashStep) {
+      ctx.fillRect(cx, y + Math.round(dashStep * 0.14), dashW, Math.round(dashStep * 0.58));
+      rctx.fillRect(cx, y + Math.round(dashStep * 0.14), dashW, Math.round(dashStep * 0.58));
     }
   } else {
     // Subtle single-lane guide dashes inside the split fork decks
-    ctx.fillStyle = 'rgba(243, 238, 228, 0.42)';
-    const cx = Math.round(size * 0.5) - 3;
-    for (let y = 0; y < size; y += 128) {
-      ctx.fillRect(cx, y + 32, 6, 48);
+    const dashW = Math.round(size * 0.011);
+    const dashStep = Math.round(size * 0.25);
+    ctx.fillStyle = 'rgba(243, 238, 228, 0.44)';
+    const cx = Math.round(size * 0.5) - Math.round(dashW * 0.5);
+    for (let y = 0; y < size; y += dashStep) {
+      ctx.fillRect(cx, y + Math.round(dashStep * 0.25), dashW, Math.round(dashStep * 0.38));
     }
+  }
+
+  // Light scuff/dust wear flecks over painted lines for realism
+  for (let i = 0; i < Math.round(size * 1.1); i++) {
+    const onLeft = rand() < 0.42;
+    const onRight = !onLeft && rand() < 0.72;
+    const x = onLeft
+      ? size * 0.118 + rand() * lineW * 1.2
+      : onRight
+        ? size * 0.88 - lineW * 1.15 + rand() * lineW * 1.2
+        : size * 0.48 + rand() * size * 0.04;
+    const y = rand() * size;
+    ctx.fillStyle = 'rgba(92, 82, 68, 0.22)';
+    ctx.fillRect(x, y, 3, 2);
   }
 }
 
+function createDryStonePBR(size: number, rand: () => number) {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const h = document.createElement('canvas');
+  h.width = size;
+  h.height = size;
+  const hctx = h.getContext('2d')!;
+  const r = document.createElement('canvas');
+  r.width = size;
+  r.height = size;
+  const rctx = r.getContext('2d')!;
+
+  // Dark mortar base
+  ctx.fillStyle = '#4e4840';
+  ctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = 'rgb(42,42,42)';
+  hctx.fillRect(0, 0, size, size);
+  rctx.fillStyle = 'rgb(245,245,245)';
+  rctx.fillRect(0, 0, size, size);
+
+  const rows = 6;
+  const rowH = size / rows;
+  for (let row = 0; row < rows; row++) {
+    const cols = 3 + (row % 2);
+    const colW = size / cols;
+    const xOff = (row % 2) * (colW * 0.45);
+    for (let col = -1; col <= cols; col++) {
+      const bx = col * colW + xOff + 3;
+      const by = row * rowH + 3;
+      const bw = colW - 6;
+      const bh = rowH - 6;
+      const v = Math.round(126 + (rand() - 0.5) * 44);
+      const warm = Math.round((rand() - 0.4) * 18);
+      ctx.fillStyle = `rgb(${v + warm}, ${v + Math.round(warm * 0.5)}, ${v - 6})`;
+      ctx.fillRect(bx, by, bw, bh);
+      const hv = Math.round(188 + (rand() - 0.5) * 42);
+      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      hctx.fillRect(bx, by, bw, bh);
+      const rv = Math.round(212 + (rand() - 0.5) * 28);
+      rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
+      rctx.fillRect(bx, by, bw, bh);
+    }
+  }
+  // Fine granite grain speckle
+  for (let i = 0; i < 3600; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(255,245,230,0.08)' : 'rgba(28,24,20,0.12)';
+    hctx.fillStyle = rand() < 0.5 ? 'rgba(235,235,235,0.2)' : 'rgba(90,90,90,0.2)';
+    ctx.fillRect(x, y, 2, 2);
+    hctx.fillRect(x, y, 2, 2);
+  }
+  return { color: c, rough: r, normal: buildNormalMapCanvas(h, 3.2) };
+}
+
+function createGraniteRockPBR(size: number, rand: () => number) {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const h = document.createElement('canvas');
+  h.width = size;
+  h.height = size;
+  const hctx = h.getContext('2d')!;
+  const r = document.createElement('canvas');
+  r.width = size;
+  r.height = size;
+  const rctx = r.getContext('2d')!;
+
+  ctx.fillStyle = '#756e66';
+  ctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = 'rgb(128,128,128)';
+  hctx.fillRect(0, 0, size, size);
+  rctx.fillStyle = 'rgb(224,224,224)';
+  rctx.fillRect(0, 0, size, size);
+
+  // Horizontal stratified granite bands
+  for (let y = 0; y < size; y += 6) {
+    const tone = Math.round(108 + Math.sin(y * 0.09) * 18 + (rand() - 0.5) * 26);
+    ctx.fillStyle = `rgba(${tone + 8}, ${tone + 3}, ${tone - 4}, 0.42)`;
+    ctx.fillRect(0, y, size, 6);
+    const hv = Math.round(128 + Math.sin(y * 0.14) * 32 + (rand() - 0.5) * 40);
+    hctx.fillStyle = `rgba(${hv},${hv},${hv},0.55)`;
+    hctx.fillRect(0, y, size, 6);
+  }
+  // Sharp fractured rock crevices
+  ctx.lineWidth = 2;
+  hctx.lineWidth = 2.5;
+  for (let k = 0; k < 18; k++) {
+    let x = rand() * size;
+    let y = rand() * size;
+    ctx.strokeStyle = 'rgba(38, 34, 30, 0.35)';
+    hctx.strokeStyle = 'rgba(40, 40, 40, 0.65)';
+    ctx.beginPath();
+    hctx.beginPath();
+    ctx.moveTo(x, y);
+    hctx.moveTo(x, y);
+    for (let s = 0; s < 6; s++) {
+      x += (rand() - 0.25) * 34;
+      y += (rand() - 0.5) * 20;
+      ctx.lineTo(x, y);
+      hctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    hctx.stroke();
+  }
+  for (let i = 0; i < 4200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(240,232,216,0.08)' : 'rgba(22,20,18,0.12)';
+    hctx.fillStyle = rand() < 0.5 ? 'rgba(220,220,220,0.22)' : 'rgba(72,72,72,0.22)';
+    ctx.fillRect(x, y, 2, 2);
+    hctx.fillRect(x, y, 2, 2);
+  }
+  return { color: c, rough: r, normal: buildNormalMapCanvas(h, 3.6) };
+}
+
+function createTimberGrainPBR(size: number, rand: () => number) {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const h = document.createElement('canvas');
+  h.width = size;
+  h.height = size;
+  const hctx = h.getContext('2d')!;
+
+  ctx.fillStyle = '#735035';
+  ctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = 'rgb(128,128,128)';
+  hctx.fillRect(0, 0, size, size);
+
+  for (let x = 0; x < size; x += 2) {
+    const wave = Math.sin(x * 0.17) * 10 + (rand() - 0.5) * 18;
+    const r = Math.round(115 + wave);
+    const g = Math.round(80 + wave * 0.72);
+    const b = Math.round(52 + wave * 0.45);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(x, 0, 2, size);
+    const hv = Math.round(128 + wave * 2.1);
+    hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    hctx.fillRect(x, 0, 2, size);
+  }
+  return { color: c, normal: buildNormalMapCanvas(h, 2.4) };
+}
+
 function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
-  const size = 512;
+  const size = 1024;
   const rand = createSeededRandom(8842);
 
   const rc = document.createElement('canvas');
@@ -189,6 +470,7 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
   const bctx = bc.getContext('2d')!;
 
   drawAsphaltBase(rctx, rgctx, bctx, size, rand, true);
+  const roadNormalCanvas = buildNormalMapCanvas(bc, 2.8);
 
   // Narrow single-lane asphalt texture for split-fork tunnel & cliff decks
   const lc = document.createElement('canvas');
@@ -203,6 +485,10 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
   tmpB.height = size;
   drawAsphaltBase(lctx, tmpR.getContext('2d')!, tmpB.getContext('2d')!, size, createSeededRandom(9117), false);
 
+  const stonePbr = createDryStonePBR(256, createSeededRandom(3105));
+  const rockPbr = createGraniteRockPBR(256, createSeededRandom(4427));
+  const timberPbr = createTimberGrainPBR(256, createSeededRandom(5519));
+
   // Crisp Start/Finish checkered line
   const cc = document.createElement('canvas');
   cc.width = 512;
@@ -214,16 +500,22 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
   const ch = cc.height / rows;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      cctx.fillStyle = (r + c) % 2 === 0 ? '#f8f5ef' : '#1b1d22';
+      cctx.fillStyle = (r + c) % 2 === 0 ? '#f2ede2' : '#1b1d22';
       cctx.fillRect(c * cw, r * ch, cw, ch);
     }
   }
 
-  const setup = (canvas: HTMLCanvasElement, isColor: boolean, repeatY = 1): THREE.CanvasTexture => {
+  const setup = (
+    canvas: HTMLCanvasElement,
+    isColor: boolean,
+    wrapX: THREE.Wrapping = THREE.ClampToEdgeWrapping,
+    repeatX = 1,
+    repeatY = 1
+  ): THREE.CanvasTexture => {
     const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapS = wrapX;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, repeatY);
+    tex.repeat.set(repeatX, repeatY);
     tex.anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
     if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
@@ -232,22 +524,50 @@ function createGraniteRoadTextures(maxAnisotropy: number): GraniteRoadTextures {
 
   const roadMap = setup(rc, true);
   const roadRoughness = setup(rgc, false);
-  const roadBump = setup(bc, false);
+  const roadNormal = setup(roadNormalCanvas, false);
   const laneMap = setup(lc, true);
+
+  const stoneMap = setup(stonePbr.color, true, THREE.RepeatWrapping, 2, 1);
+  const stoneNormal = setup(stonePbr.normal, false, THREE.RepeatWrapping, 2, 1);
+  const stoneRoughness = setup(stonePbr.rough, false, THREE.RepeatWrapping, 2, 1);
+
+  const rockMap = setup(rockPbr.color, true, THREE.RepeatWrapping, 2, 2);
+  const rockNormal = setup(rockPbr.normal, false, THREE.RepeatWrapping, 2, 2);
+  const rockRoughness = setup(rockPbr.rough, false, THREE.RepeatWrapping, 2, 2);
+
+  const timberMap = setup(timberPbr.color, true, THREE.RepeatWrapping, 1, 2);
+  const timberNormal = setup(timberPbr.normal, false, THREE.RepeatWrapping, 1, 2);
+
   const checker = setup(cc, true);
   checker.wrapT = THREE.ClampToEdgeWrapping;
 
   return {
     roadMap,
     roadRoughness,
-    roadBump,
+    roadNormal,
     laneMap,
+    stoneMap,
+    stoneNormal,
+    stoneRoughness,
+    rockMap,
+    rockNormal,
+    rockRoughness,
+    timberMap,
+    timberNormal,
     checker,
     dispose: () => {
       roadMap.dispose();
       roadRoughness.dispose();
-      roadBump.dispose();
+      roadNormal.dispose();
       laneMap.dispose();
+      stoneMap.dispose();
+      stoneNormal.dispose();
+      stoneRoughness.dispose();
+      rockMap.dispose();
+      rockNormal.dispose();
+      rockRoughness.dispose();
+      timberMap.dispose();
+      timberNormal.dispose();
       checker.dispose();
     },
   };
@@ -454,43 +774,54 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   const roadMat = new THREE.MeshStandardMaterial({
     map: tex.roadMap,
     roughnessMap: tex.roadRoughness,
-    bumpMap: tex.roadBump,
-    bumpScale: 0.08,
-    roughness: 0.92,
-    metalness: 0.04,
+    normalMap: tex.roadNormal,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    roughness: 0.94,
+    metalness: 0.05,
   });
   const splitLaneMat = new THREE.MeshStandardMaterial({
     map: tex.laneMap,
     roughnessMap: tex.roadRoughness,
-    bumpMap: tex.roadBump,
-    bumpScale: 0.07,
-    roughness: 0.9,
-    metalness: 0.04,
+    normalMap: tex.roadNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.92,
+    metalness: 0.05,
   });
   const graniteFasciaMat = new THREE.MeshStandardMaterial({
-    color: 0x6f6860,
-    roughness: 0.92,
-    metalness: 0.04,
-    flatShading: true,
+    color: 0xbeb5a8,
+    map: tex.rockMap,
+    normalMap: tex.rockNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: tex.rockRoughness,
+    roughness: 0.94,
+    metalness: 0.03,
   });
   const stoneWallMat = new THREE.MeshStandardMaterial({
-    color: 0x867e73,
-    roughness: 0.94,
+    color: 0xc8bfb2,
+    map: tex.stoneMap,
+    normalMap: tex.stoneNormal,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughnessMap: tex.stoneRoughness,
+    roughness: 0.95,
     metalness: 0.02,
-    flatShading: true,
   });
   const tunnelRockMat = new THREE.MeshStandardMaterial({
-    color: 0x5c5752,
+    color: 0x9c948b,
+    map: tex.rockMap,
+    normalMap: tex.rockNormal,
+    normalScale: new THREE.Vector2(1.35, 1.35),
+    roughnessMap: tex.rockRoughness,
     roughness: 0.96,
     metalness: 0.03,
-    flatShading: true,
     side: THREE.DoubleSide,
   });
   const timberMat = new THREE.MeshStandardMaterial({
-    color: 0x6b4b32,
+    color: 0xc9b49c,
+    map: tex.timberMap,
+    normalMap: tex.timberNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughness: 0.88,
     metalness: 0.02,
-    flatShading: true,
   });
   const lampMat = new THREE.MeshBasicMaterial({
     color: 0xffc66e,
@@ -522,6 +853,9 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   );
   const mainRoadMesh = new THREE.Mesh(mainStrip.topGeom, roadMat);
   const mainHullMesh = new THREE.Mesh(mainStrip.hullGeom, graniteFasciaMat);
+  mainRoadMesh.receiveShadow = true;
+  mainHullMesh.castShadow = true;
+  mainHullMesh.receiveShadow = true;
   group.add(mainRoadMesh, mainHullMesh);
   disposables.push(mainStrip.topGeom, mainStrip.hullGeom);
 
@@ -563,6 +897,12 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   const leftHullMesh = new THREE.Mesh(leftStrip.hullGeom, graniteFasciaMat);
   const rightRoadMesh = new THREE.Mesh(rightStrip.topGeom, splitLaneMat);
   const rightHullMesh = new THREE.Mesh(rightStrip.hullGeom, graniteFasciaMat);
+  leftRoadMesh.receiveShadow = true;
+  rightRoadMesh.receiveShadow = true;
+  leftHullMesh.castShadow = true;
+  leftHullMesh.receiveShadow = true;
+  rightHullMesh.castShadow = true;
+  rightHullMesh.receiveShadow = true;
   group.add(leftRoadMesh, leftHullMesh, rightRoadMesh, rightHullMesh);
   disposables.push(leftStrip.topGeom, leftStrip.hullGeom, rightStrip.topGeom, rightStrip.hullGeom);
 
@@ -630,6 +970,12 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   tunnelLampMesh.instanceMatrix.needsUpdate = true;
   tunnelArchMesh.computeBoundingSphere();
   tunnelLampMesh.computeBoundingSphere();
+  tunnelArchMesh.castShadow = true;
+  tunnelArchMesh.receiveShadow = true;
+  portalMeshA.castShadow = true;
+  portalMeshA.receiveShadow = true;
+  portalMeshB.castShadow = true;
+  portalMeshB.receiveShadow = true;
   group.add(tunnelArchMesh, tunnelLampMesh, portalMeshA, portalMeshB);
   disposables.push(tunnelArcGeom, tunnelLampGeom, portalCollarGeom);
 
@@ -648,6 +994,8 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   }
   medianMesh.instanceMatrix.needsUpdate = true;
   medianMesh.computeBoundingSphere();
+  medianMesh.castShadow = true;
+  medianMesh.receiveShadow = true;
   group.add(medianMesh);
   disposables.push(medianBoxGeom);
 
@@ -677,6 +1025,12 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   const sBeamGeom = new THREE.BoxGeometry(sHalfW * 2 + 2.2, 1.1, 1.1);
   const sBeam = new THREE.Mesh(sBeamGeom, stoneWallMat);
   sBeam.position.set(0, 10.6, 0);
+  sPL.castShadow = true;
+  sPR.castShadow = true;
+  sBeam.castShadow = true;
+  sPL.receiveShadow = true;
+  sPR.receiveShadow = true;
+  sBeam.receiveShadow = true;
 
   const leftSignTex = createSplitSignTexture('left');
   const rightSignTex = createSplitSignTexture('right');
@@ -806,6 +1160,10 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   chevInst.instanceMatrix.needsUpdate = true;
   chevInst.computeBoundingSphere();
 
+  wallInst.castShadow = true;
+  wallInst.receiveShadow = true;
+  postInst.castShadow = true;
+  chevInst.castShadow = true;
   group.add(wallInst, postInst, refInst, chevInst);
   disposables.push(wallGeom, postGeom, refGeom, chevTex, chevGeom, chevMat);
 
@@ -939,6 +1297,10 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
   if (sRockInst.instanceColor) sRockInst.instanceColor.needsUpdate = true;
   sRockInst.computeBoundingSphere();
 
+  shrubInst.castShadow = true;
+  shrubInst.receiveShadow = true;
+  sRockInst.castShadow = true;
+  sRockInst.receiveShadow = true;
   group.add(shrubInst, sRockInst);
   disposables.push(shrubGeom, shrubMat, sRockGeom, sRockMat);
 
@@ -965,14 +1327,23 @@ export function buildGraniteTrack(maxAnisotropy = 4): TrackBuildResult {
 
   const checkerGeom = new THREE.PlaneGeometry(sf.width * 0.86, 4.4);
   checkerGeom.rotateX(-Math.PI * 0.5);
-  const checkerMat = new THREE.MeshBasicMaterial({
+  const checkerMat = new THREE.MeshStandardMaterial({
     map: tex.checker,
+    roughness: 0.78,
+    metalness: 0.02,
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
   const checkerMesh = new THREE.Mesh(checkerGeom, checkerMat);
   checkerMesh.position.set(0, 0.06, 0);
+  checkerMesh.receiveShadow = true;
+  pL.castShadow = true;
+  pR.castShadow = true;
+  beam.castShadow = true;
+  pL.receiveShadow = true;
+  pR.receiveShadow = true;
+  beam.receiveShadow = true;
 
   gantry.add(pL, pR, beam, trim, checkerMesh);
   group.add(gantry);
