@@ -168,33 +168,102 @@ export function createStratifiedGranitePBR(
   rctx.fillStyle = 'rgb(220,220,220)';
   rctx.fillRect(0, 0, size, size);
 
-  for (let y = 0; y < size; y += 5) {
-    const tone = Math.round(148 + Math.sin(y * 0.085) * 20 + (rand() - 0.5) * 28);
+  // Periodic seamless horizontal granite strata (integer harmonics wrap cleanly at y = 0 / size)
+  const twoPi = Math.PI * 2;
+  for (let y = 0; y < size; y += 2) {
+    const wy = (y / size) * twoPi;
+    const tone = Math.round(
+      148 +
+        Math.sin(wy * 3.0) * 14 +
+        Math.cos(wy * 7.0 + 0.8) * 9 +
+        Math.sin(wy * 13.0 - 0.5) * 6 +
+        (rand() - 0.5) * 10
+    );
     ctx.fillStyle = `rgba(${tone + 6}, ${tone + 1}, ${tone - 8}, 0.42)`;
-    ctx.fillRect(0, y, size, 5);
-    const hv = Math.round(128 + Math.sin(y * 0.13) * 36 + (rand() - 0.5) * 40);
+    ctx.fillRect(0, y, size, 2);
+    const hv = Math.round(
+      128 +
+        Math.sin(wy * 4.0) * 26 +
+        Math.cos(wy * 9.0 + 1.1) * 16 +
+        (rand() - 0.5) * 14
+    );
     hctx.fillStyle = `rgba(${hv},${hv},${hv},0.55)`;
-    hctx.fillRect(0, y, size, 5);
+    hctx.fillRect(0, y, size, 2);
   }
-  ctx.lineWidth = 2;
-  hctx.lineWidth = 2.6;
+
+  // Subtle seamless mineral mottling blobs wrapped across tile edges
+  const drawWrappedEllipse = (
+    target: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rx: number,
+    ry: number,
+    rot: number
+  ) => {
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = x + ox;
+        const py = y + oy;
+        if (px + rx < 0 || px - rx > size || py + ry < 0 || py - ry > size) continue;
+        target.beginPath();
+        target.ellipse(px, py, rx, ry, rot, 0, Math.PI * 2);
+        target.fill();
+      }
+    }
+  };
+  for (let i = 0; i < 36; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rx = 14 + rand() * 30;
+    const ry = 6 + rand() * 14;
+    const rot = (rand() - 0.5) * 0.45;
+    const warm = rand() < 0.5;
+    ctx.fillStyle = warm ? 'rgba(202, 186, 162, 0.14)' : 'rgba(66, 60, 54, 0.14)';
+    drawWrappedEllipse(ctx, x, y, rx, ry, rot);
+    hctx.fillStyle = warm ? 'rgba(168,168,168,0.22)' : 'rgba(92,92,92,0.22)';
+    drawWrappedEllipse(hctx, x, y, rx, ry, rot);
+    rctx.fillStyle = warm ? 'rgba(238,238,238,0.2)' : 'rgba(188,188,188,0.2)';
+    drawWrappedEllipse(rctx, x, y, rx, ry, rot);
+  }
+
+  // Toroidally wrapped fractured rock crevices (zero seam clipping across tile boundaries)
   for (let k = 0; k < 20; k++) {
+    const pts: Array<[number, number]> = [];
     let x = rand() * size;
     let y = rand() * size;
-    ctx.strokeStyle = 'rgba(42, 36, 30, 0.34)';
-    hctx.strokeStyle = 'rgba(34, 34, 34, 0.68)';
-    ctx.beginPath();
-    hctx.beginPath();
-    ctx.moveTo(x, y);
-    hctx.moveTo(x, y);
-    for (let s = 0; s < 6; s++) {
-      x += (rand() - 0.28) * 36;
-      y += (rand() - 0.5) * 22;
-      ctx.lineTo(x, y);
-      hctx.lineTo(x, y);
+    pts.push([x, y]);
+    for (let s = 0; s < 7; s++) {
+      x += (rand() - 0.28) * 34;
+      y += (rand() - 0.5) * 18;
+      pts.push([x, y]);
     }
-    ctx.stroke();
-    hctx.stroke();
+    const strokeWrapped = (
+      target: CanvasRenderingContext2D,
+      style: string,
+      width: number,
+      shiftY = 0
+    ) => {
+      target.strokeStyle = style;
+      target.lineWidth = width;
+      target.lineCap = 'round';
+      target.lineJoin = 'round';
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          target.beginPath();
+          target.moveTo(pts[0][0] + ox, pts[0][1] + oy + shiftY);
+          for (let s = 1; s < pts.length; s++) {
+            target.lineTo(pts[s][0] + ox, pts[s][1] + oy + shiftY);
+          }
+          target.stroke();
+        }
+      }
+    };
+    // Subtle sunlit ridge highlight along upper edge of crack
+    strokeWrapped(ctx, 'rgba(232, 220, 200, 0.16)', 2.2, -1.6);
+    strokeWrapped(hctx, 'rgba(196, 196, 196, 0.32)', 2.2, -1.6);
+    // Deep crevice groove
+    strokeWrapped(ctx, 'rgba(38, 32, 27, 0.38)', 1.8);
+    strokeWrapped(hctx, 'rgba(30, 30, 30, 0.7)', 2.5);
   }
   for (let i = 0; i < 4200; i++) {
     const x = rand() * size;
@@ -498,49 +567,114 @@ export function createPineBarkPBR(maxAnisotropy = 4): PBRMapSet {
   h.height = size;
   const hctx = h.getContext('2d')!;
 
-  ctx.fillStyle = '#5a3d2b';
+  ctx.fillStyle = '#4f3525';
   ctx.fillRect(0, 0, size, size);
-  hctx.fillStyle = 'rgb(96,96,96)';
+  hctx.fillStyle = 'rgb(64,64,64)';
   hctx.fillRect(0, 0, size, size);
 
-  // Overlapping vertical bark plates & deep fissures
-  for (let i = 0; i < 64; i++) {
+  // Organic vertical Ponderosa / Sierra cedar ridges with tapered ends & sinuous fissures
+  const drawOrganicRidge = (
+    target: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    pw: number,
+    ph: number,
+    curve: number,
+    fillStyle: string,
+    strokeStyle: string,
+    lineWidth: number
+  ) => {
+    const steps = 6;
+    const leftPts: Array<[number, number]> = [];
+    const rightPts: Array<[number, number]> = [];
+    for (let s = 0; s <= steps; s++) {
+      const f = s / steps;
+      const y = py + f * ph;
+      // Taper cleanly at top & bottom tips so plates interlock organically instead of forming bricks
+      const taper = Math.pow(Math.sin(f * Math.PI), 0.55);
+      const halfW = pw * 0.5 * (0.28 + 0.72 * taper);
+      const wave = Math.sin(f * Math.PI * 1.4 + curve) * 3.8;
+      leftPts.push([px + wave - halfW, y]);
+      rightPts.push([px + wave + halfW, y]);
+    }
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        target.beginPath();
+        target.moveTo(leftPts[0][0] + ox, leftPts[0][1] + oy);
+        for (let s = 1; s <= steps; s++) {
+          target.lineTo(leftPts[s][0] + ox, leftPts[s][1] + oy);
+        }
+        for (let s = steps; s >= 0; s--) {
+          target.lineTo(rightPts[s][0] + ox, rightPts[s][1] + oy);
+        }
+        target.closePath();
+        target.fillStyle = fillStyle;
+        target.fill();
+        target.strokeStyle = strokeStyle;
+        target.lineWidth = lineWidth;
+        target.lineJoin = 'round';
+        target.stroke();
+      }
+    }
+  };
+
+  for (let i = 0; i < 72; i++) {
     const px = rand() * size;
     const py = rand() * size;
-    const pw = 10 + rand() * 20;
-    const ph = 38 + rand() * 76;
-    const shade = Math.round(78 + rand() * 44);
-    const fillCol = `rgb(${shade + 22}, ${Math.round(shade * 0.72)}, ${Math.round(shade * 0.5)})`;
-    const hv = Math.round(145 + rand() * 88);
+    const pw = 10 + rand() * 18;
+    const ph = 42 + rand() * 88;
+    const curve = rand() * Math.PI * 2;
+    const shade = Math.round(78 + rand() * 48);
+    // Warm cinnamon-russet variation characteristic of Yosemite Ponderosa pine bark
+    const warm = rand() < 0.35 ? 14 : 0;
+    const fillCol = `rgb(${Math.min(180, shade + 24 + warm)}, ${Math.round(shade * 0.72 + warm * 0.4)}, ${Math.round(shade * 0.49)})`;
+    const hv = Math.round(142 + rand() * 88);
 
-    const drawPlate = (ox: number, oy: number) => {
-      ctx.fillStyle = fillCol;
-      ctx.fillRect(px + ox, py + oy, pw, ph);
-      // Dark fissure border
-      ctx.strokeStyle = 'rgba(28, 17, 11, 0.78)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(px + ox, py + oy, pw, ph);
-      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
-      hctx.fillRect(px + ox, py + oy, pw, ph);
-      hctx.strokeStyle = 'rgb(28,28,28)';
-      hctx.lineWidth = 2.6;
-      hctx.strokeRect(px + ox, py + oy, pw, ph);
-    };
-
-    drawPlate(0, 0);
-    if (px + pw > size) drawPlate(-size, 0);
-    if (py + ph > size) drawPlate(0, -size);
-    if (px + pw > size && py + ph > size) drawPlate(-size, -size);
+    drawOrganicRidge(ctx, px, py, pw, ph, curve, fillCol, 'rgba(24, 14, 9, 0.72)', 2.4);
+    drawOrganicRidge(hctx, px, py, pw, ph, curve, `rgb(${hv},${hv},${hv})`, 'rgb(26,26,26)', 3.0);
   }
 
-  // Fine fibrous grain
+  // Deep sinuous vertical bark cracks cutting seamlessly across the plates
+  for (let k = 0; k < 22; k++) {
+    const pts: Array<[number, number]> = [];
+    let x = rand() * size;
+    let y = rand() * size;
+    pts.push([x, y]);
+    for (let s = 0; s < 8; s++) {
+      x += (rand() - 0.5) * 9;
+      y += 14 + rand() * 18;
+      pts.push([x, y]);
+    }
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        ctx.strokeStyle = 'rgba(20, 12, 8, 0.58)';
+        ctx.lineWidth = 2.0;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+        for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0] + ox, pts[s][1] + oy);
+        ctx.stroke();
+
+        hctx.strokeStyle = 'rgb(18,18,18)';
+        hctx.lineWidth = 2.8;
+        hctx.lineCap = 'round';
+        hctx.beginPath();
+        hctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+        for (let s = 1; s < pts.length; s++) hctx.lineTo(pts[s][0] + ox, pts[s][1] + oy);
+        hctx.stroke();
+      }
+    }
+  }
+
+  // Fine vertical fibrous grain
   for (let i = 0; i < 2400; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    ctx.fillStyle = rand() < 0.5 ? 'rgba(155,112,78,0.14)' : 'rgba(24,14,8,0.22)';
-    ctx.fillRect(x, y, 2, 5 + rand() * 7);
-    hctx.fillStyle = rand() < 0.5 ? 'rgba(210,210,210,0.2)' : 'rgba(40,40,40,0.2)';
-    hctx.fillRect(x, y, 2, 5);
+    const len = 5 + rand() * 8;
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(164,116,78,0.14)' : 'rgba(24,14,8,0.22)';
+    ctx.fillRect(x, y, 1.5, len);
+    hctx.fillStyle = rand() < 0.5 ? 'rgba(212,212,212,0.2)' : 'rgba(42,42,42,0.2)';
+    hctx.fillRect(x, y, 1.5, len);
   }
 
   const map = makeTex(c, true, 1, 3, maxAnisotropy);

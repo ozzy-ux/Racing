@@ -455,21 +455,132 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   rGeom.setAttribute('uv', new THREE.Float32BufferAttribute(rUvs, 2));
   rGeom.setIndex(rIdx);
   rGeom.computeVertexNormals();
-  const rMat = new THREE.MeshStandardMaterial({
-    color: 0x6d9bb8,
-    normalMap: riverNormal ?? undefined,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.14,
-    metalness: 0.56,
-    emissive: 0x3b4e63,
-    emissiveIntensity: 0.24,
+  const riverUniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(0.32, 0.24, -0.92).normalize() },
+    uDeepColor: { value: new THREE.Color(0x1f4354) },
+    uShallowColor: { value: new THREE.Color(0x4b747a) },
+    uSkyZenith: { value: new THREE.Color(0x4c73a8) },
+    uSkyHorizon: { value: new THREE.Color(0xe8caa4) },
+    uSunColor: { value: new THREE.Color(0xffdfa6) },
+    uFoamColor: { value: new THREE.Color(0xf2ebe0) },
+    uFogColor: { value: new THREE.Color(0xe8caa4) },
+    uFogDensity: { value: 0.00027 },
+    uHasNormalMap: { value: riverNormal ? 1.0 : 0.0 },
+    uNormalMap: { value: riverNormal },
+  };
+  const rMat = new THREE.ShaderMaterial({
+    uniforms: riverUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uDeepColor;
+      uniform vec3 uShallowColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uSunColor;
+      uniform vec3 uFoamColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform float uHasNormalMap;
+      uniform sampler2D uNormalMap;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+
+      float hash21(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+
+      float noise2(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      void main() {
+        // Dual-layer scrolling ripples so water motion feels organic without visible tiling
+        vec2 uv1 = vUv * vec2(1.6, 2.2) + vec2(uTime * 0.025, -uTime * 0.14);
+        vec2 uv2 = vUv * vec2(2.7, 3.4) + vec2(-uTime * 0.032, -uTime * 0.09);
+
+        vec3 n1 = vec3(0.0, 1.0, 0.0);
+        if (uHasNormalMap > 0.5) {
+          vec3 m1 = texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0;
+          vec3 m2 = texture2D(uNormalMap, uv2).xyz * 2.0 - 1.0;
+          vec2 perturb = (m1.xy + m2.xy) * 0.19;
+          n1 = normalize(vec3(perturb.x, 1.0, perturb.y));
+        } else {
+          float w = (noise2(uv1 * 8.0) - 0.5) * 0.18 + (noise2(uv2 * 11.0) - 0.5) * 0.12;
+          n1 = normalize(vec3(w, 1.0, w * 0.8));
+        }
+
+        vec3 viewVec = cameraPosition - vWorldPos;
+        float viewDist = length(viewVec);
+        vec3 V = viewVec / max(viewDist, 0.001);
+        vec3 N = n1;
+
+        // Bank proximity (0 at shore edge, 1 at deep river center)
+        float bankDist = min(vUv.x, 1.0 - vUv.x) * 2.0;
+        float depthT = smoothstep(0.0, 0.55, bankDist);
+        vec3 waterBase = mix(uShallowColor, uDeepColor, depthT);
+
+        // Schlick Fresnel sky reflection blending slate zenith into warm golden horizon
+        float ndotv = max(dot(N, V), 0.0);
+        float fresnel = 0.06 + 0.94 * pow(1.0 - ndotv, 3.8);
+        vec3 R = reflect(-V, N);
+        float rElev = clamp(R.y, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.0, 0.58, rElev));
+        vec3 col = mix(waterBase, skyRefl, clamp(fresnel * 0.88, 0.0, 0.92));
+
+        // Golden-hour solar shimmer & tight specular sparkle across ripples
+        vec3 L = normalize(uSunDir);
+        vec3 H = normalize(L + V);
+        float ndoth = max(dot(N, H), 0.0);
+        float broadGlint = pow(ndoth, 28.0) * 0.42;
+        float tightGlint = pow(ndoth, 220.0) * 2.1;
+        col += uSunColor * (broadGlint + tightGlint);
+
+        // Subtle wispy white foam lines hugging both riverbanks
+        float foamNoise = noise2(vec2(vUv.x * 14.0, vUv.y * 5.0 - uTime * 0.55)) * 0.65
+                        + noise2(vec2(vUv.x * 26.0, vUv.y * 10.0 - uTime * 0.85)) * 0.35;
+        float shoreMask = 1.0 - smoothstep(0.02, 0.24, bankDist);
+        float foam = smoothstep(0.42, 0.72, foamNoise * 0.85 + shoreMask * 0.72) * shoreMask;
+        // Faint drifting current streaks in mid-channel
+        float streak = smoothstep(0.76, 0.92, noise2(vec2(vUv.x * 20.0, vUv.y * 2.4 - uTime * 0.42))) * 0.14 * depthT;
+        col = mix(col, uFoamColor, clamp(foam * 0.78 + streak, 0.0, 0.85));
+
+        // Soft FogExp2 matched exactly to the arena atmosphere
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * viewDist * viewDist);
+        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
   });
   const riverMesh = new THREE.Mesh(rGeom, rMat);
   group.add(riverMesh);
   disposables.push(rGeom, rMat);
 
   // --- 3. Solid Granite Viaduct Piers Anchoring the Road Down into the Valley ---
-  const pierGeom = new THREE.CylinderGeometry(2.6, 4.4, 1, 8);
+  const pierGeom = new THREE.CylinderGeometry(2.35, 3.85, 1, 8);
+  const pierCapGeom = new THREE.BoxGeometry(14.0, 2.35, 4.8);
+  const pierFootGeom = new THREE.CylinderGeometry(4.9, 6.6, 10.5, 8);
   const pierMat = new THREE.MeshStandardMaterial({
     color: 0xd0c8bc,
     map: pierPbr.map,
@@ -479,35 +590,65 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     metalness: 0.03,
   });
   const pierMatrices: THREE.Matrix4[] = [];
+  const pierCapMatrices: THREE.Matrix4[] = [];
+  const pierFootMatrices: THREE.Matrix4[] = [];
   const _m4 = new THREE.Matrix4();
   const _pos = new THREE.Vector3();
   const _quat = new THREE.Quaternion();
   const _scl = new THREE.Vector3();
+  const _upAxis = new THREE.Vector3(0, 1, 0);
 
   for (let i = 0; i < trackFrames.length; i += 6) {
     const f = trackFrames[i];
     // Anchor under the solid box girder deck (offset slightly below lower tunnel lane when inside split)
     const inSplit = f.t >= 0.415 && f.t <= 0.585;
     const deckUnderY = f.position.y - (inSplit ? 7.6 : 4.4);
-    const groundY = sampleMeshY(f.position.x, f.position.z) - 8;
+    const terrainY = sampleMeshY(f.position.x, f.position.z);
+    const groundY = terrainY - 8;
     const height = deckUnderY - groundY;
     if (height < 4) continue;
 
+    const roadYaw = Math.atan2(f.tangent.x, f.tangent.z);
+    _quat.setFromAxisAngle(_upAxis, roadYaw);
+
     _pos.set(f.position.x, groundY + height * 0.5, f.position.z);
-    _quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.t * 10);
     _scl.set(inSplit ? 1.45 : 1.05, height, inSplit ? 1.35 : 1.05);
     _m4.compose(_pos, _quat, _scl);
     pierMatrices.push(_m4.clone());
+
+    // Engineered flared crosshead cap carrying the highway box girder
+    _pos.set(f.position.x, deckUnderY - 0.7, f.position.z);
+    _scl.set(inSplit ? 1.42 : 1.08, 1.0, inSplit ? 1.25 : 1.0);
+    _m4.compose(_pos, _quat, _scl);
+    pierCapMatrices.push(_m4.clone());
+
+    // Stepped concrete foundation footing seated into the valley slope
+    _pos.set(f.position.x, terrainY - 2.2, f.position.z);
+    _scl.set(inSplit ? 1.38 : 1.05, 1.0, inSplit ? 1.38 : 1.05);
+    _m4.compose(_pos, _quat, _scl);
+    pierFootMatrices.push(_m4.clone());
   }
 
   const pierInst = new THREE.InstancedMesh(pierGeom, pierMat, pierMatrices.length);
+  const pierCapInst = new THREE.InstancedMesh(pierCapGeom, pierMat, pierCapMatrices.length);
+  const pierFootInst = new THREE.InstancedMesh(pierFootGeom, pierMat, pierFootMatrices.length);
   pierMatrices.forEach((m, idx) => pierInst.setMatrixAt(idx, m));
+  pierCapMatrices.forEach((m, idx) => pierCapInst.setMatrixAt(idx, m));
+  pierFootMatrices.forEach((m, idx) => pierFootInst.setMatrixAt(idx, m));
   pierInst.instanceMatrix.needsUpdate = true;
+  pierCapInst.instanceMatrix.needsUpdate = true;
+  pierFootInst.instanceMatrix.needsUpdate = true;
   pierInst.computeBoundingSphere();
+  pierCapInst.computeBoundingSphere();
+  pierFootInst.computeBoundingSphere();
   pierInst.castShadow = false;
   pierInst.receiveShadow = true;
-  group.add(pierInst);
-  disposables.push(pierGeom, pierMat);
+  pierCapInst.castShadow = false;
+  pierCapInst.receiveShadow = true;
+  pierFootInst.castShadow = false;
+  pierFootInst.receiveShadow = true;
+  group.add(pierInst, pierCapInst, pierFootInst);
+  disposables.push(pierGeom, pierCapGeom, pierFootGeom, pierMat);
 
   // --- 4. Instanced Pine Groves (Near: 3D bark trunks + V-fold branch cards; Far: 4-tri crossed impostors) ---
   const pineTrunkGeom = buildPineTrunkGeometry();
@@ -821,32 +962,125 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     wc.height = 256;
     const wctx = wc.getContext('2d');
     if (wctx) {
-      wctx.fillStyle = '#c8e4f5';
+      wctx.fillStyle = '#9fc5de';
       wctx.fillRect(0, 0, 128, 256);
       const wfRand = createSeededRandom(8842);
-      for (let i = 0; i < 64; i++) {
+      for (let i = 0; i < 84; i++) {
         const sx = wfRand() * 128;
         const sy = wfRand() * 256;
-        const sw = 2 + wfRand() * 7;
-        const sh = 26 + wfRand() * 72;
-        wctx.fillStyle = wfRand() < 0.65 ? 'rgba(255, 255, 255, 0.72)' : 'rgba(130, 185, 220, 0.52)';
+        const sw = 2 + wfRand() * 8;
+        const sh = 28 + wfRand() * 86;
+        wctx.fillStyle = wfRand() < 0.62 ? 'rgba(255, 252, 246, 0.78)' : 'rgba(112, 168, 206, 0.48)';
         wctx.fillRect(sx, sy, sw, sh);
         if (sy + sh > 256) wctx.fillRect(sx, sy - 256, sw, sh);
       }
       wfTex = new THREE.CanvasTexture(wc);
       wfTex.wrapS = THREE.RepeatWrapping;
       wfTex.wrapT = THREE.RepeatWrapping;
-      wfTex.repeat.set(1, 2.2);
+      wfTex.colorSpace = THREE.SRGBColorSpace;
       disposables.push(wfTex);
     }
   }
-  const wfGeom = new THREE.PlaneGeometry(42, wfHeight, 1, 8);
-  const wfMat = new THREE.MeshBasicMaterial({
-    color: 0xe6f6ff,
-    map: wfTex ?? undefined,
+
+  // Gently arched falling-water curtain (widens subtly near the plunge pool & spills outward from cliff lip)
+  const wfGeom = new THREE.PlaneGeometry(46, wfHeight, 6, 16);
+  const wfPos = wfGeom.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < wfPos.count; i++) {
+    const px = wfPos.getX(i);
+    const py = wfPos.getY(i);
+    const v = (py + wfHeight * 0.5) / wfHeight; // 0 = base, 1 = top lip
+    const widen = 1.0 + (1.0 - v) * 0.34;
+    const spillArc = Math.sin(v * Math.PI * 0.72) * 10.5 + (1.0 - v) * 14.0;
+    const rippleZ = Math.cos((px / 23) * Math.PI * 0.5) * 3.8;
+    wfPos.setXYZ(i, px * widen, py, spillArc + rippleZ);
+  }
+  wfGeom.computeVertexNormals();
+
+  const waterfallUniforms = {
+    uTime: { value: 0 },
+    uHasTex: { value: wfTex ? 1.0 : 0.0 },
+    uTex: { value: wfTex },
+    uWaterColor: { value: new THREE.Color(0x9bc3dc) },
+    uFoamColor: { value: new THREE.Color(0xf7eee2) },
+    uSunTint: { value: new THREE.Color(0xffdfa8) },
+    uFogColor: { value: new THREE.Color(0xe8caa4) },
+    uFogDensity: { value: 0.00027 },
+  };
+  const wfMat = new THREE.ShaderMaterial({
+    uniforms: waterfallUniforms,
     transparent: true,
-    opacity: 0.86,
+    depthWrite: false,
     side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying float vViewDist;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewDist = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uHasTex;
+      uniform sampler2D uTex;
+      uniform vec3 uWaterColor;
+      uniform vec3 uFoamColor;
+      uniform vec3 uSunTint;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying vec2 vUv;
+      varying float vViewDist;
+
+      float hash21(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+
+      float noise2(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      void main() {
+        // Dual scrolling foam layers (fast bright foreground streaks + slower deep veil)
+        float layerA = uHasTex > 0.5
+          ? texture2D(uTex, vec2(vUv.x * 1.15, vUv.y * 2.1 + uTime * 0.48)).r
+          : noise2(vec2(vUv.x * 14.0, vUv.y * 8.0 + uTime * 2.1));
+        float layerB = uHasTex > 0.5
+          ? texture2D(uTex, vec2(vUv.x * 1.85 + 0.37, vUv.y * 3.1 + uTime * 0.28)).r
+          : noise2(vec2(vUv.x * 22.0, vUv.y * 12.0 + uTime * 1.4));
+        float streaks = clamp(layerA * 0.65 + layerB * 0.55, 0.0, 1.0);
+
+        // Feathered organic edges so the curtain dissolves into cliff rock & rising mist
+        float edgeJitter = (noise2(vec2(vUv.x * 6.0, vUv.y * 9.0 + uTime * 0.6)) - 0.5) * 0.14;
+        float sideFade = smoothstep(0.0, 0.22, vUv.x + edgeJitter) * smoothstep(1.0, 0.78, vUv.x + edgeJitter);
+        float topFade = smoothstep(1.0, 0.9, vUv.y);
+        float bottomFade = smoothstep(0.0, 0.2, vUv.y);
+
+        float foamMask = smoothstep(0.32, 0.86, streaks);
+        // More sunlit aerated white spray near the plunging bottom & sunlit right side
+        float sprayBoost = (1.0 - smoothstep(0.0, 0.42, vUv.y)) * 0.45 + smoothstep(0.35, 0.95, vUv.x) * 0.18;
+        vec3 col = mix(uWaterColor, uFoamColor, clamp(foamMask + sprayBoost, 0.0, 1.0));
+        col = mix(col, uSunTint, 0.18 + smoothstep(0.4, 1.0, vUv.x) * 0.18);
+
+        float alpha = sideFade * topFade * bottomFade * (0.48 + 0.48 * foamMask);
+        if (alpha < 0.02) discard;
+
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vViewDist * vViewDist);
+        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
   });
   const wfMesh = new THREE.Mesh(wfGeom, wfMat);
   wfMesh.position.set(wfX + 20, wfBaseY + wfHeight * 0.5, wfZ + 12);
@@ -855,26 +1089,92 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   waterfallGroup.add(wfMesh);
   disposables.push(wfGeom, wfMat);
 
-  // Low-poly rising mist clouds at the plunge pool base
-  const mistGeom = new THREE.IcosahedronGeometry(18, 0);
-  const mistMat = new THREE.MeshBasicMaterial({
-    color: 0xf7e9d7,
+  // Soft radial mist puff texture for billowing plunge-pool sprites & surface foam glow
+  let mistSpriteTex: THREE.CanvasTexture | null = null;
+  if (typeof document !== 'undefined') {
+    const mc = document.createElement('canvas');
+    mc.width = 128;
+    mc.height = 128;
+    const mctx = mc.getContext('2d');
+    if (mctx) {
+      const mRand = createSeededRandom(3197);
+      mctx.clearRect(0, 0, 128, 128);
+      for (let i = 0; i < 7; i++) {
+        const cx = 64 + (mRand() - 0.5) * 34;
+        const cy = 64 + (mRand() - 0.5) * 28;
+        const rad = 28 + mRand() * 26;
+        const grad = mctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        grad.addColorStop(0.0, 'rgba(255, 242, 224, 0.34)');
+        grad.addColorStop(0.45, 'rgba(246, 226, 200, 0.16)');
+        grad.addColorStop(1.0, 'rgba(238, 210, 178, 0.0)');
+        mctx.fillStyle = grad;
+        mctx.beginPath();
+        mctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        mctx.fill();
+      }
+      mistSpriteTex = new THREE.CanvasTexture(mc);
+      mistSpriteTex.colorSpace = THREE.SRGBColorSpace;
+      disposables.push(mistSpriteTex);
+    }
+  }
+
+  // Sunlit foam ring / glow at the plunge-pool base
+  const poolGeom = new THREE.CircleGeometry(62, 24);
+  poolGeom.rotateX(-Math.PI * 0.5);
+  const poolMat = new THREE.MeshBasicMaterial({
+    color: 0xf7e7d0,
+    map: mistSpriteTex ?? undefined,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.72,
     depthWrite: false,
   });
-  const mistPuffs: Array<{ mesh: THREE.Mesh; baseX: number; baseY: number; baseZ: number; phase: number }> = [];
-  for (let i = 0; i < 6; i++) {
-    const pm = new THREE.Mesh(mistGeom, mistMat);
-    const angle = (i / 6) * Math.PI * 2;
-    const bx = wfX + 34 + Math.cos(angle) * 24;
-    const by = wfBaseY + 12 + (i % 2) * 10;
-    const bz = wfZ + 16 + Math.sin(angle) * 22;
-    pm.position.set(bx, by, bz);
-    waterfallGroup.add(pm);
-    mistPuffs.push({ mesh: pm, baseX: bx, baseY: by, baseZ: bz, phase: i * 1.1 });
+  const poolMesh = new THREE.Mesh(poolGeom, poolMat);
+  poolMesh.position.set(wfX + 38, wfBaseY + 1.2, wfZ + 20);
+  waterfallGroup.add(poolMesh);
+  disposables.push(poolGeom, poolMat);
+
+  // Billowing soft radial mist sprites rising & dispersing at the waterfall base
+  const mistPuffs: Array<{
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    baseScale: number;
+    phase: number;
+    speed: number;
+  }> = [];
+  const mistRand = createSeededRandom(5921);
+  for (let i = 0; i < 14; i++) {
+    const sMat = new THREE.SpriteMaterial({
+      color: i % 3 === 0 ? 0xffe8cb : 0xf4e4d0,
+      map: mistSpriteTex ?? undefined,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(sMat);
+    const angle = (i / 14) * Math.PI * 2 + mistRand() * 0.4;
+    const spread = 14 + mistRand() * 34;
+    const bx = wfX + 38 + Math.cos(angle) * spread;
+    const by = wfBaseY + 8 + mistRand() * 14;
+    const bz = wfZ + 20 + Math.sin(angle) * spread;
+    const baseScale = 44 + mistRand() * 38;
+    sprite.position.set(bx, by, bz);
+    sprite.scale.set(baseScale * 1.15, baseScale * 0.85, 1);
+    waterfallGroup.add(sprite);
+    mistPuffs.push({
+      sprite,
+      mat: sMat,
+      baseX: bx,
+      baseY: by,
+      baseZ: bz,
+      baseScale,
+      phase: mistRand(),
+      speed: 0.08 + mistRand() * 0.06,
+    });
+    disposables.push(sMat);
   }
-  disposables.push(mistGeom, mistMat);
   group.add(waterfallGroup);
 
   // --- 8. Summit Timber Fire Lookout Tower perched on a Granite Bluff overlooking Half Dome ---
@@ -983,9 +1283,38 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
 
   // --- 9. Soaring Golden-Hour Hawks / Eagles circling the Alpine Valley toward Half Dome ---
   const birdCount = 8;
-  const wingGeom = new THREE.BoxGeometry(2.6, 0.12, 0.72);
-  wingGeom.translate(1.3, 0, 0);
-  const birdMat = new THREE.MeshBasicMaterial({ color: 0x2d241e });
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0.55);
+  wingShape.quadraticCurveTo(1.2, 0.72, 2.35, 0.28);
+  wingShape.quadraticCurveTo(3.05, -0.05, 3.25, -0.42);
+  wingShape.quadraticCurveTo(2.45, -0.46, 1.55, -0.35);
+  wingShape.quadraticCurveTo(0.75, -0.52, 0, -0.46);
+  wingShape.closePath();
+  const wingGeom = new THREE.ShapeGeometry(wingShape, 8);
+  wingGeom.rotateX(Math.PI * 0.5);
+  // Subtle natural soaring arch (gentle upward lift along mid-wing, slight droop at feather tip)
+  const wPos = wingGeom.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < wPos.count; i++) {
+    const wx = wPos.getX(i);
+    const wy = wPos.getY(i);
+    const wz = wPos.getZ(i);
+    const span = Math.max(0, Math.min(1, wx / 3.25));
+    const arch = Math.sin(span * Math.PI * 0.85) * 0.24 - Math.pow(span, 2.2) * 0.08;
+    wPos.setXYZ(i, wx, wy + arch, wz);
+  }
+  wingGeom.computeVertexNormals();
+
+  const bodyShape = new THREE.Shape();
+  bodyShape.moveTo(0, 1.05);
+  bodyShape.quadraticCurveTo(0.24, 0.55, 0.22, -0.35);
+  bodyShape.lineTo(0.56, -1.22);
+  bodyShape.quadraticCurveTo(0, -1.42, -0.56, -1.22);
+  bodyShape.lineTo(-0.22, -0.35);
+  bodyShape.quadraticCurveTo(-0.24, 0.55, 0, 1.05);
+  const bodyGeom = new THREE.ShapeGeometry(bodyShape, 6);
+  bodyGeom.rotateX(Math.PI * 0.5);
+
+  const birdMat = new THREE.MeshBasicMaterial({ color: 0x2b221c, side: THREE.DoubleSide });
   const birds: Array<{
     root: THREE.Group;
     leftW: THREE.Mesh;
@@ -1001,11 +1330,12 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   }> = [];
   for (let i = 0; i < birdCount; i++) {
     const root = new THREE.Group();
-    const leftW = new THREE.Mesh(wingGeom, birdMat);
+    const body = new THREE.Mesh(bodyGeom, birdMat);
     const rightW = new THREE.Mesh(wingGeom, birdMat);
-    leftW.rotation.y = Math.PI;
-    root.add(leftW, rightW);
-    const sc = 1.0 + rand() * 0.75;
+    const leftW = new THREE.Mesh(wingGeom, birdMat);
+    leftW.scale.x = -1;
+    root.add(body, leftW, rightW);
+    const sc = 1.0 + rand() * 0.72;
     root.scale.setScalar(sc);
     group.add(root);
     birds.push({
@@ -1019,10 +1349,10 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
       rz: 55 + rand() * 85,
       speed: (0.14 + rand() * 0.12) * (i % 2 === 0 ? 1 : -1),
       phase: rand() * Math.PI * 2,
-      flapFreq: 2.2 + rand() * 1.4,
+      flapFreq: 1.9 + rand() * 1.2,
     });
   }
-  disposables.push(wingGeom, birdMat);
+  disposables.push(wingGeom, bodyGeom, birdMat);
 
   return {
     group,
@@ -1030,20 +1360,21 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
       // Zero-CPU GPU pollen mote drift uniform update
       moteUniforms.uTime.value = time;
 
-      // Animate cascading waterfall texture scroll & rising plunge-pool mist
-      if (wfTex) {
-        wfTex.offset.y = (time * 0.42) % 1;
-      }
-      if (riverNormal) {
-        riverNormal.offset.y = -(time * 0.14) % 1;
-        riverNormal.offset.x = Math.sin(time * 0.22) * 0.04;
-      }
+      // Animate Fresnel river ripples, feathered waterfall cascade & billowing mist sprites
+      riverUniforms.uTime.value = time;
+      waterfallUniforms.uTime.value = time;
       for (let i = 0; i < mistPuffs.length; i++) {
         const mp = mistPuffs[i];
-        const wave = Math.sin(time * 0.8 + mp.phase);
-        mp.mesh.position.y = mp.baseY + wave * 6.0;
-        const s = 0.85 + 0.25 * (wave * 0.5 + 0.5);
-        mp.mesh.scale.setScalar(s);
+        const life = (mp.phase + time * mp.speed) % 1;
+        const fade = Math.sin(life * Math.PI);
+        mp.sprite.position.set(
+          mp.baseX + Math.sin(time * 0.28 + mp.phase * 6.28) * 6.0,
+          mp.baseY + life * 34.0,
+          mp.baseZ + Math.cos(time * 0.24 + mp.phase * 6.28) * 5.0
+        );
+        const s = mp.baseScale * (0.78 + life * 0.65);
+        mp.sprite.scale.set(s * 1.15, s * 0.85, 1);
+        mp.mat.opacity = fade * 0.36;
       }
 
       // Lazy circling thermals for valley hawks (zero per-frame allocations)
@@ -1059,9 +1390,11 @@ export function buildGraniteWorld(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
         const vz = Math.cos(ang) * b.rz * b.speed;
         b.root.rotation.y = Math.atan2(vx, vz);
         b.root.rotation.z = b.speed > 0 ? -0.22 : 0.22;
-        const flap = Math.sin(time * b.flapFreq + b.phase) * 0.26;
-        b.leftW.rotation.z = flap;
+        // Glide steadily on thermals with occasional slow wingbeats (symmetrical via leftW.scale.x = -1)
+        const glideMask = Math.max(0, Math.sin(time * 0.42 + b.phase) - 0.45) / 0.55;
+        const flap = 0.08 + Math.sin(time * b.flapFreq + b.phase) * (0.06 + glideMask * 0.24);
         b.rightW.rotation.z = flap;
+        b.leftW.rotation.z = -flap;
       }
     },
     dispose: () => {

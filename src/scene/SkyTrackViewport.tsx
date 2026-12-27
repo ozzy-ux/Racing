@@ -369,10 +369,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       renderer.toneMappingExposure = 1.1;
     } else if (isGranite) {
       skyRig.skyMesh.visible = false;
-      graniteSky = createGraniteSky(renderer.capabilities.getMaxAnisotropy());
+      graniteSky = createGraniteSky(renderer.capabilities.getMaxAnisotropy(), renderer);
       scene.add(graniteSky.group);
       scene.fog = graniteSky.fog;
       scene.background = graniteSky.backgroundColor;
+      if (graniteSky.environment) {
+        scene.environment = graniteSky.environment;
+        scene.environmentIntensity = 0.65;
+      }
       // Warm golden-hour alpine key sun shining from upper-right past Half Dome
       skyRig.keyLight.color.setHex(0xffe0b2);
       skyRig.keyLight.intensity = 2.65;

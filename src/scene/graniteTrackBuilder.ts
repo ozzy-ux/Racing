@@ -381,35 +381,52 @@ function createGraniteRockPBR(size: number, rand: () => number) {
   rctx.fillStyle = 'rgb(224,224,224)';
   rctx.fillRect(0, 0, size, size);
 
-  // Horizontal stratified granite bands
-  for (let y = 0; y < size; y += 6) {
-    const tone = Math.round(108 + Math.sin(y * 0.09) * 18 + (rand() - 0.5) * 26);
+  // Periodic seamless horizontal stratified granite bands
+  const twoPi = Math.PI * 2;
+  for (let y = 0; y < size; y += 2) {
+    const wy = (y / size) * twoPi;
+    const tone = Math.round(
+      108 +
+        Math.sin(wy * 3.0) * 14 +
+        Math.cos(wy * 7.0 + 0.6) * 8 +
+        (rand() - 0.5) * 12
+    );
     ctx.fillStyle = `rgba(${tone + 8}, ${tone + 3}, ${tone - 4}, 0.42)`;
-    ctx.fillRect(0, y, size, 6);
-    const hv = Math.round(128 + Math.sin(y * 0.14) * 32 + (rand() - 0.5) * 40);
+    ctx.fillRect(0, y, size, 2);
+    const hv = Math.round(128 + Math.sin(wy * 4.0) * 26 + Math.cos(wy * 9.0) * 14 + (rand() - 0.5) * 16);
     hctx.fillStyle = `rgba(${hv},${hv},${hv},0.55)`;
-    hctx.fillRect(0, y, size, 6);
+    hctx.fillRect(0, y, size, 2);
   }
-  // Sharp fractured rock crevices
-  ctx.lineWidth = 2;
-  hctx.lineWidth = 2.5;
+  // Toroidally wrapped fractured rock crevices
   for (let k = 0; k < 18; k++) {
+    const pts: Array<[number, number]> = [];
     let x = rand() * size;
     let y = rand() * size;
-    ctx.strokeStyle = 'rgba(38, 34, 30, 0.35)';
-    hctx.strokeStyle = 'rgba(40, 40, 40, 0.65)';
-    ctx.beginPath();
-    hctx.beginPath();
-    ctx.moveTo(x, y);
-    hctx.moveTo(x, y);
+    pts.push([x, y]);
     for (let s = 0; s < 6; s++) {
       x += (rand() - 0.25) * 34;
       y += (rand() - 0.5) * 20;
-      ctx.lineTo(x, y);
-      hctx.lineTo(x, y);
+      pts.push([x, y]);
     }
-    ctx.stroke();
-    hctx.stroke();
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        ctx.strokeStyle = 'rgba(38, 34, 30, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+        for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0] + ox, pts[s][1] + oy);
+        ctx.stroke();
+
+        hctx.strokeStyle = 'rgba(40, 40, 40, 0.65)';
+        hctx.lineWidth = 2.5;
+        hctx.lineCap = 'round';
+        hctx.beginPath();
+        hctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+        for (let s = 1; s < pts.length; s++) hctx.lineTo(pts[s][0] + ox, pts[s][1] + oy);
+        hctx.stroke();
+      }
+    }
   }
   for (let i = 0; i < 4200; i++) {
     const x = rand() * size;
@@ -656,6 +673,7 @@ function buildSolidDeckStrip(
 
   // Hull: left wall (2 verts/row), right wall (2 verts/row), bottom face (2 verts/row) = 6 verts/row
   const hullPos = new Float32Array(vertCount * 6 * 3);
+  const hullUv = new Float32Array(vertCount * 6 * 2);
   const hullIdx: number[] = [];
 
   let distAcc = 0;
@@ -732,6 +750,27 @@ function buildSolidDeckStrip(
     hullPos[hBase + 16] = bry;
     hullPos[hBase + 17] = brz;
 
+    // World-scaled UVs so stratified granite bands wrap smoothly without stretching
+    const hV = closedLoop ? (i / frames.length) * (totalLength / 20) : distAcc / 20;
+    const wallU = Math.max(0.25, deckThickness / 10);
+    const soffitU = Math.max(0.5, Math.abs(rLat - lLat) / 14);
+    const uBase = i * 6 * 2;
+    // Left side wall (topL -> botL)
+    hullUv[uBase] = 0;
+    hullUv[uBase + 1] = hV;
+    hullUv[uBase + 2] = wallU;
+    hullUv[uBase + 3] = hV;
+    // Right side wall (topR -> botR)
+    hullUv[uBase + 4] = 0;
+    hullUv[uBase + 5] = hV;
+    hullUv[uBase + 6] = wallU;
+    hullUv[uBase + 7] = hV;
+    // Bottom soffit (botL -> botR)
+    hullUv[uBase + 8] = 0;
+    hullUv[uBase + 9] = hV;
+    hullUv[uBase + 10] = soffitU;
+    hullUv[uBase + 11] = hV;
+
     if (i < vertCount - 1) {
       const a = vTop;
       const b = vTop + 1;
@@ -758,6 +797,7 @@ function buildSolidDeckStrip(
 
   const hullGeom = new THREE.BufferGeometry();
   hullGeom.setAttribute('position', new THREE.BufferAttribute(hullPos, 3));
+  hullGeom.setAttribute('uv', new THREE.BufferAttribute(hullUv, 2));
   hullGeom.setIndex(hullIdx);
   hullGeom.computeVertexNormals();
 
@@ -819,7 +859,24 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     roughnessMap: tex.rockRoughness,
     roughness: 0.96,
     metalness: 0.03,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
+  });
+  // Dark carved cavern liner inside the tunnel (low envMapIntensity creates dramatic sunlight contrast)
+  const tunnelInnerMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3733,
+    map: tex.rockMap,
+    normalMap: tex.rockNormal,
+    normalScale: new THREE.Vector2(1.6, 1.6),
+    roughnessMap: tex.rockRoughness,
+    roughness: 0.97,
+    metalness: 0.04,
+    envMapIntensity: 0.14,
+    side: THREE.BackSide,
+  });
+  const lampHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x26262a,
+    roughness: 0.65,
+    metalness: 0.5,
   });
   const timberMat = new THREE.MeshStandardMaterial({
     color: 0xc9b49c,
@@ -830,12 +887,23 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     metalness: 0.02,
   });
   const lampMat = new THREE.MeshBasicMaterial({
-    color: 0xffc66e,
+    color: 0xffd27a,
   });
   const reflectorMat = new THREE.MeshBasicMaterial({
     color: 0xfef3c7,
   });
-  disposables.push(roadMat, splitLaneMat, graniteFasciaMat, stoneWallMat, tunnelRockMat, timberMat, lampMat, reflectorMat);
+  disposables.push(
+    roadMat,
+    splitLaneMat,
+    graniteFasciaMat,
+    stoneWallMat,
+    tunnelRockMat,
+    tunnelInnerMat,
+    lampHousingMat,
+    timberMat,
+    lampMat,
+    reflectorMat
+  );
 
   // 1. Main single-deck road strips outside the split zone
   //    (wrapped seamlessly across t = 0: [splitEndIdx .. SEGMENTS-1, 0 .. splitStartIdx])
@@ -920,8 +988,57 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   tunnelArcGeom.rotateZ(Math.PI * 0.5);
   tunnelArcGeom.rotateY(Math.PI * 0.5);
   const tunnelArchMesh = new THREE.InstancedMesh(tunnelArcGeom, tunnelRockMat, tunnelSamples);
-  const tunnelLampGeom = new THREE.BoxGeometry(0.55, 0.22, 4.2);
+  const tunnelInnerGeom = new THREE.CylinderGeometry(7.02, 7.42, 12.26, 9, 1, true, 0, Math.PI);
+  tunnelInnerGeom.rotateZ(Math.PI * 0.5);
+  tunnelInnerGeom.rotateY(Math.PI * 0.5);
+  const tunnelInnerMesh = new THREE.InstancedMesh(tunnelInnerGeom, tunnelInnerMat, tunnelSamples);
+
+  const lampHousingGeom = new THREE.BoxGeometry(0.92, 0.24, 4.7);
+  const lampHousingMesh = new THREE.InstancedMesh(lampHousingGeom, lampHousingMat, tunnelSamples);
+  const tunnelLampGeom = new THREE.BoxGeometry(0.55, 0.16, 4.2);
   const tunnelLampMesh = new THREE.InstancedMesh(tunnelLampGeom, lampMat, tunnelSamples);
+
+  // Soft warm amber light-pool texture projected onto the tunnel asphalt under every light fixture
+  const lightPoolCanvas = document.createElement('canvas');
+  lightPoolCanvas.width = 128;
+  lightPoolCanvas.height = 128;
+  const lpCtx = lightPoolCanvas.getContext('2d')!;
+  const lpGrad = lpCtx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  lpGrad.addColorStop(0.0, 'rgba(255, 198, 108, 0.42)');
+  lpGrad.addColorStop(0.42, 'rgba(255, 168, 72, 0.18)');
+  lpGrad.addColorStop(1.0, 'rgba(255, 140, 48, 0.0)');
+  lpCtx.fillStyle = lpGrad;
+  lpCtx.fillRect(0, 0, 128, 128);
+  const lightPoolTex = new THREE.CanvasTexture(lightPoolCanvas);
+  lightPoolTex.colorSpace = THREE.SRGBColorSpace;
+  const lightPoolGeom = new THREE.PlaneGeometry(11.5, 12.5);
+  lightPoolGeom.rotateX(-Math.PI * 0.5);
+  const lightPoolMat = new THREE.MeshBasicMaterial({
+    map: lightPoolTex,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const poolIndices = [2, 6, 10, 14, 18, 22, 26, 30, 33];
+  const tunnelPoolMesh = new THREE.InstancedMesh(lightPoolGeom, lightPoolMat, poolIndices.length);
+
+  // Subtle dark ambient shadow strip grounding the tunnel lane in contrast with the sunlit cliff deck
+  const shadePoolGeom = new THREE.PlaneGeometry(13.8, 12.4);
+  shadePoolGeom.rotateX(-Math.PI * 0.5);
+  const shadePoolMat = new THREE.MeshBasicMaterial({
+    color: 0x090b10,
+    transparent: true,
+    opacity: 0.36,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const tunnelShadeMesh = new THREE.InstancedMesh(shadePoolGeom, shadePoolMat, tunnelSamples);
+
   const portalCollarGeom = new THREE.TorusGeometry(6.8, 1.35, 6, 10, Math.PI);
   const portalMeshA = new THREE.Mesh(portalCollarGeom, stoneWallMat);
   const portalMeshB = new THREE.Mesh(portalCollarGeom, stoneWallMat);
@@ -934,6 +1051,10 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
   const _localY = new THREE.Vector3(0, 1, 0);
   const _q = new THREE.Quaternion();
   const _s = new THREE.Vector3();
+
+  // 5 localized warm amber point lights inside the carved tunnel for genuine car & wall bounce lighting
+  const pointLightSlots = new Set([4, 11, 18, 25, 31]);
+  let poolWriteIdx = 0;
 
   for (let i = 0; i < tunnelSamples; i++) {
     const u = i / (tunnelSamples - 1);
@@ -954,11 +1075,41 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     );
     _m4.setPosition(_vPos);
     tunnelArchMesh.setMatrixAt(i, _m4);
+    tunnelInnerMesh.setMatrixAt(i, _m4);
 
-    // Warm recessed overhead tunnel strip light along the vaulted ceiling apex
-    _vPos.addScaledVector(_vUp, 6.45);
+    // Dark interior road tint strip slightly above the asphalt inside the cavern
+    _vPos.set(
+      f.position.x + f.binormal.x * laneCenter + f.normal.x * (sp.lowerY + 0.05),
+      f.position.y + f.binormal.y * laneCenter + f.normal.y * (sp.lowerY + 0.05),
+      f.position.z + f.binormal.z * laneCenter + f.normal.z * (sp.lowerY + 0.05)
+    );
+    _m4.setPosition(_vPos);
+    tunnelShadeMesh.setMatrixAt(i, _m4);
+
+    if (poolIndices.includes(i) && poolWriteIdx < poolIndices.length) {
+      _vPos.addScaledVector(_vUp, 0.03);
+      _m4.setPosition(_vPos);
+      tunnelPoolMesh.setMatrixAt(poolWriteIdx++, _m4);
+    }
+
+    // Recessed overhead fixture housing + warm amber diffuser strip at vaulted ceiling apex
+    _vPos.set(
+      f.position.x + f.binormal.x * laneCenter + f.normal.x * (baseLift + 6.42),
+      f.position.y + f.binormal.y * laneCenter + f.normal.y * (baseLift + 6.42),
+      f.position.z + f.binormal.z * laneCenter + f.normal.z * (baseLift + 6.42)
+    );
+    _m4.setPosition(_vPos);
+    lampHousingMesh.setMatrixAt(i, _m4);
+
+    _vPos.addScaledVector(_vUp, -0.11);
     _m4.setPosition(_vPos);
     tunnelLampMesh.setMatrixAt(i, _m4);
+
+    if (pointLightSlots.has(i)) {
+      const pLight = new THREE.PointLight(0xffb45c, 42, 36, 1.8);
+      pLight.position.copy(_vPos).addScaledVector(_vUp, -1.35);
+      group.add(pLight);
+    }
 
     if (i === 0 || i === tunnelSamples - 1) {
       const target = i === 0 ? portalMeshA : portalMeshB;
@@ -973,17 +1124,46 @@ export function buildGraniteTrack(maxAnisotropy = 4, sharedRockPbr?: PBRMapSet):
     }
   }
   tunnelArchMesh.instanceMatrix.needsUpdate = true;
+  tunnelInnerMesh.instanceMatrix.needsUpdate = true;
+  lampHousingMesh.instanceMatrix.needsUpdate = true;
   tunnelLampMesh.instanceMatrix.needsUpdate = true;
+  tunnelShadeMesh.instanceMatrix.needsUpdate = true;
+  tunnelPoolMesh.instanceMatrix.needsUpdate = true;
   tunnelArchMesh.computeBoundingSphere();
+  tunnelInnerMesh.computeBoundingSphere();
+  lampHousingMesh.computeBoundingSphere();
   tunnelLampMesh.computeBoundingSphere();
+  tunnelShadeMesh.computeBoundingSphere();
+  tunnelPoolMesh.computeBoundingSphere();
   tunnelArchMesh.castShadow = true;
   tunnelArchMesh.receiveShadow = true;
+  tunnelInnerMesh.receiveShadow = true;
   portalMeshA.castShadow = true;
   portalMeshA.receiveShadow = true;
   portalMeshB.castShadow = true;
   portalMeshB.receiveShadow = true;
-  group.add(tunnelArchMesh, tunnelLampMesh, portalMeshA, portalMeshB);
-  disposables.push(tunnelArcGeom, tunnelLampGeom, portalCollarGeom);
+  group.add(
+    tunnelArchMesh,
+    tunnelInnerMesh,
+    lampHousingMesh,
+    tunnelLampMesh,
+    tunnelShadeMesh,
+    tunnelPoolMesh,
+    portalMeshA,
+    portalMeshB
+  );
+  disposables.push(
+    tunnelArcGeom,
+    tunnelInnerGeom,
+    lampHousingGeom,
+    tunnelLampGeom,
+    lightPoolTex,
+    lightPoolGeom,
+    lightPoolMat,
+    shadePoolGeom,
+    shadePoolMat,
+    portalCollarGeom
+  );
 
   // 4. Sturdy Split Median Retaining Wall separating tunnel & elevated cliff overlook
   const medianSegs = 28;
