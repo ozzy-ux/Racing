@@ -348,15 +348,19 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     controls.addEventListener('start', onControlStart);
 
     // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon pass 1 uses full cosmic sky + planet + moons + asteroids)
-    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, isGranite);
+    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, isCanyon || isGranite);
     let canyonSky: CanyonSkyRig | null = null;
     let graniteSky: GraniteSkyRig | null = null;
     if (isCanyon) {
       skyRig.skyMesh.visible = false;
-      canyonSky = createCanyonSky();
+      canyonSky = createCanyonSky(renderer, isMobile);
       scene.add(canyonSky.group);
       scene.fog = canyonSky.fog;
       scene.background = canyonSky.backgroundColor;
+      if (canyonSky.environment) {
+        scene.environment = canyonSky.environment;
+        scene.environmentIntensity = 0.78;
+      }
       skyRig.keyLight.color.setHex(0xeef6ff);
       skyRig.keyLight.intensity = 2.5;
       skyRig.keyLight.position.set(520, 580, -320);
@@ -426,17 +430,17 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       scene.add(skyRig.keyLight.target);
     }
 
-    const textures = createProceduralTextures(renderer);
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const textures = !isCanyon && !isGranite ? createProceduralTextures(renderer) : null;
     const sharedGraniteRockPbr = isGranite ? createStratifiedGranitePBR(maxAniso, 2, 2, 4427) : undefined;
     const graniteTunnelFocus = { x: 0, y: 0, z: 0 };
     const track = isCanyon
-      ? buildCanyonTrack()
+      ? buildCanyonTrack(maxAniso)
       : isGranite
         ? buildGraniteTrack(maxAniso, sharedGraniteRockPbr, isMobile, graniteTunnelFocus)
-        : buildRaceTrack(textures);
+        : buildRaceTrack(textures!);
     const world: WorldBuildResult | null = isCanyon || isGranite ? null : buildWorldEnvironment({ isMobile });
-    const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld() : null;
+    const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld(maxAniso, isMobile) : null;
     const graniteWorld: GraniteWorldResult | null = isGranite
       ? buildGraniteWorld(maxAniso, sharedGraniteRockPbr, isMobile)
       : null;
@@ -3176,7 +3180,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       kartRig.dispose();
       kartEffects.dispose();
       skyRig.dispose();
-      textures.dispose();
+      textures?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

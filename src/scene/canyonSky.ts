@@ -5,6 +5,7 @@ export interface CanyonSkyRig {
   group: THREE.Group;
   fog: THREE.FogExp2;
   backgroundColor: THREE.Color;
+  environment: THREE.Texture | null;
   update: (time: number) => void;
   dispose: () => void;
 }
@@ -151,6 +152,7 @@ const STAR_FRAG = `
     float spark = pow(max(0.0, 1.0 - dist * 2.0), 3.0);
     vec3 col = vColor * (0.85 + 0.55 * spark) * vTwinkle;
     gl_FragColor = vec4(col, core * (0.45 + 0.55 * vTwinkle));
+    #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
@@ -371,26 +373,26 @@ function createFlareStreakTexture(): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, w, h);
 
-  // Soft elongated anamorphic flare streak
-  const hGrad = ctx.createLinearGradient(0, 0, w, 0);
-  hGrad.addColorStop(0.0, 'rgba(130, 180, 255, 0.0)');
-  hGrad.addColorStop(0.28, 'rgba(180, 120, 255, 0.18)');
-  hGrad.addColorStop(0.46, 'rgba(255, 195, 225, 0.55)');
-  hGrad.addColorStop(0.5, 'rgba(255, 250, 255, 0.95)');
-  hGrad.addColorStop(0.54, 'rgba(185, 240, 255, 0.55)');
-  hGrad.addColorStop(0.72, 'rgba(90, 195, 255, 0.18)');
-  hGrad.addColorStop(1.0, 'rgba(60, 140, 255, 0.0)');
-
+  // Soft Gaussian-tapered anamorphic streak (zero hard top/bottom edge)
   ctx.save();
-  ctx.fillStyle = hGrad;
-  ctx.globalAlpha = 0.72;
-  ctx.fillRect(0, h * 0.44, w, h * 0.12);
+  ctx.translate(w * 0.5, h * 0.5);
+  ctx.scale(1.0, 0.14);
+  const streakGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, w * 0.5);
+  streakGrad.addColorStop(0.0, 'rgba(255, 250, 255, 0.96)');
+  streakGrad.addColorStop(0.08, 'rgba(255, 195, 228, 0.58)');
+  streakGrad.addColorStop(0.28, 'rgba(135, 195, 255, 0.24)');
+  streakGrad.addColorStop(0.62, 'rgba(105, 145, 255, 0.08)');
+  streakGrad.addColorStop(1.0, 'rgba(60, 140, 255, 0.0)');
+  ctx.fillStyle = streakGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, w * 0.5, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 
   // Soft radial bloom core centered on the bright planet limb glint
-  const rGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, 2, w * 0.5, h * 0.5, h * 0.52);
-  rGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
-  rGrad.addColorStop(0.24, 'rgba(255, 190, 220, 0.46)');
+  const rGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, 2, w * 0.5, h * 0.5, h * 0.5);
+  rGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+  rGrad.addColorStop(0.22, 'rgba(255, 196, 224, 0.44)');
   rGrad.addColorStop(0.55, 'rgba(120, 200, 255, 0.14)');
   rGrad.addColorStop(1.0, 'rgba(60, 120, 255, 0.0)');
   ctx.fillStyle = rGrad;
@@ -401,55 +403,62 @@ function createFlareStreakTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createAsteroidGeometry(seed: number): THREE.BufferGeometry {
-  const geom = new THREE.IcosahedronGeometry(1, 1);
+function createAsteroidGeometry(seed: number, detail = 2): THREE.BufferGeometry {
+  const geom = new THREE.IcosahedronGeometry(1, detail);
   const pos = geom.getAttribute('position');
-  const rand = createSeededRandom(seed);
   const v = new THREE.Vector3();
 
-  // Deterministic per-vertex facet wobble based on spatial hash so shared vertices stay welded
+  // Deterministic cratered & ridged rock sculpting using smooth spherical harmonics so shared vertices stay welded
+  const craters: Array<{ dir: THREE.Vector3; rad: number; depth: number }> = [
+    { dir: new THREE.Vector3(0.62, 0.55, 0.56).normalize(), rad: 0.52, depth: 0.18 },
+    { dir: new THREE.Vector3(-0.74, 0.25, 0.62).normalize(), rad: 0.42, depth: 0.15 },
+    { dir: new THREE.Vector3(0.22, -0.78, 0.58).normalize(), rad: 0.46, depth: 0.14 },
+    { dir: new THREE.Vector3(-0.32, 0.48, -0.82).normalize(), rad: 0.55, depth: 0.16 },
+    { dir: new THREE.Vector3(0.76, -0.45, -0.46).normalize(), rad: 0.36, depth: 0.12 },
+  ];
+  const nDir = new THREE.Vector3();
+
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
-    const key = Math.round(v.x * 100) * 73856093 ^ Math.round(v.y * 100) * 19349663 ^ Math.round(v.z * 100) * 83492791;
-    const h = Math.sin(key * 0.0001 + seed) * 43758.5453;
-    const frac = h - Math.floor(h);
-    const scale = 0.72 + frac * 0.48;
-    // Slight oblate asteroid flattening
-    v.multiplyScalar(scale);
-    v.y *= 0.78 + rand() * 0.01;
+    nDir.copy(v).normalize();
+
+    const wave =
+      Math.sin(nDir.x * 3.8 + nDir.z * 2.9 + seed) * 0.11 +
+      Math.cos(nDir.y * 5.2 - nDir.x * 4.1 + seed * 0.7) * 0.08 +
+      Math.sin((nDir.x + nDir.y - nDir.z) * 7.6 + seed * 1.3) * 0.035;
+
+    let craterOffset = 0;
+    for (let c = 0; c < craters.length; c++) {
+      const cr = craters[c];
+      const ang = Math.acos(Math.max(-1, Math.min(1, nDir.dot(cr.dir))));
+      if (ang < cr.rad) {
+        const t = ang / cr.rad;
+        // Soft bowl depression with subtle raised impact rim
+        const bowl = (1 - t * t) * -cr.depth;
+        const rim = Math.exp(-Math.pow((t - 0.88) / 0.16, 2)) * cr.depth * 0.34;
+        craterOffset += bowl + rim;
+      }
+    }
+
+    const r = 0.86 + wave + craterOffset;
+    v.copy(nDir).multiplyScalar(r);
+    v.y *= 0.82;
     pos.setXYZ(i, v.x, v.y, v.z);
   }
   geom.computeVertexNormals();
   return geom;
 }
 
-interface AsteroidOrbitData {
-  angle: number;
-  speed: number;
-  radius: number;
-  yBase: number;
-  scaleX: number;
-  scaleY: number;
-  scaleZ: number;
-  rotX: number;
-  rotY: number;
-  rotZ: number;
-  spinX: number;
-  spinY: number;
-  tiltZ: number;
-  centerX: number;
-  centerZ: number;
-}
-
 /**
- * Builds Pass 1 of the Space Canyon arena backdrop:
+ * Builds the Space Canyon arena cosmic backdrop:
  * - Deep royal-indigo starry sky dome with subtle sapphire/violet nebula ribbons & twinkling stars
  * - Colossal glowing cyan-blue horizon planet with animated cloud bands, dusk lights & multi-shell halo
  * - Two companion moons (bright lavender-white crescent + dark shadowed eclipse moon)
- * - Diagonal anamorphic sunlight streak skimming the planet's sunlit limb
- * - Instanced drifting asteroid belt arching across the horizon
+ * - Soft Gaussian anamorphic sunlight streak skimming the planet's sunlit limb
+ * - Baked cosmic PMREM environment map matching the sky & planet glow
+ * - Smooth cratered asteroid belt animated entirely on the GPU (zero per-frame CPU matrix updates)
  */
-export function createCanyonSky(): CanyonSkyRig {
+export function createCanyonSky(renderer?: THREE.WebGLRenderer, isMobile = false): CanyonSkyRig {
   const group = new THREE.Group();
   group.name = 'CanyonCosmicSky';
 
@@ -478,7 +487,7 @@ export function createCanyonSky(): CanyonSkyRig {
   group.add(domeMesh);
 
   // 2. Twinkling multi-tier starfield (dust stars + tinted hero stars)
-  const starCount = 1400;
+  const starCount = isMobile ? 850 : 1400;
   const starPos = new Float32Array(starCount * 3);
   const starColors = new Float32Array(starCount * 3);
   const starSizes = new Float32Array(starCount);
@@ -557,7 +566,7 @@ export function createCanyonSky(): CanyonSkyRig {
   planetGroup.position.set(480, -110, -4300);
 
   const planetRadius = 1380;
-  const planetGeom = new THREE.SphereGeometry(planetRadius, 44, 28);
+  const planetGeom = new THREE.SphereGeometry(planetRadius, isMobile ? 32 : 48, isMobile ? 22 : 30);
   const planetMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -739,118 +748,162 @@ export function createCanyonSky(): CanyonSkyRig {
     0.38
   );
 
-  // 5. Drifting low-poly asteroid belt arching gracefully across the upper horizon
-  const asteroidGeom = createAsteroidGeometry(4242);
+  // 5. Smooth cratered asteroid belt animated entirely on the GPU (zero CPU matrix updates per frame)
+  const asteroidGeom = createAsteroidGeometry(4242, isMobile ? 1 : 2);
+  const asteroidUniforms = { uOrbitTime: { value: 0 } };
   const asteroidMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.88,
-    metalness: 0.08,
-    flatShading: true,
+    metalness: 0.14,
+    flatShading: false,
     fog: false,
   });
+  asteroidMat.customProgramCacheKey = () => 'canyon-gpu-asteroid-v1';
+  asteroidMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uOrbitTime = asteroidUniforms.uOrbitTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uOrbitTime;
+        attribute vec4 aOrbit;
+        attribute vec3 aCenterTilt;
+        attribute vec4 aSpin;
+        attribute vec3 aAstScale;
+        mat3 astRotY(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c); }
+        mat3 astRotX(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c); }`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `mat3 _astRMat = astRotY(aSpin.y + uOrbitTime * aSpin.w) * astRotX(aSpin.x + uOrbitTime * aSpin.z);
+        vec3 objectNormal = normalize(_astRMat * (vec3(normal) / max(aAstScale, vec3(0.001))));`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `float _astAng = aOrbit.y + uOrbitTime * aOrbit.z;
+        float _astX = aCenterTilt.x + cos(_astAng) * aOrbit.x;
+        float _astZ = aCenterTilt.y + sin(_astAng) * aOrbit.x;
+        float _astY = aOrbit.w + sin(_astAng * 1.5 + aOrbit.y * 3.0) * 42.0 + _astX * aCenterTilt.z * 0.12;
+        vec3 transformed = (_astRMat * (vec3(position) * aAstScale)) + vec3(_astX, _astY, _astZ);`
+      );
+  };
   geometries.push(asteroidGeom);
   materials.push(asteroidMat);
 
-  const beltCount = 195;
+  const beltCount = isMobile ? 110 : 195;
   const asteroidInst = new THREE.InstancedMesh(asteroidGeom, asteroidMat, beltCount);
   asteroidInst.name = 'CanyonAsteroidBelt';
   asteroidInst.frustumCulled = false;
   asteroidInst.renderOrder = -5;
 
-  const orbits: AsteroidOrbitData[] = [];
+  const orbitArr = new Float32Array(beltCount * 4);
+  const centerTiltArr = new Float32Array(beltCount * 3);
+  const spinArr = new Float32Array(beltCount * 4);
+  const scaleArr = new Float32Array(beltCount * 3);
+
   const aRand = createSeededRandom(9001);
   const palette = [
-    new THREE.Color(0x3b355e), // indigo slate
-    new THREE.Color(0x4d3a5c), // dusky plum
-    new THREE.Color(0x634156), // distant canyon mauve
-    new THREE.Color(0x2a3154), // deep cosmic blue-grey
-    new THREE.Color(0x7c535e), // faint sunlit terracotta dust
+    new THREE.Color(0x52497a), // sunlit indigo slate
+    new THREE.Color(0x6b4f78), // dusky plum rock
+    new THREE.Color(0x88586b), // distant canyon mauve-rust
+    new THREE.Color(0x3a4773), // deep cosmic blue-grey
+    new THREE.Color(0xa67072), // faint sunlit terracotta dust
   ];
   const _col = new THREE.Color();
+  const _idMat = new THREE.Matrix4();
 
+  const mainArcCount = Math.floor(beltCount * 0.76);
   for (let i = 0; i < beltCount; i++) {
-    // 76% form a dramatic diagonal asteroid belt sweeping right across the planet & moons!
-    const inMainArc = i < Math.floor(beltCount * 0.76);
+    asteroidInst.setMatrixAt(i, _idMat);
+    const inMainArc = i < mainArcCount;
     if (inMainArc) {
-      const frac = i / Math.floor(beltCount * 0.76);
-      // Sweep boldly across the entire northern sky vista (left moon -> across planet -> right moon)
+      const frac = i / Math.max(1, mainArcCount);
       const baseAngle = Math.PI * 1.12 + frac * Math.PI * 0.76 + (aRand() - 0.5) * 0.14;
       const radius = 1780 + aRand() * 680;
       const size = Math.pow(aRand(), 1.95) * 74 + 14;
-      orbits.push({
-        angle: baseAngle,
-        speed: 0.0045 + aRand() * 0.004,
-        radius,
-        yBase: 260 + (frac - 0.35) * 320 + (aRand() - 0.5) * 210,
-        scaleX: size * (0.75 + aRand() * 0.65),
-        scaleY: size * (0.55 + aRand() * 0.55),
-        scaleZ: size * (0.75 + aRand() * 0.65),
-        rotX: aRand() * Math.PI * 2,
-        rotY: aRand() * Math.PI * 2,
-        rotZ: aRand() * Math.PI * 2,
-        spinX: (aRand() - 0.5) * 0.12,
-        spinY: (aRand() - 0.5) * 0.14,
-        tiltZ: 0.18,
-        centerX: 160,
-        centerZ: -260,
-      });
+      orbitArr[i * 4] = radius;
+      orbitArr[i * 4 + 1] = baseAngle;
+      orbitArr[i * 4 + 2] = 0.0045 + aRand() * 0.004;
+      orbitArr[i * 4 + 3] = 260 + (frac - 0.35) * 320 + (aRand() - 0.5) * 210;
+      centerTiltArr[i * 3] = 160;
+      centerTiltArr[i * 3 + 1] = -260;
+      centerTiltArr[i * 3 + 2] = 0.18;
+      scaleArr[i * 3] = size * (0.75 + aRand() * 0.65);
+      scaleArr[i * 3 + 1] = size * (0.55 + aRand() * 0.55);
+      scaleArr[i * 3 + 2] = size * (0.75 + aRand() * 0.65);
+      spinArr[i * 4] = aRand() * Math.PI * 2;
+      spinArr[i * 4 + 1] = aRand() * Math.PI * 2;
+      spinArr[i * 4 + 2] = (aRand() - 0.5) * 0.12;
+      spinArr[i * 4 + 3] = (aRand() - 0.5) * 0.14;
     } else {
-      // Remaining 24% frame the right/rear horizon so 360° orbit looks seamless
       const angle = aRand() * Math.PI * 2;
       const radius = 2150 + aRand() * 880;
       const size = Math.pow(aRand(), 1.95) * 58 + 12;
-      orbits.push({
-        angle,
-        speed: 0.003 + aRand() * 0.0035,
-        radius,
-        yBase: 210 + aRand() * 580,
-        scaleX: size * (0.75 + aRand() * 0.65),
-        scaleY: size * (0.55 + aRand() * 0.55),
-        scaleZ: size * (0.75 + aRand() * 0.65),
-        rotX: aRand() * Math.PI * 2,
-        rotY: aRand() * Math.PI * 2,
-        rotZ: aRand() * Math.PI * 2,
-        spinX: (aRand() - 0.5) * 0.1,
-        spinY: (aRand() - 0.5) * 0.12,
-        tiltZ: -0.06,
-        centerX: 0,
-        centerZ: 0,
-      });
+      orbitArr[i * 4] = radius;
+      orbitArr[i * 4 + 1] = angle;
+      orbitArr[i * 4 + 2] = 0.003 + aRand() * 0.0035;
+      orbitArr[i * 4 + 3] = 210 + aRand() * 580;
+      centerTiltArr[i * 3] = 0;
+      centerTiltArr[i * 3 + 1] = 0;
+      centerTiltArr[i * 3 + 2] = -0.06;
+      scaleArr[i * 3] = size * (0.75 + aRand() * 0.65);
+      scaleArr[i * 3 + 1] = size * (0.55 + aRand() * 0.55);
+      scaleArr[i * 3 + 2] = size * (0.75 + aRand() * 0.65);
+      spinArr[i * 4] = aRand() * Math.PI * 2;
+      spinArr[i * 4 + 1] = aRand() * Math.PI * 2;
+      spinArr[i * 4 + 2] = (aRand() - 0.5) * 0.1;
+      spinArr[i * 4 + 3] = (aRand() - 0.5) * 0.12;
     }
 
     const swatch = palette[Math.floor(aRand() * palette.length)];
     _col.copy(swatch).multiplyScalar(0.84 + aRand() * 0.36);
     asteroidInst.setColorAt(i, _col);
   }
+  asteroidGeom.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(orbitArr, 4));
+  asteroidGeom.setAttribute('aCenterTilt', new THREE.InstancedBufferAttribute(centerTiltArr, 3));
+  asteroidGeom.setAttribute('aSpin', new THREE.InstancedBufferAttribute(spinArr, 4));
+  asteroidGeom.setAttribute('aAstScale', new THREE.InstancedBufferAttribute(scaleArr, 3));
+  asteroidInst.instanceMatrix.needsUpdate = true;
   if (asteroidInst.instanceColor) {
     asteroidInst.instanceColor.needsUpdate = true;
   }
   group.add(asteroidInst);
 
-  // Pre-allocated animation scratch objects (zero GC per frame)
-  const _pos = new THREE.Vector3();
-  const _quat = new THREE.Quaternion();
-  const _euler = new THREE.Euler();
-  const _scale = new THREE.Vector3();
-  const _mat = new THREE.Matrix4();
+  // 6. Bake a cosmic PMREM environment map directly from the sky dome + cyan planet rim bounce
+  //    so metallic steel track shoulders, gates, relay towers & cars reflect the actual canyon sky!
+  let envTarget: THREE.WebGLRenderTarget | null = null;
+  if (renderer) {
+    const envScene = new THREE.Scene();
+    const envSphereGeom = new THREE.SphereGeometry(50, 32, 20);
+    const envSphere = new THREE.Mesh(envSphereGeom, domeMat);
+    envScene.add(envSphere);
 
-  const updateAsteroids = (time: number) => {
-    for (let i = 0; i < orbits.length; i++) {
-      const o = orbits[i];
-      const ang = o.angle + time * o.speed;
-      const x = o.centerX + Math.cos(ang) * o.radius;
-      const z = o.centerZ + Math.sin(ang) * o.radius;
-      const y = o.yBase + Math.sin(ang * 1.5 + i * 0.3) * 42 + x * o.tiltZ * 0.12;
-      _pos.set(x, y, z);
-      _euler.set(o.rotX + time * o.spinX, o.rotY + time * o.spinY, o.rotZ);
-      _quat.setFromEuler(_euler);
-      _scale.set(o.scaleX, o.scaleY, o.scaleZ);
-      _mat.compose(_pos, _quat, _scale);
-      asteroidInst.setMatrixAt(i, _mat);
-    }
-    asteroidInst.instanceMatrix.needsUpdate = true;
-  };
-  updateAsteroids(0);
+    // Subtle luminous planet fill disk & warm dusk bounce card so metallic edges gleam with canyon colors
+    const planetBounceGeom = new THREE.SphereGeometry(12, 16, 12);
+    const planetBounceMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x52c4ff).multiplyScalar(1.35) });
+    const planetBounce = new THREE.Mesh(planetBounceGeom, planetBounceMat);
+    planetBounce.position.set(5, 1, -40);
+    envScene.add(planetBounce);
+
+    const warmBounceGeom = new THREE.PlaneGeometry(46, 18);
+    const warmBounceMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xff9f6e).multiplyScalar(0.62),
+      side: THREE.DoubleSide,
+    });
+    const warmBounce = new THREE.Mesh(warmBounceGeom, warmBounceMat);
+    warmBounce.position.set(-22, -6, 26);
+    warmBounce.lookAt(0, 0, 0);
+    envScene.add(warmBounce);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    envTarget = pmrem.fromScene(envScene, 0.025);
+    pmrem.dispose();
+    envSphereGeom.dispose();
+    planetBounceGeom.dispose();
+    planetBounceMat.dispose();
+    warmBounceGeom.dispose();
+    warmBounceMat.dispose();
+  }
 
   // Deep dusty indigo-violet canyon fog matched smoothly to the sky dome horizon band
   const fogColorHex = 0x2e2d68;
@@ -861,17 +914,19 @@ export function createCanyonSky(): CanyonSkyRig {
     group,
     fog,
     backgroundColor,
+    environment: envTarget?.texture ?? null,
     update: (time: number) => {
       domeMat.uniforms.uTime.value = time;
       starMat.uniforms.uTime.value = time;
       planetMat.uniforms.uTime.value = time;
+      asteroidUniforms.uOrbitTime.value = time;
       stars.rotation.y = time * 0.0018;
       brightMoon.rotation.y = time * 0.008;
       eclipseMoon.rotation.y = -time * 0.006;
       flareSprite.material.opacity = 0.8 + 0.08 * Math.sin(time * 0.9);
-      updateAsteroids(time);
     },
     dispose: () => {
+      envTarget?.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) m.dispose();
       for (const t of textures) t.dispose();

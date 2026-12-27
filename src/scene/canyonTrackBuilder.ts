@@ -12,6 +12,7 @@ import {
 } from './trackMath';
 import { TrackBuildResult } from './trackBuilder';
 import { createSeededRandom } from './seededRandom';
+import { buildNormalMapCanvas } from './granitePbrMaps';
 
 function frameToMatrix(frame: TrackFrame, out = new THREE.Matrix4()): THREE.Matrix4 {
   const right = new THREE.Vector3(frame.binormal.x, frame.binormal.y, frame.binormal.z);
@@ -68,14 +69,15 @@ const CANYON_BOOST_FRAG = `
 interface CanyonDeckTextures {
   roadMap: THREE.CanvasTexture;
   roadRoughness: THREE.CanvasTexture;
-  roadBump: THREE.CanvasTexture;
+  roadNormal: THREE.CanvasTexture;
   checker: THREE.CanvasTexture;
   dispose: () => void;
 }
 
-function createCanyonDeckTextures(): CanyonDeckTextures {
+function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
   const size = 512;
   const rand = createSeededRandom(5521);
+  const aniso = Math.max(1, Math.min(8, maxAnisotropy));
 
   // 1. Opaque high-contrast brushed slate-composite road texture (cars & pickups pop cleanly!)
   const rc = document.createElement('canvas');
@@ -259,17 +261,18 @@ function createCanyonDeckTextures(): CanyonDeckTextures {
   roadMap.colorSpace = THREE.SRGBColorSpace;
   roadMap.wrapS = THREE.ClampToEdgeWrapping;
   roadMap.wrapT = THREE.RepeatWrapping;
-  roadMap.anisotropy = 8;
+  roadMap.anisotropy = aniso;
 
   const roadRoughness = new THREE.CanvasTexture(rgc);
   roadRoughness.wrapS = THREE.ClampToEdgeWrapping;
   roadRoughness.wrapT = THREE.RepeatWrapping;
-  roadRoughness.anisotropy = 4;
+  roadRoughness.anisotropy = Math.min(4, aniso);
 
-  const roadBump = new THREE.CanvasTexture(bc);
-  roadBump.wrapS = THREE.ClampToEdgeWrapping;
-  roadBump.wrapT = THREE.RepeatWrapping;
-  roadBump.anisotropy = 4;
+  const normalCanvas = buildNormalMapCanvas(bc, 1.9);
+  const roadNormal = new THREE.CanvasTexture(normalCanvas);
+  roadNormal.wrapS = THREE.ClampToEdgeWrapping;
+  roadNormal.wrapT = THREE.RepeatWrapping;
+  roadNormal.anisotropy = Math.min(4, aniso);
 
   // 3. Sci-fi cyan/white checkered finish strip
   const chk = document.createElement('canvas');
@@ -291,17 +294,17 @@ function createCanyonDeckTextures(): CanyonDeckTextures {
   cc.fillRect(0, chk.height - 8, chk.width, 8);
   const checker = new THREE.CanvasTexture(chk);
   checker.colorSpace = THREE.SRGBColorSpace;
-  checker.anisotropy = 4;
+  checker.anisotropy = Math.min(4, aniso);
 
   return {
     roadMap,
     roadRoughness,
-    roadBump,
+    roadNormal,
     checker,
     dispose: () => {
       roadMap.dispose();
       roadRoughness.dispose();
-      roadBump.dispose();
+      roadNormal.dispose();
       checker.dispose();
     },
   };
@@ -368,7 +371,7 @@ function buildBeamRibbon(
  * - Spaced purple-and-yellow chevron warning boards set well outside sharp curves
  * - Futuristic Start/Finish gantry, 4 lit Ring Portal Gates, and animated boost pads
  */
-export function buildCanyonTrack(): TrackBuildResult {
+export function buildCanyonTrack(maxAnisotropy = 4): TrackBuildResult {
   const group = new THREE.Group();
   group.name = 'SpaceCanyonTrack';
 
@@ -376,7 +379,7 @@ export function buildCanyonTrack(): TrackBuildResult {
   const materials: THREE.Material[] = [];
   const emissiveMaterials: THREE.MeshLambertMaterial[] = [];
   const animatedCrystals: THREE.Object3D[] = [];
-  const tex = createCanyonDeckTextures();
+  const tex = createCanyonDeckTextures(maxAnisotropy);
 
   const meta = getTrackMetadata('canyon');
   const gap = getActiveTrackGap();
@@ -394,10 +397,10 @@ export function buildCanyonTrack(): TrackBuildResult {
     color: 0xffffff,
     map: tex.roadMap,
     roughnessMap: tex.roadRoughness,
-    bumpMap: tex.roadBump,
-    bumpScale: 0.22,
+    normalMap: tex.roadNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughness: 1.0, // scaled per-pixel by roadRoughness (0.53 steel shoulders, 0.84 matte lanes)
-    metalness: 0.16,
+    metalness: 0.24,
     side: THREE.DoubleSide,
   });
   const frameSteelMat = new THREE.MeshStandardMaterial({
