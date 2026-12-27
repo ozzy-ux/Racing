@@ -9,7 +9,7 @@ export interface CanyonSkyRig {
   dispose: () => void;
 }
 
-const SKY_DOME_RADIUS = 6200;
+const SKY_DOME_RADIUS = 8600;
 
 // Sun sits off the upper-right limb of the giant planet so both the planet and moons share crisp crescent lighting.
 const SUN_DIR = new THREE.Vector3(0.56, 0.36, -0.74).normalize();
@@ -551,12 +551,12 @@ export function createCanyonSky(): CanyonSkyRig {
   stars.renderOrder = -9;
   group.add(stars);
 
-  // 3. Giant luminous cyan-blue horizon planet (dominates the north-northeast vista)
+  // 3. Giant luminous cyan-blue horizon planet (elevated & centered behind north canyon gap!)
   const planetGroup = new THREE.Group();
   planetGroup.name = 'CanyonHorizonPlanet';
-  planetGroup.position.set(760, -880, -2950);
+  planetGroup.position.set(480, -110, -4300);
 
-  const planetRadius = 1280;
+  const planetRadius = 1380;
   const planetGeom = new THREE.SphereGeometry(planetRadius, 64, 48);
   const planetMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -565,13 +565,15 @@ export function createCanyonSky(): CanyonSkyRig {
     },
     vertexShader: PLANET_VERT,
     fragmentShader: PLANET_FRAG,
+    depthTest: true,
+    depthWrite: false,
     fog: false,
   });
   geometries.push(planetGeom);
   materials.push(planetMat);
   const planetMesh = new THREE.Mesh(planetGeom, planetMat);
   planetMesh.rotation.z = -0.18;
-  planetMesh.renderOrder = -6;
+  planetMesh.renderOrder = -7;
   planetGroup.add(planetMesh);
 
   // Inner bright cyan atmospheric rim shell
@@ -581,13 +583,14 @@ export function createCanyonSky(): CanyonSkyRig {
       uColorInner: { value: new THREE.Color(0x9beeff) },
       uColorOuter: { value: new THREE.Color(0x1f8fff) },
       uSunDir: { value: SUN_DIR.clone() },
-      uIntensity: { value: 0.78 },
-      uPower: { value: 3.1 },
+      uIntensity: { value: 0.85 },
+      uPower: { value: 3.0 },
     },
     vertexShader: ATMO_VERT,
     fragmentShader: ATMO_FRAG,
     side: THREE.BackSide,
     transparent: true,
+    depthTest: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
@@ -595,23 +598,24 @@ export function createCanyonSky(): CanyonSkyRig {
   geometries.push(atmoInnerGeom);
   materials.push(atmoInnerMat);
   const atmoInner = new THREE.Mesh(atmoInnerGeom, atmoInnerMat);
-  atmoInner.renderOrder = -5;
+  atmoInner.renderOrder = -6;
   planetGroup.add(atmoInner);
 
-  // Outer wide indigo-violet scatter halo
+  // Outer wide indigo-violet scatter halo (front edge stays behind canyon floor at z = -2300!)
   const atmoOuterGeom = new THREE.SphereGeometry(planetRadius * 1.24, 40, 24);
   const atmoOuterMat = new THREE.ShaderMaterial({
     uniforms: {
       uColorInner: { value: new THREE.Color(0x52a8ff) },
       uColorOuter: { value: new THREE.Color(0x7c3aed) },
       uSunDir: { value: SUN_DIR.clone() },
-      uIntensity: { value: 0.36 },
-      uPower: { value: 2.2 },
+      uIntensity: { value: 0.42 },
+      uPower: { value: 2.1 },
     },
     vertexShader: ATMO_VERT,
     fragmentShader: ATMO_FRAG,
     side: THREE.BackSide,
     transparent: true,
+    depthTest: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
@@ -619,7 +623,7 @@ export function createCanyonSky(): CanyonSkyRig {
   geometries.push(atmoOuterGeom);
   materials.push(atmoOuterMat);
   const atmoOuter = new THREE.Mesh(atmoOuterGeom, atmoOuterMat);
-  atmoOuter.renderOrder = -7;
+  atmoOuter.renderOrder = -8;
   planetGroup.add(atmoOuter);
 
   // Soft anamorphic flare streak skimming the upper sunlit curve of the planet
@@ -628,17 +632,18 @@ export function createCanyonSky(): CanyonSkyRig {
   const flareMat = new THREE.SpriteMaterial({
     map: flareTex,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.9,
+    depthTest: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
   });
   materials.push(flareMat);
   const flareSprite = new THREE.Sprite(flareMat);
-  flareSprite.position.set(220, 1215, 210);
-  flareSprite.scale.set(2200, 340, 1);
+  flareSprite.position.set(340, 1280, 300);
+  flareSprite.scale.set(2500, 420, 1);
   flareSprite.material.rotation = 0.24;
-  flareSprite.renderOrder = -4;
+  flareSprite.renderOrder = -5;
   planetGroup.add(flareSprite);
 
   group.add(planetGroup);
@@ -670,27 +675,30 @@ export function createCanyonSky(): CanyonSkyRig {
       },
       vertexShader: PLANET_VERT,
       fragmentShader: MOON_FRAG,
+      depthTest: true,
+      depthWrite: false,
       fog: false,
     });
     geometries.push(mg);
     materials.push(mm);
     const mesh = new THREE.Mesh(mg, mm);
-    mesh.renderOrder = -6;
+    mesh.renderOrder = -5;
     mGroup.add(mesh);
 
-    const hg = new THREE.SphereGeometry(radius * 1.28, 28, 18);
+    const hg = new THREE.SphereGeometry(radius * 1.32, 28, 18);
     const hm = new THREE.ShaderMaterial({
       uniforms: {
         uColorInner: { value: new THREE.Color(haloHex) },
         uColorOuter: { value: new THREE.Color(0x4c1d95) },
         uSunDir: { value: SUN_DIR.clone() },
         uIntensity: { value: haloOpacity },
-        uPower: { value: 2.8 },
+        uPower: { value: 2.7 },
       },
       vertexShader: ATMO_VERT,
       fragmentShader: ATMO_FRAG,
       side: THREE.BackSide,
       transparent: true,
+      depthTest: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       fog: false,
@@ -698,37 +706,37 @@ export function createCanyonSky(): CanyonSkyRig {
     geometries.push(hg);
     materials.push(hm);
     const halo = new THREE.Mesh(hg, hm);
-    halo.renderOrder = -7;
+    halo.renderOrder = -6;
     mGroup.add(halo);
 
     group.add(mGroup);
     return mesh;
   };
 
-  // Bright luminous lavender-white crescent moon resting just above the planet's right limb
+  // Bright luminous lavender-white crescent moon boldly framing the left sky
   const brightMoon = buildMoon(
     'CanyonBrightMoon',
-    [1380, 460, -3280],
-    185,
+    [-1180, 760, -4200],
+    240,
     0xf4f0ff,
     0x433b7a,
     0xd8b4fe,
-    0.72,
+    0.78,
     0xc4b5fd,
-    0.42
+    0.5
   );
 
-  // Dark shadowed eclipse moon higher in the indigo vault with a sharp electric-blue rim
+  // Dark shadowed eclipse moon boldly framing the planet's upper-right shoulder
   const eclipseMoon = buildMoon(
     'CanyonEclipseMoon',
-    [980, 625, -3420],
-    132,
-    0x33417a,
+    [1620, 740, -4150],
+    205,
+    0x3a4d94,
     0x090b1d,
-    0x60a5fa,
-    0.92,
-    0x3b82f6,
-    0.26
+    0x7dd3fc,
+    1.0,
+    0x38bdf8,
+    0.38
   );
 
   // 5. Drifting low-poly asteroid belt arching gracefully across the upper horizon
@@ -761,19 +769,19 @@ export function createCanyonSky(): CanyonSkyRig {
   const _col = new THREE.Color();
 
   for (let i = 0; i < beltCount; i++) {
-    // 76% form the iconic diagonal sweeping belt across the upper-left horizon behind/beside the planet
+    // 76% form a dramatic diagonal asteroid belt sweeping right across the planet & moons!
     const inMainArc = i < Math.floor(beltCount * 0.76);
     if (inMainArc) {
       const frac = i / Math.floor(beltCount * 0.76);
-      // Sweep from far left/west around behind the planet's upper-left shoulder
-      const baseAngle = Math.PI * 0.92 + frac * Math.PI * 0.82 + (aRand() - 0.5) * 0.16;
-      const radius = 2650 + aRand() * 880;
-      const size = Math.pow(aRand(), 2.2) * 58 + 10;
+      // Sweep boldly across the entire northern sky vista (left moon -> across planet -> right moon)
+      const baseAngle = Math.PI * 1.12 + frac * Math.PI * 0.76 + (aRand() - 0.5) * 0.14;
+      const radius = 1780 + aRand() * 680;
+      const size = Math.pow(aRand(), 1.95) * 74 + 14;
       orbits.push({
         angle: baseAngle,
         speed: 0.0045 + aRand() * 0.004,
         radius,
-        yBase: 260 + (frac - 0.25) * 280 + (aRand() - 0.5) * 260,
+        yBase: 260 + (frac - 0.35) * 320 + (aRand() - 0.5) * 210,
         scaleX: size * (0.75 + aRand() * 0.65),
         scaleY: size * (0.55 + aRand() * 0.55),
         scaleZ: size * (0.75 + aRand() * 0.65),
@@ -782,20 +790,20 @@ export function createCanyonSky(): CanyonSkyRig {
         rotZ: aRand() * Math.PI * 2,
         spinX: (aRand() - 0.5) * 0.12,
         spinY: (aRand() - 0.5) * 0.14,
-        tiltZ: 0.16,
+        tiltZ: 0.18,
         centerX: 160,
-        centerZ: -380,
+        centerZ: -260,
       });
     } else {
       // Remaining 24% frame the right/rear horizon so 360° orbit looks seamless
       const angle = aRand() * Math.PI * 2;
-      const radius = 2900 + aRand() * 1050;
-      const size = Math.pow(aRand(), 2.1) * 44 + 8;
+      const radius = 2150 + aRand() * 880;
+      const size = Math.pow(aRand(), 1.95) * 58 + 12;
       orbits.push({
         angle,
         speed: 0.003 + aRand() * 0.0035,
         radius,
-        yBase: 140 + aRand() * 680,
+        yBase: 210 + aRand() * 580,
         scaleX: size * (0.75 + aRand() * 0.65),
         scaleY: size * (0.55 + aRand() * 0.55),
         scaleZ: size * (0.75 + aRand() * 0.65),

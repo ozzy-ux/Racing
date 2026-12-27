@@ -6,6 +6,7 @@ import { createProceduralTextures } from './textures';
 import { buildRaceTrack } from './trackBuilder';
 import { buildCanyonTrack } from './canyonTrackBuilder';
 import { createCanyonSky, CanyonSkyRig } from './canyonSky';
+import { buildCanyonWorld, CanyonWorldResult } from './canyonWorldBuilder';
 import { buildWorldEnvironment, WorldBuildResult } from './worldBuilder';
 import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
 import {
@@ -306,13 +307,13 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon ? 12000 : 4200);
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon ? 14500 : 4200);
     // Establishing hero shot framing the full circuit (and horizon planet/moons on Space Canyon)
     const overviewCamPos = isCanyon
-      ? new THREE.Vector3(210, 265, 760)
+      ? new THREE.Vector3(200, 215, 785)
       : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
     const overviewTarget = isCanyon
-      ? new THREE.Vector3(40, 28, 60)
+      ? new THREE.Vector3(40, 56, 60)
       : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
     camera.position.copy(overviewCamPos);
 
@@ -347,10 +348,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       skyRig.keyLight.intensity = 2.5;
       skyRig.keyLight.position.set(520, 580, -320);
       skyRig.hemiLight.color.setHex(0x88beff);
-      skyRig.hemiLight.groundColor.setHex(0x4c2d5c);
-      skyRig.hemiLight.intensity = 1.52;
-      skyRig.rimLight.color.setHex(0xfdb87c);
-      skyRig.rimLight.intensity = 0.88;
+      skyRig.hemiLight.groundColor.setHex(0x7c3e52);
+      skyRig.hemiLight.intensity = 1.56;
+      skyRig.rimLight.color.setHex(0xffb478);
+      skyRig.rimLight.intensity = 0.94;
       skyRig.rimLight.position.set(-420, 220, 480);
       renderer.toneMappingExposure = 1.1;
     }
@@ -358,10 +359,14 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const textures = createProceduralTextures(renderer);
     const track = isCanyon ? buildCanyonTrack() : buildRaceTrack(textures);
     const world: WorldBuildResult | null = isCanyon ? null : buildWorldEnvironment({ isMobile });
+    const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld() : null;
 
     scene.add(track.group);
     if (world) {
       scene.add(world.group);
+    }
+    if (canyonWorld) {
+      scene.add(canyonWorld.group);
     }
 
     const trackMeta = getTrackMetadata(arenaId);
@@ -1208,6 +1213,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       skyRig.update(simTime);
       canyonSky?.update(simTime);
       world?.update(simTime);
+      canyonWorld?.update(simTime);
       track.update(simTime);
 
       // Update pickup respawn timers and animations across ALL camera views
@@ -2799,6 +2805,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       audio.dispose();
       track.dispose();
       world?.dispose();
+      canyonWorld?.dispose();
       canyonSky?.dispose();
       kartRig.dispose();
       kartEffects.dispose();

@@ -65,146 +65,213 @@ const CANYON_BOOST_FRAG = `
   }
 `;
 
-interface CanyonGlassTextures {
-  glassMap: THREE.CanvasTexture;
-  glassAlpha: THREE.CanvasTexture;
+interface CanyonDeckTextures {
+  roadMap: THREE.CanvasTexture;
+  roadRoughness: THREE.CanvasTexture;
+  roadBump: THREE.CanvasTexture;
   chevronLeft: THREE.CanvasTexture;
   chevronRight: THREE.CanvasTexture;
   checker: THREE.CanvasTexture;
   dispose: () => void;
 }
 
-function createCanyonGlassTextures(): CanyonGlassTextures {
+function createCanyonDeckTextures(): CanyonDeckTextures {
   const size = 512;
+  const rand = createSeededRandom(5521);
 
-  // 1. Translucent sky-blue tempered glass panel texture (color + etched framing lines + lane guides)
-  const gc = document.createElement('canvas');
-  gc.width = size;
-  gc.height = size;
-  const ctx = gc.getContext('2d')!;
+  // 1. Opaque high-contrast brushed slate-composite road texture (cars & pickups pop cleanly!)
+  const rc = document.createElement('canvas');
+  rc.width = size;
+  rc.height = size;
+  const ctx = rc.getContext('2d')!;
 
-  // Soft icy blue-cyan glass gradient across road width
+  // Roughness map (linear: bright = matte asphalt grit, darker = satin steel shoulders/seams)
+  const rgc = document.createElement('canvas');
+  rgc.width = size;
+  rgc.height = size;
+  const rctx = rgc.getContext('2d')!;
+
+  // Bump map (linear: recessed expansion seams, raised rivets, fine grit relief)
+  const bc = document.createElement('canvas');
+  bc.width = size;
+  bc.height = size;
+  const bctx = bc.getContext('2d')!;
+
+  // Base horizontal gradient: satin steel-blue shoulders -> matte cool slate-graphite driving deck
   const grad = ctx.createLinearGradient(0, 0, size, 0);
-  grad.addColorStop(0.0, '#1e3a6e');
-  grad.addColorStop(0.06, '#38bdf8');
-  grad.addColorStop(0.22, '#7dd3fc');
-  grad.addColorStop(0.5, '#bae6fd');
-  grad.addColorStop(0.78, '#7dd3fc');
-  grad.addColorStop(0.94, '#38bdf8');
-  grad.addColorStop(1.0, '#1e3a6e');
+  grad.addColorStop(0.0, '#2a3856');
+  grad.addColorStop(0.08, '#4e6894');
+  grad.addColorStop(0.16, '#3b4d6e');
+  grad.addColorStop(0.5, '#34425e');
+  grad.addColorStop(0.84, '#3b4d6e');
+  grad.addColorStop(0.92, '#4e6894');
+  grad.addColorStop(1.0, '#2a3856');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle diagonal glass specular sheen bands so panels read glossy & transparent at speed
-  ctx.save();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.beginPath();
-  ctx.moveTo(0, 120);
-  ctx.lineTo(size, 20);
-  ctx.lineTo(size, 75);
-  ctx.lineTo(0, 175);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(0, 390);
-  ctx.lineTo(size, 290);
-  ctx.lineTo(size, 330);
-  ctx.lineTo(0, 430);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
+  // Base roughness: matte driving deck (~215 / 0.84), slightly sleeker steel shoulders (~135 / 0.53)
+  const rGrad = rctx.createLinearGradient(0, 0, size, 0);
+  rGrad.addColorStop(0.0, 'rgb(138,138,138)');
+  rGrad.addColorStop(0.14, 'rgb(155,155,155)');
+  rGrad.addColorStop(0.2, 'rgb(218,218,218)');
+  rGrad.addColorStop(0.5, 'rgb(210,210,210)');
+  rGrad.addColorStop(0.8, 'rgb(218,218,218)');
+  rGrad.addColorStop(0.86, 'rgb(155,155,155)');
+  rGrad.addColorStop(1.0, 'rgb(138,138,138)');
+  rctx.fillStyle = rGrad;
+  rctx.fillRect(0, 0, size, size);
 
-  // Frosted subtle lane grip tracks so steering lines remain crisp & easy to read
-  for (const bandX of [size * 0.27, size * 0.73]) {
-    ctx.fillStyle = 'rgba(22, 62, 118, 0.28)';
-    ctx.fillRect(bandX - 28, 0, 56, size);
-    ctx.fillStyle = 'rgba(224, 246, 255, 0.28)';
-    ctx.fillRect(bandX - 28, 0, 3, size);
-    ctx.fillRect(bandX + 25, 0, 3, size);
+  bctx.fillStyle = 'rgb(128,128,128)';
+  bctx.fillRect(0, 0, size, size);
+
+  // Subtle darker rubbered racing tire tracks so cars feel planted and centered
+  for (const bandX of [size * 0.29, size * 0.71]) {
+    const laneG = ctx.createLinearGradient(bandX - 52, 0, bandX + 52, 0);
+    laneG.addColorStop(0.0, 'rgba(20, 28, 44, 0.0)');
+    laneG.addColorStop(0.25, 'rgba(22, 30, 48, 0.36)');
+    laneG.addColorStop(0.75, 'rgba(22, 30, 48, 0.36)');
+    laneG.addColorStop(1.0, 'rgba(20, 28, 44, 0.0)');
+    ctx.fillStyle = laneG;
+    ctx.fillRect(bandX - 52, 0, 104, size);
+
+    // Subtle sheen on rubbered tire tracks
+    rctx.fillStyle = 'rgba(182, 182, 182, 0.45)';
+    rctx.fillRect(bandX - 38, 0, 76, size);
   }
 
-  // Etched modular glass panel cross-seams
-  for (let p = 0; p < 4; p++) {
-    const y = p * (size / 4);
-    ctx.fillStyle = 'rgba(14, 38, 78, 0.72)';
-    ctx.fillRect(0, y, size, 6);
-    ctx.fillStyle = 'rgba(224, 246, 255, 0.65)';
-    ctx.fillRect(0, y + 6, size, 2);
+  // Fine procedural composite/asphalt micro-grain for crisp speed sensation
+  for (let i = 0; i < 6500; i++) {
+    const x = Math.floor(rand() * size);
+    const y = Math.floor(rand() * size);
+    const s = rand() < 0.8 ? 1 : 2;
+    const isLight = rand() > 0.48;
+    ctx.fillStyle = isLight
+      ? `rgba(170, 198, 232, ${(0.03 + rand() * 0.055).toFixed(3)})`
+      : `rgba(14, 20, 36, ${(0.04 + rand() * 0.08).toFixed(3)})`;
+    ctx.fillRect(x, y, s, s * (rand() < 0.4 ? 2 : 1));
+
+    const bv = isLight ? 142 : 112;
+    bctx.fillStyle = `rgba(${bv},${bv},${bv},0.35)`;
+    bctx.fillRect(x, y, s, s);
   }
 
-  // Longitudinal glass mullion seams
-  for (const sx of [size * 0.16, size * 0.38, size * 0.62, size * 0.84]) {
-    ctx.fillStyle = 'rgba(18, 48, 92, 0.58)';
-    ctx.fillRect(sx - 2, 0, 4, size);
-    ctx.fillStyle = 'rgba(224, 248, 255, 0.45)';
-    ctx.fillRect(sx + 2, 0, 2, size);
-  }
-
-  // Subtle etched corner ticks inside each glass pane
-  ctx.fillStyle = 'rgba(240, 250, 255, 0.42)';
-  for (let p = 0; p < 4; p++) {
-    const y = p * (size / 4) + 12;
-    for (const sx of [size * 0.16, size * 0.84]) {
-      ctx.fillRect(sx - 5, y, 10, 2);
-      ctx.fillRect(sx - 1, y - 4, 2, 10);
+  // Delicate forward brushed streaks along shoulder plates
+  for (const sx of [size * 0.08, size * 0.92]) {
+    for (let k = 0; k < 48; k++) {
+      const ox = sx + (rand() - 0.5) * 44;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(190, 220, 255, 0.08)' : 'rgba(20, 32, 56, 0.14)';
+      ctx.fillRect(ox, rand() * size, 1.5, 22 + rand() * 48);
     }
   }
 
-  // Flush open-edge warning stripes (amber-gold outer border + bright cyan edge line — NO fence!)
-  ctx.fillStyle = '#fbbf24';
-  ctx.fillRect(0, 0, 12, size);
-  ctx.fillRect(size - 12, 0, 12, size);
-  ctx.fillStyle = '#e0f2fe';
-  ctx.fillRect(14, 0, 6, size);
-  ctx.fillRect(size - 20, 0, 6, size);
+  // Modular steel bridge expansion joints across the deck (4 panels per tile)
+  for (let p = 0; p < 4; p++) {
+    const y = p * (size / 4);
+    // Dark recessed joint groove
+    ctx.fillStyle = 'rgba(14, 22, 42, 0.82)';
+    ctx.fillRect(0, y, size, 6);
+    // Subtle sunlit chamfer lip along panel leading edge
+    ctx.fillStyle = 'rgba(165, 205, 245, 0.34)';
+    ctx.fillRect(0, y + 6, size, 2);
 
-  // Crisp center guide line & golden dashed ticks
-  ctx.fillStyle = 'rgba(186, 236, 255, 0.82)';
+    rctx.fillStyle = 'rgb(240,240,240)';
+    rctx.fillRect(0, y, size, 6);
+    rctx.fillStyle = 'rgb(112,112,112)';
+    rctx.fillRect(0, y + 6, size, 3);
+
+    bctx.fillStyle = 'rgb(42,42,42)';
+    bctx.fillRect(0, y, size, 6);
+    bctx.fillStyle = 'rgb(178,178,178)';
+    bctx.fillRect(0, y + 6, size, 2);
+
+    // Subtle recessed anchor rivets beside each steel seam on outer shoulders
+    for (const rx of [38, 62, size - 62, size - 38]) {
+      for (const ry of [y + 18, y + size / 4 - 14]) {
+        ctx.fillStyle = 'rgba(18, 28, 48, 0.72)';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(180, 215, 250, 0.42)';
+        ctx.beginPath();
+        ctx.arc(rx - 0.8, ry - 0.8, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        bctx.fillStyle = 'rgb(195,195,195)';
+        bctx.beginPath();
+        bctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
+        bctx.fill();
+      }
+    }
+  }
+
+  // Subtle longitudinal steel plate seams separating center lane from shoulders
+  for (const sx of [size * 0.165, size * 0.835]) {
+    ctx.fillStyle = 'rgba(14, 22, 42, 0.76)';
+    ctx.fillRect(sx - 2, 0, 4, size);
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.45)';
+    ctx.fillRect(sx + (sx < size * 0.5 ? 2 : -5), 0, 3, size);
+
+    bctx.fillStyle = 'rgb(55,55,55)';
+    bctx.fillRect(sx - 2, 0, 4, size);
+  }
+
+  // Subtle forward directional chevron ticks painted onto outer shoulder plates
+  ctx.fillStyle = 'rgba(186, 230, 253, 0.36)';
+  for (let p = 0; p < 2; p++) {
+    const cy = p * (size / 2) + size / 4;
+    for (const sx of [size * 0.115, size * 0.885]) {
+      ctx.beginPath();
+      ctx.moveTo(sx, cy - 16);
+      ctx.lineTo(sx + 10, cy + 4);
+      ctx.lineTo(sx + 10, cy + 12);
+      ctx.lineTo(sx, cy - 8);
+      ctx.lineTo(sx - 10, cy + 12);
+      ctx.lineTo(sx - 10, cy + 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Unmistakable flush open-edge amber-gold hazard strips + crisp white-cyan pinstripe (NO fence!)
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(0, 0, 14, size);
+  ctx.fillRect(size - 14, 0, 14, size);
+  ctx.fillStyle = '#0f1d38';
+  for (let y = 0; y < size; y += 64) {
+    ctx.fillRect(0, y, 14, 22);
+    ctx.fillRect(size - 14, y, 14, 22);
+  }
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(16, 0, 6, size);
+  ctx.fillRect(size - 22, 0, 6, size);
+
+  rctx.fillStyle = 'rgb(142,142,142)';
+  rctx.fillRect(0, 0, 22, size);
+  rctx.fillRect(size - 22, 0, 22, size);
+
+  // Crisp center guide line with golden-amber dashes
+  ctx.fillStyle = 'rgba(200, 236, 255, 0.72)';
   ctx.fillRect(size * 0.5 - 3, 0, 6, size);
   ctx.fillStyle = '#fde68a';
   for (let y = 16; y < size; y += 64) {
-    ctx.fillRect(size * 0.5 - 2, y, 4, 26);
+    ctx.fillRect(size * 0.5 - 2.5, y, 5, 28);
   }
 
-  const glassMap = new THREE.CanvasTexture(gc);
-  glassMap.colorSpace = THREE.SRGBColorSpace;
-  glassMap.wrapS = THREE.ClampToEdgeWrapping;
-  glassMap.wrapT = THREE.RepeatWrapping;
-  glassMap.anisotropy = 8;
+  const roadMap = new THREE.CanvasTexture(rc);
+  roadMap.colorSpace = THREE.SRGBColorSpace;
+  roadMap.wrapS = THREE.ClampToEdgeWrapping;
+  roadMap.wrapT = THREE.RepeatWrapping;
+  roadMap.anisotropy = 8;
 
-  // 2. Alpha map: clearly see-through glass panes (~38% opaque), crisp opaque seams, edges & lane guides!
-  const ac = document.createElement('canvas');
-  ac.width = size;
-  ac.height = size;
-  const actx = ac.getContext('2d')!;
-  actx.fillStyle = 'rgb(96,96,96)'; // ~38% translucent clear blue glass panes
-  actx.fillRect(0, 0, size, size);
+  const roadRoughness = new THREE.CanvasTexture(rgc);
+  roadRoughness.wrapS = THREE.ClampToEdgeWrapping;
+  roadRoughness.wrapT = THREE.RepeatWrapping;
+  roadRoughness.anisotropy = 4;
 
-  // Slightly frostier tire tracks (~56% opacity) so cars feel planted
-  for (const bandX of [size * 0.27, size * 0.73]) {
-    actx.fillStyle = 'rgb(142,142,142)';
-    actx.fillRect(bandX - 28, 0, 56, size);
-  }
-
-  // Opaque structural cross-seams & mullions (~88–100% opacity)
-  actx.fillStyle = 'rgb(225,225,225)';
-  for (let p = 0; p < 4; p++) {
-    actx.fillRect(0, p * (size / 4), size, 7);
-  }
-  for (const sx of [size * 0.16, size * 0.38, size * 0.62, size * 0.84]) {
-    actx.fillRect(sx - 2, 0, 5, size);
-  }
-
-  // Solid opaque amber edge warning strips & center line so drop-off border is unmistakable!
-  actx.fillStyle = 'rgb(255,255,255)';
-  actx.fillRect(0, 0, 20, size);
-  actx.fillRect(size - 20, 0, 20, size);
-  actx.fillRect(size * 0.5 - 3, 0, 6, size);
-
-  const glassAlpha = new THREE.CanvasTexture(ac);
-  glassAlpha.wrapS = THREE.ClampToEdgeWrapping;
-  glassAlpha.wrapT = THREE.RepeatWrapping;
-  glassAlpha.anisotropy = 4;
+  const roadBump = new THREE.CanvasTexture(bc);
+  roadBump.wrapS = THREE.ClampToEdgeWrapping;
+  roadBump.wrapT = THREE.RepeatWrapping;
+  roadBump.anisotropy = 4;
 
   // 3. Purple-and-yellow chevron turn boards (kept spaced outside the deck as warning signs)
   const makeChevronTex = (pointLeft: boolean): THREE.CanvasTexture => {
@@ -287,14 +354,16 @@ function createCanyonGlassTextures(): CanyonGlassTextures {
   checker.anisotropy = 4;
 
   return {
-    glassMap,
-    glassAlpha,
+    roadMap,
+    roadRoughness,
+    roadBump,
     chevronLeft,
     chevronRight,
     checker,
     dispose: () => {
-      glassMap.dispose();
-      glassAlpha.dispose();
+      roadMap.dispose();
+      roadRoughness.dispose();
+      roadBump.dispose();
       chevronLeft.dispose();
       chevronRight.dispose();
       checker.dispose();
@@ -357,23 +426,21 @@ function buildBeamRibbon(
 
 /**
  * Builds Arena #2 ("Space Canyon") road geometry:
- * - See-through tinted sky-glass road deck with etched seams & flush warning borders
- * - ZERO raised edge fences/rails — completely honest open-edge drop-offs!
- * - Open skeleton structural steel girders & cross-ribs visible straight through the glass
- * - Red-Rock Gorge tight RIGHT-LEFT-RIGHT chicane + Blind Crest Jump chasm cutout
- * - Flush amber-gold & cyan deck-edge glow strips
+ * - Opaque brushed slate-composite road deck with paired albedo, roughness & bump maps for crisp car/prop contrast
+ * - ZERO raised edge fences/rails — completely honest flush-lit open-edge drop-offs
+ * - Open skeleton structural steel girders & glowing cyan keel spine underneath the deck
  * - Spaced purple-and-yellow chevron warning boards set well outside sharp curves
  * - Futuristic Start/Finish gantry, 4 lit Ring Portal Gates, and animated boost pads
  */
 export function buildCanyonTrack(): TrackBuildResult {
   const group = new THREE.Group();
-  group.name = 'SpaceCanyonGlassTrack';
+  group.name = 'SpaceCanyonTrack';
 
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const emissiveMaterials: THREE.MeshLambertMaterial[] = [];
   const animatedCrystals: THREE.Object3D[] = [];
-  const tex = createCanyonGlassTextures();
+  const tex = createCanyonDeckTextures();
 
   const meta = getTrackMetadata('canyon');
   const gap = getActiveTrackGap();
@@ -387,18 +454,15 @@ export function buildCanyonTrack(): TrackBuildResult {
   const isGapSeg = (i: number): boolean => isInTrackGap((i + 0.5) / SEGMENTS);
 
   // Materials
-  const glassRoadMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdff4ff,
-    map: tex.glassMap,
-    alphaMap: tex.glassAlpha,
-    transparent: true,
-    opacity: 0.96, // driven precisely by alphaMap (panes ~0.38, seams ~0.88, edges 1.0)
-    roughness: 0.14,
-    metalness: 0.14,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.08,
+  const roadDeckMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: tex.roadMap,
+    roughnessMap: tex.roadRoughness,
+    bumpMap: tex.roadBump,
+    bumpScale: 0.22,
+    roughness: 1.0, // scaled per-pixel by roadRoughness (0.53 steel shoulders, 0.84 matte lanes)
+    metalness: 0.16,
     side: THREE.DoubleSide,
-    depthWrite: false,
   });
   const frameSteelMat = new THREE.MeshStandardMaterial({
     color: 0x263859,
@@ -425,10 +489,10 @@ export function buildCanyonTrack(): TrackBuildResult {
     emissive: 0x0ea5e9,
     emissiveIntensity: 0.94,
   });
-  materials.push(glassRoadMat, frameSteelMat, silverArmorMat, slateTrimMat, amberGlowMat, cyanGlowMat);
+  materials.push(roadDeckMat, frameSteelMat, silverArmorMat, slateTrimMat, amberGlowMat, cyanGlowMat);
   emissiveMaterials.push(amberGlowMat, cyanGlowMat);
 
-  // --- 1. See-Through Glass Road Deck Ribbon ---
+  // --- 1. Solid Opaque Brushed Slate-Composite Road Deck Ribbon ---
   const roadPos: number[] = [];
   const roadUV: number[] = [];
   const roadIdx: number[] = [];
@@ -467,9 +531,8 @@ export function buildCanyonTrack(): TrackBuildResult {
   roadGeom.computeVertexNormals();
   geometries.push(roadGeom);
 
-  const roadMesh = new THREE.Mesh(roadGeom, glassRoadMat);
-  roadMesh.name = 'CanyonGlassRoadSurface';
-  roadMesh.renderOrder = 2;
+  const roadMesh = new THREE.Mesh(roadGeom, roadDeckMat);
+  roadMesh.name = 'CanyonRoadSurface';
   group.add(roadMesh);
 
   // --- 2. Flush Edge LED Warning Strips (NO raised fence — clearly shows open drop-off!) ---
@@ -600,44 +663,77 @@ export function buildCanyonTrack(): TrackBuildResult {
     group.add(landHolder);
   }
 
-  // --- 5. Spaced Floating Chevron Warning Boards (set outside deck edge — NOT a fence!) ---
-  const boardGeom = new THREE.BoxGeometry(0.42, 2.25, 8.8);
-  const boardSupportGeom = new THREE.BoxGeometry(0.28, 1.6, 0.28);
-  geometries.push(boardGeom, boardSupportGeom);
+  // --- 5. Bold Floating Neon Chevrons (opaque, richly colored, aligned cleanly straight along outer curve edge!) ---
+  const chevVert = `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `;
+  const chevFrag = `
+    uniform float uTime;
+    uniform float uPhase;
+    uniform float uIsEcho;
+    varying vec2 vUv;
+    void main() {
+      // Bold opaque scrolling energy wave from tail to tip (zero faint transparency washout!)
+      float flow = fract((vUv.x + 2.0) * 0.34 - uTime * 2.0 + uPhase);
+      float band = smoothstep(0.0, 0.25, flow) * (1.0 - smoothstep(0.45, 0.85, flow));
 
-  const boardFrameMat = new THREE.MeshStandardMaterial({
-    color: 0x2a3553,
-    roughness: 0.38,
-    metalness: 0.6,
+      vec3 amber = vec3(1.0, 0.44, 0.04);
+      vec3 brightGold = vec3(1.0, 0.86, 0.08);
+      vec3 violet = vec3(0.48, 0.14, 0.96);
+      vec3 hotCyan = vec3(0.06, 0.82, 1.0);
+
+      float wing = clamp(abs(vUv.y) / 1.8, 0.0, 1.0);
+      vec3 mainCol = mix(brightGold, amber, smoothstep(0.15, 0.95, wing));
+      mainCol = mix(mainCol, vec3(1.0, 0.96, 0.55), band * 0.42);
+
+      vec3 echoCol = mix(hotCyan, violet, smoothstep(0.15, 0.95, wing));
+      echoCol = mix(echoCol, vec3(0.75, 0.96, 1.0), band * 0.35);
+
+      vec3 col = mix(mainCol, echoCol, uIsEcho);
+      gl_FragColor = vec4(col, 1.0);
+      #include <colorspace_fragment>
+    }
+  `;
+
+  // Sculpted chunky 3D floating chevron arrow pointing along +X
+  const chevShape = new THREE.Shape();
+  chevShape.moveTo(-2.0, -1.9);
+  chevShape.lineTo(-0.35, -1.9);
+  chevShape.lineTo(2.1, 0.0);
+  chevShape.lineTo(-0.35, 1.9);
+  chevShape.lineTo(-2.0, 1.9);
+  chevShape.lineTo(0.45, 0.0);
+  chevShape.closePath();
+
+  const lightChevGeom = new THREE.ExtrudeGeometry(chevShape, {
+    depth: 0.44,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.08,
+    bevelSegments: 1,
   });
-  const boardLeftFaceMat = new THREE.MeshBasicMaterial({ map: tex.chevronLeft });
-  const boardRightFaceMat = new THREE.MeshBasicMaterial({ map: tex.chevronRight });
-  materials.push(boardFrameMat, boardLeftFaceMat, boardRightFaceMat);
+  lightChevGeom.translate(0, 0, -0.22);
+  geometries.push(lightChevGeom);
 
-  const chevRightTurnMats = [
-    boardRightFaceMat,
-    boardFrameMat,
-    boardFrameMat,
-    boardFrameMat,
-    boardFrameMat,
-    boardFrameMat,
-  ];
-  const chevLeftTurnMats = [
-    boardFrameMat,
-    boardLeftFaceMat,
-    boardFrameMat,
-    boardFrameMat,
-    boardFrameMat,
-    boardFrameMat,
-  ];
+  const chevBorderMat = new THREE.MeshBasicMaterial({ color: 0x2a1258 });
+  materials.push(chevBorderMat);
+
+  const chevMaterials: THREE.ShaderMaterial[] = [];
+  const chevHolders: Array<{ obj: THREE.Object3D; baseY: number; phase: number }> = [];
 
   const chevronGroup = new THREE.Group();
-  chevronGroup.name = 'CanyonChevronWarningSigns';
+  chevronGroup.name = 'CanyonFloatingLightChevrons';
+
+  let chevIdx = 0;
   for (let i = 0; i < SEGMENTS; i += 14) {
     if (isGapSeg(i)) continue;
     const f = frames[i];
     if (Math.abs(f.t - 0.04) < 0.025) continue;
-    if (Math.abs(f.curvature) < 0.0038) continue;
+    if (Math.abs(f.curvature) < 0.0036) continue;
 
     const outsideSign = f.curvature > 0 ? -1 : 1;
     const rampY = getTrackRampOffsetAt(f.t);
@@ -645,19 +741,64 @@ export function buildCanyonTrack(): TrackBuildResult {
     holder.matrixAutoUpdate = false;
     holder.matrix.copy(frameToMatrix(f));
 
-    // Set 3.4m OUTSIDE the open deck edge so drivers see clear empty space past the glass edge
-    const signX = outsideSign * (f.width * 0.5 + 3.4);
-    const bMesh = new THREE.Mesh(
-      boardGeom,
-      f.curvature > 0 ? chevRightTurnMats : chevLeftTurnMats
-    );
-    bMesh.position.set(signX, rampY + 2.4, 0);
-    holder.add(bMesh);
+    const phase = (chevIdx * 0.22) % 1;
+    const mainMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uPhase: { value: phase },
+        uIsEcho: { value: 0.0 },
+      },
+      vertexShader: chevVert,
+      fragmentShader: chevFrag,
+      transparent: false,
+      depthWrite: true,
+    });
+    const echoMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uPhase: { value: (phase + 0.35) % 1 },
+        uIsEcho: { value: 1.0 },
+      },
+      vertexShader: chevVert,
+      fragmentShader: chevFrag,
+      transparent: false,
+      depthWrite: true,
+    });
+    materials.push(mainMat, echoMat);
+    chevMaterials.push(mainMat, echoMat);
 
-    const strut = new THREE.Mesh(boardSupportGeom, frameSteelMat);
-    strut.position.set(signX, rampY + 0.55, 0);
-    holder.add(strut);
+    // Floating boldly 3.6m outside the open edge, aligned STRICTLY parallel to road tangent (never tilted inward!)
+    const signX = outsideSign * (f.width * 0.5 + 3.6);
+    const baseY = rampY + 2.8;
+    const pair = new THREE.Group();
+    pair.position.set(signX, baseY, 0);
+    // Exact forward tangent (-Z): rotating +X by +PI/2 points strictly straight along the curve edge!
+    pair.rotation.y = Math.PI * 0.5;
+    pair.scale.setScalar(1.18);
+
+    // Deep-violet crisp backing frame so bright gold chevron pops even over the bright cyan planet
+    const frameBack = new THREE.Mesh(lightChevGeom, chevBorderMat);
+    frameBack.scale.set(1.14, 1.14, 0.72);
+    pair.add(frameBack);
+
+    const outerBlade = new THREE.Mesh(lightChevGeom, mainMat);
+    pair.add(outerBlade);
+
+    // Bold secondary cyan/violet trailing chevron floating right behind it
+    const echoBack = new THREE.Mesh(lightChevGeom, chevBorderMat);
+    echoBack.position.set(-3.1, 0, 0);
+    echoBack.scale.set(0.9, 0.9, 0.7);
+    pair.add(echoBack);
+
+    const echoBlade = new THREE.Mesh(lightChevGeom, echoMat);
+    echoBlade.position.set(-3.1, 0, 0);
+    echoBlade.scale.set(0.79, 0.79, 0.95);
+    pair.add(echoBlade);
+
+    chevHolders.push({ obj: pair, baseY, phase: chevIdx * 0.65 });
+    holder.add(pair);
     chevronGroup.add(holder);
+    chevIdx++;
   }
   group.add(chevronGroup);
 
@@ -868,6 +1009,13 @@ export function buildCanyonTrack(): TrackBuildResult {
       boostShaderMat.uniforms.uTime.value = time;
       amberGlowMat.emissiveIntensity = 0.84 + 0.16 * Math.sin(time * 2.8);
       cyanGlowMat.emissiveIntensity = 0.88 + 0.14 * Math.sin(time * 3.4 + 1.1);
+      for (let i = 0; i < chevMaterials.length; i++) {
+        chevMaterials[i].uniforms.uTime.value = time;
+      }
+      for (let i = 0; i < chevHolders.length; i++) {
+        const ch = chevHolders[i];
+        ch.obj.position.y = ch.baseY + Math.sin(time * 2.4 + ch.phase) * 0.38;
+      }
     },
     dispose: () => {
       tex.dispose();
