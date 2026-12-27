@@ -1102,95 +1102,52 @@ export function createLockOnReticle(): THREE.Sprite {
  * Blur-style 3-slot rack behind the player's rear bumper.
  */
 function createHoloCardTexture(type: PowerUpType | null): THREE.CanvasTexture {
-  const w = 220;
-  const h = 256;
+  const size = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, w, h);
+  ctx.clearRect(0, 0, size, size);
 
-  const pad = 16;
-  const cut = 26; // angled sci-fi corner chamfer
+  const pad = 28;
+  const radius = 38;
+  const side = size - pad * 2;
   const cardPath = () => {
     ctx.beginPath();
-    ctx.moveTo(pad + cut, pad);
-    ctx.lineTo(w - pad, pad);
-    ctx.lineTo(w - pad, h - pad - cut);
-    ctx.lineTo(w - pad - cut, h - pad);
-    ctx.lineTo(pad, h - pad);
-    ctx.lineTo(pad, pad + cut);
-    ctx.closePath();
+    ctx.roundRect(pad, pad, side, side, radius);
   };
 
   if (!type) {
-    // Minimal ghost frame for empty slots when the player holds at least one item
-    ctx.fillStyle = 'rgba(10, 18, 38, 0.22)';
+    // Minimal subtle outline for empty slot
+    ctx.fillStyle = 'rgba(10, 18, 38, 0.16)';
     cardPath();
     ctx.fill();
     ctx.lineWidth = 4;
-    ctx.setLineDash([14, 12]);
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.42)';
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.32)';
     cardPath();
     ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(186, 230, 253, 0.28)';
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, 7, 0, Math.PI * 2);
-    ctx.fill();
   } else {
     const meta = POWER_UPS[type];
-    // Low-opacity dark glass fill so the road and exhaust shine right through
-    const grad = ctx.createLinearGradient(0, pad, 0, h - pad);
-    grad.addColorStop(0, `${meta.hex}36`);
-    grad.addColorStop(0.55, 'rgba(9, 16, 36, 0.56)');
-    grad.addColorStop(1, 'rgba(6, 11, 26, 0.72)');
-    ctx.fillStyle = grad;
+    // Single clean low-opacity dark glass fill
+    ctx.fillStyle = 'rgba(8, 15, 32, 0.44)';
     cardPath();
     ctx.fill();
 
-    // Subtle horizontal scanlines for holo feel
-    ctx.save();
-    cardPath();
-    ctx.clip();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
-    for (let y = pad; y < h - pad; y += 10) {
-      ctx.fillRect(pad, y, w - pad * 2, 3);
-    }
-    ctx.restore();
-
-    // Crisp neon edge border
-    ctx.lineWidth = 7;
+    // Soft outer glow baked directly around the single card border
+    ctx.lineWidth = 8;
     ctx.strokeStyle = meta.hex;
     ctx.shadowColor = meta.hex;
-    ctx.shadowBlur = 16;
+    ctx.shadowBlur = 18;
     cardPath();
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    // Fine inner accent sheen
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = `${meta.accentHex}88`;
-    ctx.strokeRect(pad + 14, pad + 14, w - (pad + 14) * 2, h - (pad + 14) * 2);
-
-    // Bold vector icon matching HUD & track pickups
+    // Clean large centered icon (instant readability at speed)
     ctx.save();
-    ctx.translate(w / 2, 108);
-    ctx.scale(1.18, 1.18);
-    ctx.shadowColor = meta.hex;
-    ctx.shadowBlur = 14;
+    ctx.translate(size / 2, size / 2);
+    ctx.scale(1.42, 1.42);
     drawPowerUpVectorIcon(ctx, type, meta.hex, meta.accentHex);
     ctx.restore();
-
-    // Crisp uppercase item tag at bottom of card
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 28px "Oxanium", "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(4, 9, 24, 0.9)';
-    ctx.shadowBlur = 8;
-    ctx.fillText(meta.label.toUpperCase(), w / 2, 200);
-    ctx.shadowBlur = 0;
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -1220,7 +1177,7 @@ export interface BumperPowerUpRack {
 /**
  * Diegetic Blur-style 3-slot translucent holographic card rack mounted behind the
  * player's rear bumper. Local kart coords: +X = left, +Y = up, +Z = forward.
- * Cards face backward (-Z) with a slight concave fan arc toward the elevated chase camera.
+ * One crisp rounded card plane per slot — no stacked backdrop planes.
  */
 export function createBumperPowerUpRack(): BumperPowerUpRack {
   const group = new THREE.Group();
@@ -1239,17 +1196,14 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
     disposables.push(tex);
   }
 
-  const cardGeom = new THREE.PlaneGeometry(0.66, 0.77);
-  const glowGeom = new THREE.PlaneGeometry(0.84, 0.96);
-  const pipGeom = new THREE.PlaneGeometry(0.16, 0.065);
-  disposables.push(cardGeom, glowGeom, pipGeom);
+  const cardGeom = new THREE.PlaneGeometry(0.68, 0.68);
+  const pipGeom = new THREE.PlaneGeometry(0.15, 0.055);
+  disposables.push(cardGeom, pipGeom);
 
   interface SlotVisual {
     pivot: THREE.Group;
     cardMesh: THREE.Mesh;
     cardMat: THREE.MeshBasicMaterial;
-    glowMesh: THREE.Mesh;
-    glowMat: THREE.MeshBasicMaterial;
     pipGroup: THREE.Group;
     pips: THREE.Mesh[];
     pipMats: THREE.MeshBasicMaterial[];
@@ -1267,9 +1221,9 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
   const slotVisuals: SlotVisual[] = [];
   // Left-to-right from behind the car (+X is left in kart local space!)
   const slotOffsets = [
-    { x: 0.76, yaw: Math.PI - 0.14 },
+    { x: 0.86, yaw: Math.PI - 0.12 },
     { x: 0.0, yaw: Math.PI },
-    { x: -0.76, yaw: Math.PI + 0.14 },
+    { x: -0.86, yaw: Math.PI + 0.12 },
   ];
 
   for (let i = 0; i < 3; i++) {
@@ -1277,18 +1231,7 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
     pivot.position.set(slotOffsets[i].x, 0, 0);
     pivot.rotation.order = 'YXZ';
     pivot.rotation.y = slotOffsets[i].yaw;
-    pivot.rotation.x = -0.22;
-
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: 0x38e8ff,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const glowMesh = new THREE.Mesh(glowGeom, glowMat);
-    glowMesh.position.z = -0.015;
-    glowMesh.renderOrder = 9;
+    pivot.rotation.x = -0.2;
 
     const cardMat = new THREE.MeshBasicMaterial({
       map: emptyTex,
@@ -1301,7 +1244,7 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
 
     // 3 crisp charge pips tucked underneath the card (used for Bolt)
     const pipGroup = new THREE.Group();
-    pipGroup.position.set(0, -0.45, 0.01);
+    pipGroup.position.set(0, -0.36, 0.01);
     const pips: THREE.Mesh[] = [];
     const pipMats: THREE.MeshBasicMaterial[] = [];
     for (let p = 0; p < BOLT_MAX_CHARGES; p++) {
@@ -1312,7 +1255,7 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
         depthWrite: false,
       });
       const pip = new THREE.Mesh(pipGeom, pm);
-      pip.position.set((p - 1) * 0.2, 0, 0);
+      pip.position.set((p - 1) * 0.19, 0, 0);
       pip.renderOrder = 11;
       pipGroup.add(pip);
       pips.push(pip);
@@ -1320,16 +1263,14 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
       disposables.push(pm);
     }
 
-    pivot.add(glowMesh, cardMesh, pipGroup);
+    pivot.add(cardMesh, pipGroup);
     group.add(pivot);
-    disposables.push(cardMat, glowMat);
+    disposables.push(cardMat);
 
     slotVisuals.push({
       pivot,
       cardMesh,
       cardMat,
-      glowMesh,
-      glowMat,
       pipGroup,
       pips,
       pipMats,
@@ -1389,7 +1330,6 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
         sv.cardMat.needsUpdate = true;
         if (itemType) {
           sv.popFlash = 1.0;
-          sv.glowMat.color.setHex(POWER_UPS[itemType].color);
         }
         sv.lastType = itemType;
         sv.lastCharges = itemCharges;
@@ -1402,31 +1342,28 @@ export function createBumperPowerUpRack(): BumperPowerUpRack {
         sv.popFlash = Math.max(0, sv.popFlash - dt * 3.8);
       }
 
-      const targetScale = isSelected ? 1.18 + sv.popFlash * 0.14 : itemType ? 0.9 + sv.popFlash * 0.08 : 0.78;
-      const targetLift = isSelected ? 0.16 : 0;
-      const targetBack = isSelected ? -0.14 : 0;
-      const targetOpacity = isSelected ? 0.92 : itemType ? 0.52 : 0.24;
+      const lockPulse =
+        isSelected && itemType === 'shunt' && shuntLocked
+          ? Math.abs(Math.sin(time * 12)) * 0.08
+          : 0;
+      const targetScale = isSelected
+        ? 1.16 + sv.popFlash * 0.14 + lockPulse
+        : itemType
+          ? 0.88 + sv.popFlash * 0.08
+          : 0.78;
+      const targetLift = isSelected ? 0.14 : 0;
+      const targetBack = isSelected ? -0.12 : 0;
+      const targetOpacity = isSelected ? 0.94 : itemType ? 0.56 : 0.28;
 
       sv.curScale = THREE.MathUtils.lerp(sv.curScale, targetScale, lerpK);
       sv.curLift = THREE.MathUtils.lerp(sv.curLift, targetLift, lerpK);
       sv.curBack = THREE.MathUtils.lerp(sv.curBack, targetBack, lerpK);
       sv.curOpacity = THREE.MathUtils.lerp(sv.curOpacity, targetOpacity, lerpK);
 
-      const bob = Math.sin(time * 3.1 + i * 0.95) * 0.032;
+      const bob = Math.sin(time * 3.0 + i * 0.95) * 0.025;
       sv.pivot.position.set(sv.baseX, sv.curLift + bob, sv.curBack);
       sv.pivot.scale.setScalar(sv.curScale);
-      sv.cardMat.opacity = Math.min(1, sv.curOpacity + sv.popFlash * 0.18);
-
-      // Soft neon halo behind active card (pulses faster on Shunt lock-on!)
-      if (isSelected && itemType) {
-        const lockPulse =
-          itemType === 'shunt' && shuntLocked
-            ? 0.24 + Math.abs(Math.sin(time * 13)) * 0.22
-            : 0.12 + Math.sin(time * 4.5) * 0.04;
-        sv.glowMat.opacity = Math.min(0.65, lockPulse + sv.popFlash * 0.35);
-      } else {
-        sv.glowMat.opacity = sv.popFlash * 0.22;
-      }
+      sv.cardMat.opacity = Math.min(1, sv.curOpacity + sv.popFlash * 0.16);
 
       // Show crisp charge pips underneath multi-charge items (Bolt)
       const showPips = itemType === 'bolt';
