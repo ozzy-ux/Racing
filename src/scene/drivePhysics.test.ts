@@ -234,3 +234,67 @@ test('narrow tunnel section triggers fall-off closer to centerline than wide sta
   assert.equal(start.fellOff, false, 'expected lateral 8.6m to stay safely on the wide 25m start straight');
 });
 
+test('per-vehicle handling profiles give snappy launch vs heavy top-end momentum and drift feel', () => {
+  const snappy = {
+    maxSpeedScale: 0.985,
+    boostSpeedScale: 1.0,
+    accelScale: 1.26,
+    topEndPull: -0.18,
+    brakeScale: 1.14,
+    turnRateScale: 1.13,
+    driftChargeScale: 1.18,
+    driftSlipScale: 1.06,
+    driftDragScale: 0.72,
+    gravelDragScale: 1.2,
+    mass: 0.8,
+    knockbackTakenScale: 1.22,
+    hitSlowRetention: 0.88,
+    archetype: 'Pocket Rocket',
+  };
+  const heavy = {
+    maxSpeedScale: 1.05,
+    boostSpeedScale: 1.03,
+    accelScale: 0.78,
+    topEndPull: 0.36,
+    brakeScale: 0.88,
+    turnRateScale: 0.9,
+    driftChargeScale: 0.9,
+    driftSlipScale: 0.96,
+    driftDragScale: 1.02,
+    gravelDragScale: 0.52,
+    mass: 1.4,
+    knockbackTakenScale: 0.64,
+    hitSlowRetention: 1.25,
+    archetype: 'Heavy Charger',
+  };
+
+  let lightCar = createInitialDriveState(0.015);
+  let heavyCar = createInitialDriveState(0.015);
+
+  // After 0.6s off the line, snappy car jumps way ahead in speed
+  for (let i = 0; i < 36; i++) {
+    lightCar = stepDrivePhysics(lightCar, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN, snappy);
+    heavyCar = stepDrivePhysics(heavyCar, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN, heavy);
+  }
+  assert.ok(lightCar.speed > heavyCar.speed + 6, `expected snappy car to launch faster (${lightCar.speed.toFixed(1)} vs ${heavyCar.speed.toFixed(1)})`);
+
+  // After 4.5s sustained throttle, heavy momentum rig reaches a higher top speed
+  for (let i = 0; i < 234; i++) {
+    lightCar = stepDrivePhysics(lightCar, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN, snappy);
+    heavyCar = stepDrivePhysics(heavyCar, { throttle: 1, brake: 0, steer: 0, drift: false }, 1 / 60, TOTAL_LEN, heavy);
+  }
+  assert.ok(heavyCar.speed > lightCar.speed + 2, `expected heavy rig to reach higher top speed (${heavyCar.speed.toFixed(1)} vs ${lightCar.speed.toFixed(1)})`);
+
+  // Drift charge builds noticeably quicker on the agile drifter
+  let dLight = createInitialDriveState(0.015);
+  let dHeavy = createInitialDriveState(0.015);
+  dLight.speed = 45;
+  dHeavy.speed = 45;
+  for (let i = 0; i < 30; i++) {
+    dLight = stepDrivePhysics(dLight, { throttle: 1, brake: 0, steer: 0.6, drift: true }, 1 / 60, TOTAL_LEN, snappy);
+    dHeavy = stepDrivePhysics(dHeavy, { throttle: 1, brake: 0, steer: 0.6, drift: true }, 1 / 60, TOTAL_LEN, heavy);
+  }
+  assert.ok(dLight.driftCharge > dHeavy.driftCharge + 0.08, `expected snappy car to charge drift faster (${dLight.driftCharge.toFixed(2)} vs ${dHeavy.driftCharge.toFixed(2)})`);
+});
+
+

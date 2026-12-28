@@ -30,6 +30,7 @@ import {
   DRIFT_VEHICLES,
   ExtendedKartRig,
   getVehicleHalfExtents,
+  getVehicleHandling,
   getVehicleShieldScale,
   getRacerMeta,
   hexStringToNumber,
@@ -739,11 +740,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     let playerFallPitchRate = 2.6;
     let playerFallRollRate = 3.8;
     let playerFallYawRate = 1.4;
-    const getVehicleMass = (id: string): number => {
-      const meta = DRIFT_VEHICLES.find((v) => v.id === id);
-      if (!meta) return 0.9;
-      return meta.vehicleClass === 'heavy' ? 1.32 : meta.vehicleClass === 'medium' ? 1.0 : 0.86;
-    };
+    const getVehicleMass = (id: string): number => getVehicleHandling(id).mass;
     let prevBoosting = false;
     let lastLap = driveState.lap;
     let lapTimerActive = false;
@@ -834,18 +831,21 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       hitRollKick = (playerHp <= 0 ? 0.28 : 0.2) * dir;
       camPunchDip = playerHp <= 0 ? 0.95 : 0.65;
       playerSpinTrailAccum = 0;
-      // Smooth velocity-based knockback respecting local track bounds (no instant lateral teleport)
+      // Smooth velocity-based knockback scaled by vehicle weight/stability (no instant lateral teleport)
+      const pHandling = getVehicleHandling(stateRef.current.driverId);
+      const scaledKick = kick * pHandling.knockbackTakenScale;
       const hitBounds = getLateralBounds(sampleTrackAt(driveState.t).width);
-      playerBumpLatVel = Math.max(-24, Math.min(24, playerBumpLatVel + kick * 3.8));
-      playerBumpRoll = Math.max(-0.32, Math.min(0.32, playerBumpRoll - dir * 0.22));
+      playerBumpLatVel = Math.max(-24, Math.min(24, playerBumpLatVel + scaledKick * 3.8));
+      playerBumpRoll = Math.max(-0.32, Math.min(0.32, playerBumpRoll - dir * 0.22 * Math.min(1.25, pHandling.knockbackTakenScale)));
       playerBumpSquash = -0.28;
       const nudgeLat = Math.max(
         -hitBounds.fallOffLateral + 0.2,
-        Math.min(hitBounds.fallOffLateral - 0.2, driveState.lateral + kick * 0.18)
+        Math.min(hitBounds.fallOffLateral - 0.2, driveState.lateral + scaledKick * 0.18)
       );
+      const playerHitSpeedKeep = Math.max(0.38, Math.min(0.72, 0.46 * pHandling.hitSlowRetention));
       driveState = {
         ...driveState,
-        speed: driveState.speed * 0.46,
+        speed: driveState.speed * playerHitSpeedKeep,
         lateral: nudgeLat,
         wallHitTimer: 0.55,
       };
@@ -898,20 +898,21 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
         kartEffects.burstAt(_burstPos, 0x67e8f9, 18, 10);
         return 'shield';
       }
+      const aiHandling = getVehicleHandling(ai.driverId);
       ai.hp = Math.max(0, ai.hp - dmg);
       ai.stunTimer = 0.78;
-      ai.speed *= 0.58;
+      ai.speed *= Math.max(0.45, Math.min(0.78, 0.58 * aiHandling.hitSlowRetention));
       ai.wallHitTimer = 0.36;
       if (attackerId) {
         ai.lastHitBy = attackerId;
         ai.lastHitTimer = 2.6;
       }
-      const kick = pushLat !== 0 ? pushLat : (Math.random() > 0.5 ? 1 : -1) * 2.4;
+      const kick = (pushLat !== 0 ? pushLat : (Math.random() > 0.5 ? 1 : -1) * 2.4) * aiHandling.knockbackTakenScale;
       const hitDir = kick >= 0 ? 1 : -1;
-      // Smooth velocity knockback for all AI hits (heavy shoves >= 3.2 can blast rivals off open edges)
+      // Smooth velocity knockback scaled by AI vehicle stability (heavy shoves >= 3.2 can blast rivals off open edges)
       ai.bumpLatVel = Math.max(-24, Math.min(24, (ai.bumpLatVel ?? 0) + kick * (Math.abs(pushLat) >= 3.2 ? 3.5 : 2.6)));
       ai.bumpRecoveryTimer = Math.max(ai.bumpRecoveryTimer ?? 0, Math.abs(pushLat) >= 3.2 ? 0.55 : 0.36);
-      ent.bumpRoll = Math.max(-0.32, Math.min(0.32, ent.bumpRoll - hitDir * 0.22));
+      ent.bumpRoll = Math.max(-0.32, Math.min(0.32, ent.bumpRoll - hitDir * 0.22 * Math.min(1.25, aiHandling.knockbackTakenScale)));
       ent.bumpSquash = -0.28;
       ent.spinDir = hitDir;
       if (ai.hp <= 0) {
@@ -1603,7 +1604,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
             appliedRef.current.needsPresetMove = true;
           }
         } else {
-          driveState = stepDrivePhysics(driveState, driveInput, dt, totalLen);
+          const playerHandling = getVehicleHandling(stateRef.current.driverId);
+          driveState = stepDrivePhysics(driveState, driveInput, dt, totalLen, playerHandling);
           // Apply brief EMP/hit stun speed cap cleanly without altering core physics tests
           if (playerStunTimer > 0 && driveState.speed > 31) {
             driveState = {
@@ -1687,7 +1689,8 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
           dt,
           totalLen,
           racingActive,
-          rivalSnaps
+          rivalSnaps,
+          getVehicleHandling(ent.state.driverId)
         );
 
         // Celebrate player-earned open-edge knockoffs ("RING OUT!")

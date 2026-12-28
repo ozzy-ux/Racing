@@ -9,7 +9,7 @@ import {
   isInTrackGap,
   sampleTrackAt,
 } from './trackMath';
-import { DRIVE_CONSTANTS } from './drivePhysics';
+import { DEFAULT_HANDLING_PROFILE, DRIVE_CONSTANTS, VehicleHandlingProfile } from './drivePhysics';
 
 export type PowerUpType =
   | 'nitro'
@@ -366,7 +366,8 @@ export function stepAiRacer(
   dt: number,
   totalLengthMeters: number,
   racingActive: boolean,
-  rivals?: readonly RaceRacerSnapshot[]
+  rivals?: readonly RaceRacerSnapshot[],
+  handling: VehicleHandlingProfile = DEFAULT_HANDLING_PROFILE
 ): void {
   if (!racingActive) {
     ai.speed = Math.max(0, ai.speed - 25 * dt);
@@ -529,16 +530,23 @@ export function stepAiRacer(
       : Math.max(-0.08, progressGap * 0.65);
   const cornerSlowdown = 1 - Math.min(0.055, Math.abs(frame.curvature) * 5.0);
   const draftBonus = ai.drafting ? 0.052 : 0;
+  const maxCruiseSpeed = DRIVE_CONSTANTS.MAX_SPEED * handling.maxSpeedScale;
+  const maxBoostSpeed = DRIVE_CONSTANTS.BOOST_MAX_SPEED * handling.boostSpeedScale;
   const desiredMax =
     ai.stunTimer > 0
-      ? DRIVE_CONSTANTS.MAX_SPEED * 0.52
+      ? maxCruiseSpeed * 0.52 * handling.hitSlowRetention
       : ai.boostTimer > 0
-        ? DRIVE_CONSTANTS.BOOST_MAX_SPEED * 1.0
-        : DRIVE_CONSTANTS.MAX_SPEED * (ai.basePace + rubberBand + draftBonus) * cornerSlowdown;
+        ? maxBoostSpeed * 1.0
+        : maxCruiseSpeed * (ai.basePace + rubberBand + draftBonus) * cornerSlowdown;
 
-  const accel = ai.boostTimer > 0 ? 68 : ai.stunTimer > 0 ? 18 : ai.drafting ? 54 : 46;
+  // Match launch vs top-end pull personality for AI rivals
+  const speedRatio = Math.max(0, Math.min(1, ai.speed / Math.max(1, maxCruiseSpeed)));
+  const pull = handling.topEndPull;
+  const pullShape = Math.max(0.58, 1 - speedRatio * Math.max(0.04, 0.24 - pull * 0.45) + speedRatio * speedRatio * pull * 0.34);
+  const baseAccel = ai.boostTimer > 0 ? 68 : ai.stunTimer > 0 ? 18 : ai.drafting ? 54 : 46;
+  const accel = baseAccel * handling.accelScale * (ai.boostTimer > 0 ? 1.0 : pullShape);
   ai.speed += (desiredMax - ai.speed) * Math.min(1, dt * (accel / 18));
-  ai.speed = Math.max(0, Math.min(DRIVE_CONSTANTS.BOOST_MAX_SPEED * 1.04, ai.speed));
+  ai.speed = Math.max(0, Math.min(maxBoostSpeed * 1.04, ai.speed));
 
   // Steering intelligence: clean apex line -> boost pads -> pickups -> overtake/draft -> soft spacing -> mine dodge
   if (ai.laneTimer <= 0) {

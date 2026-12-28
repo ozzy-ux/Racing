@@ -17,6 +17,11 @@ import {
   ExtendedKartRig,
   getDriftVehicleMeta,
   getSwatchesForVehicle,
+  getVehicleDriftRating,
+  getVehicleHandling,
+  getVehicleLaunchRating,
+  getVehicleSpeedRating,
+  getVehicleWeightRating,
   isDriftVehicleId,
 } from '../scene/driftVehicles';
 import { VOXEL_ANIMALS } from '../scene/voxelCharacters';
@@ -36,10 +41,11 @@ interface GarageListItem {
   name: string;
   subtitle: string;
   badge: string;
+  archetype: string;
   colorHex: string;
   isDrift: boolean;
   onTrackDefault: boolean;
-  stats: { speed: number; drift: number; weight: number };
+  stats: { speed: number; launch: number; drift: number; weight: number };
 }
 
 const CAMERA_ANGLES: Array<{
@@ -152,15 +158,23 @@ export function GarageModal({
   stateRef.current.driftPose = driftPose;
 
   const items: GarageListItem[] = useMemo(() => {
+    const buildRealStats = (id: string) => ({
+      speed: getVehicleSpeedRating(id),
+      launch: getVehicleLaunchRating(id),
+      drift: getVehicleDriftRating(id),
+      weight: getVehicleWeightRating(id),
+    });
+
     const driftItems: GarageListItem[] = DRIFT_VEHICLES.map((v) => ({
       id: v.id,
       name: v.name,
       subtitle: v.nameFa,
       badge: v.classLabel,
+      archetype: getVehicleHandling(v.id).archetype,
       colorHex: paintByVehicle[v.id] || v.defaultPaintHex,
       isDrift: true,
       onTrackDefault: v.onTrackDefault,
-      stats: v.stats,
+      stats: buildRealStats(v.id),
     }));
 
     if (activeTab === 'track') {
@@ -175,10 +189,11 @@ export function GarageModal({
         name: a.name,
         subtitle: 'Classic Voxel Kart',
         badge: 'Classic',
+        archetype: getVehicleHandling(a.id).archetype,
         colorHex: hexColor(a.primaryColor),
         isDrift: false,
         onTrackDefault: false,
-        stats: { speed: 82, drift: 88, weight: 46 },
+        stats: buildRealStats(a.id),
       }));
     }
     return driftItems;
@@ -192,20 +207,32 @@ export function GarageModal({
           name: selectedDriftMeta.name,
           subtitle: selectedDriftMeta.nameFa,
           badge: selectedDriftMeta.classLabel,
+          archetype: getVehicleHandling(selectedDriftMeta.id).archetype,
           colorHex: currentPaintHex || selectedDriftMeta.defaultPaintHex,
           isDrift: true,
           onTrackDefault: selectedDriftMeta.onTrackDefault,
-          stats: selectedDriftMeta.stats,
+          stats: {
+            speed: getVehicleSpeedRating(selectedDriftMeta.id),
+            launch: getVehicleLaunchRating(selectedDriftMeta.id),
+            drift: getVehicleDriftRating(selectedDriftMeta.id),
+            weight: getVehicleWeightRating(selectedDriftMeta.id),
+          },
         }
       : {
           id: selectedId,
           name: VOXEL_ANIMALS.find((a) => a.id === selectedId)?.name ?? 'Racer',
           subtitle: 'Classic Voxel Kart',
           badge: 'Classic',
+          archetype: getVehicleHandling(selectedId).archetype,
           colorHex: hexColor(VOXEL_ANIMALS.find((a) => a.id === selectedId)?.primaryColor ?? 0x3ba4e6),
           isDrift: false,
           onTrackDefault: false,
-          stats: { speed: 82, drift: 88, weight: 46 },
+          stats: {
+            speed: getVehicleSpeedRating(selectedId),
+            launch: getVehicleLaunchRating(selectedId),
+            drift: getVehicleDriftRating(selectedId),
+            weight: getVehicleWeightRating(selectedId),
+          },
         });
 
   const swatches = useMemo(
@@ -693,16 +720,25 @@ export function GarageModal({
 
             {/* Selected Vehicle Paint & Stats Footer */}
             <div className="flex flex-col gap-2.5 border-t border-white/10 bg-[#0b1224] p-3">
-              {/* Mini Spec Bars */}
-              <div className="grid grid-cols-3 gap-2 text-[10px]">
+              {/* Archetype label + real physics-derived Spec Bars */}
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-medium uppercase tracking-wider text-slate-400">
+                  {activeItem.badge}
+                </span>
+                <span className="font-semibold tracking-wide text-cyan-300">
+                  {activeItem.archetype}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10px]">
                 {(
                   [
                     { label: 'Speed', val: activeItem.stats.speed, color: 'bg-cyan-400' },
+                    { label: 'Launch', val: activeItem.stats.launch, color: 'bg-rose-400' },
                     { label: 'Drift', val: activeItem.stats.drift, color: 'bg-amber-400' },
                     { label: 'Weight', val: activeItem.stats.weight, color: 'bg-emerald-400' },
                   ] as const
                 ).map((s) => (
-                  <div key={s.label} className="flex flex-col gap-1">
+                  <div key={s.label} className="flex flex-col gap-0.5">
                     <div className="flex items-center justify-between text-slate-400">
                       <span>{s.label}</span>
                       <span className="font-mono-tabular text-slate-200">{s.val}</span>

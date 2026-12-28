@@ -10,6 +10,7 @@ import {
   VOXEL_ANIMALS,
   VoxelKartRig,
 } from './voxelCharacters';
+import type { VehicleHandlingProfile } from './drivePhysics';
 
 export type VehicleClass = 'compact' | 'medium' | 'heavy';
 
@@ -254,6 +255,318 @@ export function isValidRacerId(id: string): boolean {
 
 export function getDriftVehicleMeta(id: string): DriftVehicleMeta | undefined {
   return DRIFT_VEHICLES.find((v) => v.id === id);
+}
+
+/**
+ * Distinct Blur-inspired handling & combat personalities per vehicle.
+ * Compact cars launch fast and drift sharp but get shoved easier;
+ * Heavy vehicles start deliberate, build big rolling top-end momentum, and shrug off hits & gravel.
+ */
+const VEHICLE_HANDLING_PROFILES: Record<string, VehicleHandlingProfile> = {
+  // --- On-track default 6 ---
+  'street-kart': {
+    maxSpeedScale: 0.985,
+    boostSpeedScale: 1.0,
+    accelScale: 1.26,
+    topEndPull: -0.18,
+    brakeScale: 1.14,
+    turnRateScale: 1.13,
+    driftChargeScale: 1.18,
+    driftSlipScale: 1.06,
+    driftDragScale: 0.72,
+    gravelDragScale: 1.2,
+    mass: 0.8,
+    knockbackTakenScale: 1.22,
+    hitSlowRetention: 0.88,
+    archetype: 'Pocket Rocket',
+  },
+  'compact-hatch': {
+    maxSpeedScale: 0.995,
+    boostSpeedScale: 1.0,
+    accelScale: 1.16,
+    topEndPull: -0.06,
+    brakeScale: 1.08,
+    turnRateScale: 1.08,
+    driftChargeScale: 1.1,
+    driftSlipScale: 1.08,
+    driftDragScale: 0.82,
+    gravelDragScale: 0.95,
+    mass: 0.88,
+    knockbackTakenScale: 1.12,
+    hitSlowRetention: 0.94,
+    archetype: 'Agile Drifter',
+  },
+  'rally-coupe': {
+    maxSpeedScale: 1.04,
+    boostSpeedScale: 1.025,
+    accelScale: 1.08,
+    topEndPull: 0.14,
+    brakeScale: 1.06,
+    turnRateScale: 1.05,
+    driftChargeScale: 1.08,
+    driftSlipScale: 1.06,
+    driftDragScale: 0.78,
+    gravelDragScale: 0.55,
+    mass: 0.96,
+    knockbackTakenScale: 1.02,
+    hitSlowRetention: 1.0,
+    archetype: 'Apex Drifter',
+  },
+  'beach-buggy': {
+    maxSpeedScale: 0.995,
+    boostSpeedScale: 1.01,
+    accelScale: 1.19,
+    topEndPull: -0.08,
+    brakeScale: 1.04,
+    turnRateScale: 1.1,
+    driftChargeScale: 1.05,
+    driftSlipScale: 1.12,
+    driftDragScale: 0.88,
+    gravelDragScale: 0.28,
+    mass: 0.84,
+    knockbackTakenScale: 1.16,
+    hitSlowRetention: 0.92,
+    archetype: 'Dune Runner',
+  },
+  'police-sedan': {
+    maxSpeedScale: 1.05,
+    boostSpeedScale: 1.03,
+    accelScale: 0.94,
+    topEndPull: 0.26,
+    brakeScale: 1.04,
+    turnRateScale: 0.99,
+    driftChargeScale: 0.98,
+    driftSlipScale: 1.0,
+    driftDragScale: 0.92,
+    gravelDragScale: 0.85,
+    mass: 1.12,
+    knockbackTakenScale: 0.86,
+    hitSlowRetention: 1.08,
+    archetype: 'Interceptor',
+  },
+  'taxi-sedan': {
+    maxSpeedScale: 1.015,
+    boostSpeedScale: 1.005,
+    accelScale: 1.01,
+    topEndPull: 0.08,
+    brakeScale: 1.0,
+    turnRateScale: 1.02,
+    driftChargeScale: 1.04,
+    driftSlipScale: 1.04,
+    driftDragScale: 0.88,
+    gravelDragScale: 0.92,
+    mass: 1.04,
+    knockbackTakenScale: 0.94,
+    hitSlowRetention: 1.02,
+    archetype: 'Balanced',
+  },
+
+  // --- Garage vehicles (10) ---
+  'micro-kei': {
+    maxSpeedScale: 0.965,
+    boostSpeedScale: 0.995,
+    accelScale: 1.28,
+    topEndPull: -0.22,
+    brakeScale: 1.16,
+    turnRateScale: 1.15,
+    driftChargeScale: 1.16,
+    driftSlipScale: 1.05,
+    driftDragScale: 0.74,
+    gravelDragScale: 1.15,
+    mass: 0.78,
+    knockbackTakenScale: 1.24,
+    hitSlowRetention: 0.86,
+    archetype: 'Quick Launch',
+  },
+  'pink-lowrider': {
+    maxSpeedScale: 1.02,
+    boostSpeedScale: 1.01,
+    accelScale: 0.96,
+    topEndPull: 0.16,
+    brakeScale: 0.98,
+    turnRateScale: 1.01,
+    driftChargeScale: 1.06,
+    driftSlipScale: 1.16,
+    driftDragScale: 0.84,
+    gravelDragScale: 1.05,
+    mass: 1.08,
+    knockbackTakenScale: 0.9,
+    hitSlowRetention: 1.04,
+    archetype: 'Smooth Slider',
+  },
+  'pizza-pickup': {
+    maxSpeedScale: 1.01,
+    boostSpeedScale: 1.0,
+    accelScale: 0.97,
+    topEndPull: 0.14,
+    brakeScale: 0.98,
+    turnRateScale: 0.98,
+    driftChargeScale: 0.96,
+    driftSlipScale: 1.02,
+    driftDragScale: 0.96,
+    gravelDragScale: 0.52,
+    mass: 1.14,
+    knockbackTakenScale: 0.84,
+    hitSlowRetention: 1.1,
+    archetype: 'Street Hauler',
+  },
+  'surfer-van': {
+    maxSpeedScale: 1.015,
+    boostSpeedScale: 1.0,
+    accelScale: 0.88,
+    topEndPull: 0.24,
+    brakeScale: 0.92,
+    turnRateScale: 0.94,
+    driftChargeScale: 0.94,
+    driftSlipScale: 1.0,
+    driftDragScale: 1.02,
+    gravelDragScale: 0.65,
+    mass: 1.22,
+    knockbackTakenScale: 0.78,
+    hitSlowRetention: 1.14,
+    archetype: 'Cruiser',
+  },
+  'taco-van': {
+    maxSpeedScale: 1.02,
+    boostSpeedScale: 1.0,
+    accelScale: 0.82,
+    topEndPull: 0.3,
+    brakeScale: 0.9,
+    turnRateScale: 0.91,
+    driftChargeScale: 0.9,
+    driftSlipScale: 0.98,
+    driftDragScale: 1.06,
+    gravelDragScale: 0.68,
+    mass: 1.28,
+    knockbackTakenScale: 0.74,
+    hitSlowRetention: 1.18,
+    archetype: 'Heavy Cruiser',
+  },
+  'short-school-bus': {
+    maxSpeedScale: 1.035,
+    boostSpeedScale: 1.015,
+    accelScale: 0.74,
+    topEndPull: 0.38,
+    brakeScale: 0.84,
+    turnRateScale: 0.87,
+    driftChargeScale: 0.88,
+    driftSlipScale: 0.96,
+    driftDragScale: 1.08,
+    gravelDragScale: 0.58,
+    mass: 1.44,
+    knockbackTakenScale: 0.62,
+    hitSlowRetention: 1.26,
+    archetype: 'Freight Train',
+  },
+  'mini-firetruck': {
+    maxSpeedScale: 1.05,
+    boostSpeedScale: 1.03,
+    accelScale: 0.78,
+    topEndPull: 0.36,
+    brakeScale: 0.88,
+    turnRateScale: 0.9,
+    driftChargeScale: 0.9,
+    driftSlipScale: 0.96,
+    driftDragScale: 1.02,
+    gravelDragScale: 0.52,
+    mass: 1.4,
+    knockbackTakenScale: 0.64,
+    hitSlowRetention: 1.25,
+    archetype: 'Heavy Charger',
+  },
+  'ice-cream-truck': {
+    maxSpeedScale: 1.015,
+    boostSpeedScale: 1.0,
+    accelScale: 0.82,
+    topEndPull: 0.28,
+    brakeScale: 0.9,
+    turnRateScale: 0.92,
+    driftChargeScale: 0.95,
+    driftSlipScale: 1.08,
+    driftDragScale: 1.0,
+    gravelDragScale: 0.66,
+    mass: 1.32,
+    knockbackTakenScale: 0.7,
+    hitSlowRetention: 1.2,
+    archetype: 'Steady Tank',
+  },
+  'mini-ambulance': {
+    maxSpeedScale: 1.055,
+    boostSpeedScale: 1.025,
+    accelScale: 0.83,
+    topEndPull: 0.34,
+    brakeScale: 0.92,
+    turnRateScale: 0.93,
+    driftChargeScale: 0.92,
+    driftSlipScale: 0.98,
+    driftDragScale: 1.0,
+    gravelDragScale: 0.6,
+    mass: 1.36,
+    knockbackTakenScale: 0.66,
+    hitSlowRetention: 1.22,
+    archetype: 'Momentum Rig',
+  },
+  'mini-tractor': {
+    maxSpeedScale: 0.975,
+    boostSpeedScale: 0.995,
+    accelScale: 0.84,
+    topEndPull: 0.22,
+    brakeScale: 0.92,
+    turnRateScale: 0.96,
+    driftChargeScale: 1.06,
+    driftSlipScale: 1.14,
+    driftDragScale: 0.86,
+    gravelDragScale: 0.2,
+    mass: 1.46,
+    knockbackTakenScale: 0.58,
+    hitSlowRetention: 1.28,
+    archetype: 'Gravel Tank',
+  },
+};
+
+export const CLASSIC_KART_HANDLING: VehicleHandlingProfile = {
+  maxSpeedScale: 0.995,
+  boostSpeedScale: 1.005,
+  accelScale: 1.14,
+  topEndPull: -0.08,
+  brakeScale: 1.08,
+  turnRateScale: 1.06,
+  driftChargeScale: 1.08,
+  driftSlipScale: 1.04,
+  driftDragScale: 0.84,
+  gravelDragScale: 0.92,
+  mass: 0.88,
+  knockbackTakenScale: 1.1,
+  hitSlowRetention: 0.95,
+  archetype: 'Classic Kart',
+};
+
+export function getVehicleHandling(id: string): VehicleHandlingProfile {
+  return VEHICLE_HANDLING_PROFILES[id] ?? CLASSIC_KART_HANDLING;
+}
+
+/** Normalized 0..100 launch acceleration rating derived directly from the physics profile. */
+export function getVehicleLaunchRating(id: string): number {
+  const h = getVehicleHandling(id);
+  return Math.max(30, Math.min(100, Math.round(50 + (h.accelScale - 0.92) * 125)));
+}
+
+/** Normalized 0..100 top speed rating derived directly from the physics profile. */
+export function getVehicleSpeedRating(id: string): number {
+  const h = getVehicleHandling(id);
+  return Math.max(40, Math.min(100, Math.round(62 + (h.maxSpeedScale - 0.96) * 380)));
+}
+
+/** Normalized 0..100 drift rating derived directly from the physics profile. */
+export function getVehicleDriftRating(id: string): number {
+  const h = getVehicleHandling(id);
+  return Math.max(40, Math.min(100, Math.round(70 + (h.driftChargeScale - 1.0) * 115 + (1 - h.driftDragScale) * 28)));
+}
+
+/** Normalized 0..100 weight/stability rating derived directly from the physics profile. */
+export function getVehicleWeightRating(id: string): number {
+  const h = getVehicleHandling(id);
+  return Math.max(30, Math.min(100, Math.round(((h.mass - 0.65) / 0.82) * 100)));
 }
 
 /**

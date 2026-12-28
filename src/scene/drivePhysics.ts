@@ -72,6 +72,54 @@ export const DRIVE_CONSTANTS = {
   JUMP_GRAVITY: 52,
 } as const;
 
+export interface VehicleHandlingProfile {
+  /** Multiplier on cruise max speed */
+  maxSpeedScale: number;
+  /** Multiplier on boost and super-boost top speed */
+  boostSpeedScale: number;
+  /** Multiplier on initial launch acceleration */
+  accelScale: number;
+  /** Pull curve shape: negative = snappy launch that tapers early; positive = heavy start that builds steam at speed */
+  topEndPull: number;
+  /** Multiplier on braking deceleration */
+  brakeScale: number;
+  /** Multiplier on steering turn authority */
+  turnRateScale: number;
+  /** Multiplier on drift charge speed toward mini/super-turbo */
+  driftChargeScale: number;
+  /** Multiplier on chassis drift slip angle (how wide the tail swings) */
+  driftSlipScale: number;
+  /** Multiplier on speed scrub while drifting (lower = holds speed better sideways) */
+  driftDragScale: number;
+  /** Multiplier on gravel shoulder speed scrub (lower = handles dirt better) */
+  gravelDragScale: number;
+  /** Bump mass used in car-to-car collisions */
+  mass: number;
+  /** Multiplier on knockback velocity received from weapons and Barge shockwaves */
+  knockbackTakenScale: number;
+  /** Fraction of speed retained when hit by a weapon (baseline ~0.46 player / 0.58 AI) */
+  hitSlowRetention: number;
+  /** Short UI archetype label describing how the vehicle drives */
+  archetype: string;
+}
+
+export const DEFAULT_HANDLING_PROFILE: VehicleHandlingProfile = {
+  maxSpeedScale: 1.0,
+  boostSpeedScale: 1.0,
+  accelScale: 1.0,
+  topEndPull: 0,
+  brakeScale: 1.0,
+  turnRateScale: 1.0,
+  driftChargeScale: 1.0,
+  driftSlipScale: 1.0,
+  driftDragScale: 1.0,
+  gravelDragScale: 1.0,
+  mass: 1.0,
+  knockbackTakenScale: 1.0,
+  hitSlowRetention: 1.0,
+  archetype: 'Balanced',
+};
+
 export type DriftTier = 0 | 1 | 2;
 
 export function getDriftTier(driftCharge: number): DriftTier {
@@ -115,7 +163,8 @@ export function stepDrivePhysics(
   state: DriveState,
   input: DriveInput,
   dtRaw: number,
-  totalLengthMeters: number
+  totalLengthMeters: number,
+  handling: VehicleHandlingProfile = DEFAULT_HANDLING_PROFILE
 ): DriveState {
   const dt = Math.min(0.05, Math.max(0.001, dtRaw));
   const frame = sampleTrackAt(state.t);
@@ -168,32 +217,42 @@ export function stepDrivePhysics(
   if (boostPadCooldown > 0) boostPadCooldown = Math.max(0, boostPadCooldown - dt);
   if (driftHopTimer > 0) driftHopTimer = Math.max(0, driftHopTimer - dt);
 
+  // Per-vehicle speed ceiling & launch-to-top-end acceleration personality
+  const maxCruiseSpeed = DRIVE_CONSTANTS.MAX_SPEED * handling.maxSpeedScale;
+  const maxBoostSpeed = DRIVE_CONSTANTS.BOOST_MAX_SPEED * handling.boostSpeedScale;
+  const maxSuperBoostSpeed = DRIVE_CONSTANTS.SUPER_BOOST_MAX_SPEED * handling.boostSpeedScale;
+
   // Subtle slope resistance / downhill gravity bonus
   const slopeAccel = -frame.tangent.y * 9.5;
   const targetMaxSpeed =
     boostTimer > 0
       ? lastBoostTier === 2
-        ? DRIVE_CONSTANTS.SUPER_BOOST_MAX_SPEED
-        : DRIVE_CONSTANTS.BOOST_MAX_SPEED
-      : DRIVE_CONSTANTS.MAX_SPEED;
+        ? maxSuperBoostSpeed
+        : maxBoostSpeed
+      : maxCruiseSpeed;
 
   if (boostTimer > 0) {
     // Turbo boost punches toward boost speed
-    const punchRate = lastBoostTier === 2 ? 5.6 : 4.5;
+    const punchRate = (lastBoostTier === 2 ? 5.6 : 4.5) * (0.9 + handling.accelScale * 0.1);
     speed += (targetMaxSpeed - speed) * Math.min(1, dt * punchRate);
   } else if (brake > 0.01 && !wantDrift) {
     // Braking/reversing takes priority over gas when not actively drifting
     if (speed > 1.5) {
-      speed -= DRIVE_CONSTANTS.BRAKE_DECEL * brake * dt;
+      speed -= DRIVE_CONSTANTS.BRAKE_DECEL * handling.brakeScale * brake * dt;
     } else {
-      speed -= DRIVE_CONSTANTS.REVERSE_ACCEL * brake * dt;
+      speed -= DRIVE_CONSTANTS.REVERSE_ACCEL * handling.brakeScale * brake * dt;
     }
   } else if (throttle > 0.01) {
-    const accelScale = 1 - Math.max(0, speed / DRIVE_CONSTANTS.MAX_SPEED) * 0.32;
-    speed += (DRIVE_CONSTANTS.ACCEL * throttle * accelScale + slopeAccel) * dt;
+    const r = Math.max(0, Math.min(1, speed / Math.max(1, maxCruiseSpeed)));
+    const pull = handling.topEndPull;
+    // Snappy cars (pull <= 0) jump off the line and taper sooner; heavy/momentum cars (pull > 0) build steam into top speed
+    const linearDrop = Math.max(0.04, 0.32 - pull * 0.58);
+    const accelShape = Math.max(0.45, 1 - r * linearDrop + r * r * pull * 0.42);
+    speed += (DRIVE_CONSTANTS.ACCEL * handling.accelScale * throttle * accelShape + slopeAccel) * dt;
   } else {
-    // Gentle coast drag
-    const drag = DRIVE_CONSTANTS.COAST_DRAG * dt;
+    // Gentle coast drag (heavier vehicles roll slightly further off-throttle)
+    const coastScale = 1 / Math.max(0.8, Math.min(1.25, handling.mass * 0.85 + 0.15));
+    const drag = DRIVE_CONSTANTS.COAST_DRAG * coastScale * dt;
     if (Math.abs(speed) <= drag) {
       speed = 0;
     } else {
@@ -225,12 +284,12 @@ export function stepDrivePhysics(
         : alignedSteer < -0.05
           ? Math.max(0.22, 0.44 + alignedSteer * 0.22)
           : 0.48;
-    driftCharge = Math.min(1, driftCharge + chargeRate * dt);
+    driftCharge = Math.min(1, driftCharge + chargeRate * handling.driftChargeScale * dt);
 
-    // Light cornering drag so drifting keeps high-speed arcade momentum
+    // Light cornering drag so drifting keeps high-speed arcade momentum (drift specialists scrub less!)
     if (boostTimer <= 0) {
       const floorSpeed = throttle > 0.2 ? 22 : 18;
-      speed = Math.max(floorSpeed, speed - 2.4 * dt);
+      speed = Math.max(floorSpeed, speed - 2.4 * handling.driftDragScale * dt);
     }
   } else {
     if (driftDir !== 0) {
@@ -238,13 +297,13 @@ export function stepDrivePhysics(
       if (tier === 2) {
         // Super-Turbo release!
         boostTimer = Math.max(boostTimer, DRIVE_CONSTANTS.DRIFT_TIER2_BOOST);
-        speed = Math.max(speed, DRIVE_CONSTANTS.MAX_SPEED * 1.08);
+        speed = Math.max(speed, maxCruiseSpeed * 1.08);
         lastBoostTier = 2;
         turboReleaseCounter += 1;
       } else if (tier === 1) {
         // Mini-Turbo release!
         boostTimer = Math.max(boostTimer, DRIVE_CONSTANTS.DRIFT_TIER1_BOOST);
-        speed = Math.max(speed, DRIVE_CONSTANTS.MAX_SPEED * 1.01);
+        speed = Math.max(speed, maxCruiseSpeed * 1.01);
         lastBoostTier = 1;
         turboReleaseCounter += 1;
       }
@@ -258,7 +317,7 @@ export function stepDrivePhysics(
   const speedSlipScale = Math.min(1, Math.abs(speed) / 36);
   const targetSlip =
     driftDir !== 0
-      ? driftDir * Math.max(0.14, 0.25 + alignedForSlip * 0.1) * speedSlipScale
+      ? driftDir * Math.max(0.14, 0.25 + alignedForSlip * 0.1) * speedSlipScale * handling.driftSlipScale
       : 0;
   const slipResponse = driftDir !== 0 ? 9.5 : 11.5;
   driftSlip += (targetSlip - driftSlip) * (1 - Math.exp(-slipResponse * dt));
@@ -290,7 +349,13 @@ export function stepDrivePhysics(
   // Lateral control reduced slightly in mid-air so jumps feel weighty & thrilling
   const steerAirScale = airborne ? 0.35 : 1.0;
   const turnRate =
-    (driftDir !== 0 ? 1.54 : 1.32) * turnInput * speedSteerFactor * speedAuthority * speedSign * steerAirScale;
+    (driftDir !== 0 ? 1.54 : 1.32) *
+    handling.turnRateScale *
+    turnInput *
+    speedSteerFactor *
+    speedAuthority *
+    speedSign *
+    steerAirScale;
   headingOffset += turnRate * dt;
 
   // 100% manual steering: no auto-alignment toward the track tangent.
@@ -420,11 +485,11 @@ export function stepDrivePhysics(
       }
     }
 
-    // Gravel shoulder scrub on Granite Pass (sandy strip outside the white lines)
+    // Gravel shoulder scrub on Granite Pass (heavy trucks & buggies bite dirt much better!)
     if (!fellOff && isGravelShoulderAt(t, lateral)) {
       onGravel = true;
       if (speed > 26 && boostTimer <= 0) {
-        speed *= 1 - Math.min(0.12, dt * 0.28);
+        speed *= 1 - Math.min(0.12, dt * 0.28 * handling.gravelDragScale);
       }
     }
   } else if (!fellOff && airborne && !isInTrackGap(t) && Math.abs(lateral) > fallOffLateral + 1.0) {
