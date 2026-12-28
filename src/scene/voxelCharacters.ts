@@ -429,6 +429,11 @@ export interface KartAnimState {
   fallProgress?: number; // 0..1 across the fall duration
   airHeight?: number; // meters above the road surface (hop / respawn drop)
   squash?: number; // -1 (flat squash) .. +1 (vertical stretch)
+  tumbleYaw?: number; // hit spin-out / fall yaw around center of mass (rad)
+  tumblePitch?: number; // hit flip / fall pitch around center of mass (rad)
+  tumbleRoll?: number; // hit flip / fall roll around center of mass (rad)
+  bumpRoll?: number; // transient roll lean from car-to-car slams (rad)
+  bumpPitch?: number; // transient squat/dive pitch from rear-end slams (rad)
   time: number;
   dt: number;
 }
@@ -462,9 +467,17 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
   const group = new THREE.Group();
   group.name = `VoxelKart_${def.id}`;
 
+  const comY = KART_SCALE * 8.5;
+  const tumblePivot = new THREE.Group();
+  tumblePivot.name = 'KartTumblePivot';
+  tumblePivot.rotation.order = 'YXZ';
+  tumblePivot.position.y = comY;
+  group.add(tumblePivot);
+
   const inner = new THREE.Group();
   inner.scale.setScalar(KART_SCALE);
-  group.add(inner);
+  inner.position.y = -comY;
+  tumblePivot.add(inner);
 
   // Track geometries & materials for clean disposal
   const geometries: THREE.BufferGeometry[] = [];
@@ -512,9 +525,10 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
   );
   const blobShadow = new THREE.Mesh(shadowGeo, shadowMat);
   blobShadow.rotation.x = -Math.PI / 2;
-  blobShadow.position.set(0, 0.08, 0.3);
+  blobShadow.scale.setScalar(KART_SCALE);
+  blobShadow.position.set(0, 0.03, 0.3 * KART_SCALE);
   blobShadow.name = 'KartContactShadow';
-  inner.add(blobShadow);
+  group.add(blobShadow);
 
   // Build seated driver rig
   const driverRoot = new THREE.Group();
@@ -794,14 +808,17 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
       KART_SCALE * (1 - sq * 0.24)
     );
 
-    // Keep contact shadow shrunk/faded while airborne, hidden while plummeting into the sky abyss
+    // Rotate tumblePivot around center of mass so flips/spins never swing from tire bottom
+    tumblePivot.rotation.set(s.tumblePitch ?? 0, s.tumbleYaw ?? 0, s.tumbleRoll ?? 0);
+
+    // Keep contact shadow shrunk/faded & flat on the road while airborne, hidden while plummeting
     if (isFalling) {
       blobShadow.visible = false;
     } else {
       blobShadow.visible = true;
-      const shScale = 1 / (1 + airH * 0.14);
+      const shScale = KART_SCALE / (1 + airH * 0.14);
       blobShadow.scale.set(shScale, shScale, 1);
-      blobShadow.position.y = 0.08 - (airH / KART_SCALE) * 0.82;
+      blobShadow.position.y = 0.03 - airH;
       shadowMat.opacity = Math.max(0.14, 1 - airH * 0.13);
     }
 
@@ -809,7 +826,7 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     const misfire = damageLevel >= 0.6 && panic <= 0.05 ? Math.sin(s.time * 43) * 0.16 * damageLevel : 0;
     const vib =
       panic > 0.05
-        ? Math.sin(s.time * 36) * 0.42 * panic
+        ? Math.sin(s.time * 36) * 0.24 * panic
         : absSpeed > 0.04
           ? Math.sin(s.wheelSpin * 0.55) * 0.14 * absSpeed + misfire
           : Math.sin(s.time * 2.2) * 0.08 + misfire;
@@ -818,20 +835,18 @@ export function createVoxelKartRig(animalId = 'fox'): VoxelKartRig {
     const kBody = 1 - Math.exp(-12 * s.dt);
     const driftSlip = s.driftSlip ?? 0;
     const driftCharge = s.driftCharge ?? 0;
-    const targetBodyZ =
-      panic > 0.05
-        ? Math.sin(s.time * 24) * 0.32 * panic
-        : -s.steerAngle * 0.35 + driftSlip * 0.55;
-    const targetBodyX =
-      panic > 0.05
-        ? -0.24 * panic + Math.sin(s.time * 19) * 0.18 * panic
-        : s.boosting
-          ? 0.14
-          : s.braking
-            ? -0.09
-            : s.drifting
-              ? 0.06
-              : 0;
+    const bumpRoll = s.bumpRoll ?? 0;
+    const bumpPitch = s.bumpPitch ?? 0;
+    const hasTumble =
+      Math.abs(s.tumblePitch ?? 0) > 0.01 ||
+      Math.abs(s.tumbleRoll ?? 0) > 0.01 ||
+      isFalling;
+    const targetBodyZ = hasTumble
+      ? Math.sin(s.time * 22) * 0.08 * panic
+      : -s.steerAngle * 0.35 + driftSlip * 0.55 + bumpRoll * 1.4;
+    const targetBodyX = hasTumble
+      ? -0.06 * panic
+      : (s.boosting ? 0.14 : s.braking ? -0.09 : s.drifting ? 0.06 : 0) + bumpPitch * 1.2;
     parts.body.rotation.z = THREE.MathUtils.lerp(parts.body.rotation.z, targetBodyZ, kBody);
     parts.body.rotation.x = THREE.MathUtils.lerp(parts.body.rotation.x, targetBodyX, kBody);
 

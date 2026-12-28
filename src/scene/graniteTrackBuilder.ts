@@ -507,18 +507,8 @@ function createGraniteRoadTextures(maxAnisotropy: number, sharedRockPbr?: PBRMap
 
   drawAsphaltBase(rctx, rgctx, bctx, size, rand, true);
 
-  // Downsample height & roughness maps to 512px before Sobel filtering (4× faster load, 4× less VRAM)
-  const mapHalf = 512;
-  const rgSmall = document.createElement('canvas');
-  rgSmall.width = mapHalf;
-  rgSmall.height = mapHalf;
-  rgSmall.getContext('2d')!.drawImage(rgc, 0, 0, mapHalf, mapHalf);
-
-  const bSmall = document.createElement('canvas');
-  bSmall.width = mapHalf;
-  bSmall.height = mapHalf;
-  bSmall.getContext('2d')!.drawImage(bc, 0, 0, mapHalf, mapHalf);
-  const roadNormalCanvas = buildNormalMapCanvas(bSmall, 2.8);
+  // Keep road roughness and normal maps at full 1024px resolution to match albedo
+  const roadNormalCanvas = buildNormalMapCanvas(bc, 2.8);
 
   // Narrow single-lane asphalt texture for split-fork tunnel & cliff decks (reuses main road normal/roughness)
   const lc = document.createElement('canvas');
@@ -566,7 +556,7 @@ function createGraniteRoadTextures(maxAnisotropy: number, sharedRockPbr?: PBRMap
   };
 
   const roadMap = setup(rc, true);
-  const roadRoughness = setup(rgSmall, false);
+  const roadRoughness = setup(rgc, false);
   const roadNormal = setup(roadNormalCanvas, false);
   const laneMap = setup(lc, true);
 

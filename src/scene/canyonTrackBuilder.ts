@@ -75,7 +75,9 @@ interface CanyonDeckTextures {
 }
 
 function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
-  const size = 512;
+  const size = 1024;
+  const vSize = 512;
+  const scale = size / vSize;
   const rand = createSeededRandom(5521);
   const aniso = Math.max(1, Math.min(8, maxAnisotropy));
 
@@ -97,8 +99,16 @@ function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
   bc.height = size;
   const bctx = bc.getContext('2d')!;
 
+  // Scale contexts to virtual 512-space so all vector seams, rivets, and striping render crisply at 1024px
+  ctx.save();
+  rctx.save();
+  bctx.save();
+  ctx.scale(scale, scale);
+  rctx.scale(scale, scale);
+  bctx.scale(scale, scale);
+
   // Base horizontal gradient: satin steel-blue shoulders -> matte cool slate-graphite driving deck
-  const grad = ctx.createLinearGradient(0, 0, size, 0);
+  const grad = ctx.createLinearGradient(0, 0, vSize, 0);
   grad.addColorStop(0.0, '#2a3856');
   grad.addColorStop(0.08, '#4e6894');
   grad.addColorStop(0.16, '#3b4d6e');
@@ -107,10 +117,10 @@ function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
   grad.addColorStop(0.92, '#4e6894');
   grad.addColorStop(1.0, '#2a3856');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  ctx.fillRect(0, 0, vSize, vSize);
 
   // Base roughness: matte driving deck (~215 / 0.84), slightly sleeker steel shoulders (~135 / 0.53)
-  const rGrad = rctx.createLinearGradient(0, 0, size, 0);
+  const rGrad = rctx.createLinearGradient(0, 0, vSize, 0);
   rGrad.addColorStop(0.0, 'rgb(138,138,138)');
   rGrad.addColorStop(0.14, 'rgb(155,155,155)');
   rGrad.addColorStop(0.2, 'rgb(218,218,218)');
@@ -119,28 +129,31 @@ function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
   rGrad.addColorStop(0.86, 'rgb(155,155,155)');
   rGrad.addColorStop(1.0, 'rgb(138,138,138)');
   rctx.fillStyle = rGrad;
-  rctx.fillRect(0, 0, size, size);
+  rctx.fillRect(0, 0, vSize, vSize);
 
   bctx.fillStyle = 'rgb(128,128,128)';
-  bctx.fillRect(0, 0, size, size);
+  bctx.fillRect(0, 0, vSize, vSize);
 
   // Subtle darker rubbered racing tire tracks so cars feel planted and centered
-  for (const bandX of [size * 0.29, size * 0.71]) {
+  for (const bandX of [vSize * 0.29, vSize * 0.71]) {
     const laneG = ctx.createLinearGradient(bandX - 52, 0, bandX + 52, 0);
     laneG.addColorStop(0.0, 'rgba(20, 28, 44, 0.0)');
     laneG.addColorStop(0.25, 'rgba(22, 30, 48, 0.36)');
     laneG.addColorStop(0.75, 'rgba(22, 30, 48, 0.36)');
     laneG.addColorStop(1.0, 'rgba(20, 28, 44, 0.0)');
     ctx.fillStyle = laneG;
-    ctx.fillRect(bandX - 52, 0, 104, size);
+    ctx.fillRect(bandX - 52, 0, 104, vSize);
 
     // Subtle sheen on rubbered tire tracks
     rctx.fillStyle = 'rgba(182, 182, 182, 0.45)';
-    rctx.fillRect(bandX - 38, 0, 76, size);
+    rctx.fillRect(bandX - 38, 0, 76, vSize);
   }
 
-  // Fine procedural composite/asphalt micro-grain for crisp speed sensation
-  for (let i = 0; i < 6500; i++) {
+  // Paint fine micro-grain & brushed steel streaks at native 1024px resolution for crisp grit
+  ctx.restore();
+  bctx.restore();
+  const grainCount = Math.round(6500 * scale * scale * 0.65);
+  for (let i = 0; i < grainCount; i++) {
     const x = Math.floor(rand() * size);
     const y = Math.floor(rand() * size);
     const s = rand() < 0.8 ? 1 : 2;
@@ -157,36 +170,42 @@ function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
 
   // Delicate forward brushed streaks along shoulder plates
   for (const sx of [size * 0.08, size * 0.92]) {
-    for (let k = 0; k < 48; k++) {
-      const ox = sx + (rand() - 0.5) * 44;
+    for (let k = 0; k < Math.round(48 * scale); k++) {
+      const ox = sx + (rand() - 0.5) * 44 * scale;
       ctx.fillStyle = rand() > 0.5 ? 'rgba(190, 220, 255, 0.08)' : 'rgba(20, 32, 56, 0.14)';
-      ctx.fillRect(ox, rand() * size, 1.5, 22 + rand() * 48);
+      ctx.fillRect(ox, rand() * size, 1.5, (22 + rand() * 48) * scale);
     }
   }
 
+  // Resume virtual 512-space for crisp vector seams, rivets, chevrons, hazard strips, and center line
+  ctx.save();
+  bctx.save();
+  ctx.scale(scale, scale);
+  bctx.scale(scale, scale);
+
   // Modular steel bridge expansion joints across the deck (4 panels per tile)
   for (let p = 0; p < 4; p++) {
-    const y = p * (size / 4);
+    const y = p * (vSize / 4);
     // Dark recessed joint groove
     ctx.fillStyle = 'rgba(14, 22, 42, 0.82)';
-    ctx.fillRect(0, y, size, 6);
+    ctx.fillRect(0, y, vSize, 6);
     // Subtle sunlit chamfer lip along panel leading edge
     ctx.fillStyle = 'rgba(165, 205, 245, 0.34)';
-    ctx.fillRect(0, y + 6, size, 2);
+    ctx.fillRect(0, y + 6, vSize, 2);
 
     rctx.fillStyle = 'rgb(240,240,240)';
-    rctx.fillRect(0, y, size, 6);
+    rctx.fillRect(0, y, vSize, 6);
     rctx.fillStyle = 'rgb(112,112,112)';
-    rctx.fillRect(0, y + 6, size, 3);
+    rctx.fillRect(0, y + 6, vSize, 3);
 
     bctx.fillStyle = 'rgb(42,42,42)';
-    bctx.fillRect(0, y, size, 6);
+    bctx.fillRect(0, y, vSize, 6);
     bctx.fillStyle = 'rgb(178,178,178)';
-    bctx.fillRect(0, y + 6, size, 2);
+    bctx.fillRect(0, y + 6, vSize, 2);
 
     // Subtle recessed anchor rivets beside each steel seam on outer shoulders
-    for (const rx of [38, 62, size - 62, size - 38]) {
-      for (const ry of [y + 18, y + size / 4 - 14]) {
+    for (const rx of [38, 62, vSize - 62, vSize - 38]) {
+      for (const ry of [y + 18, y + vSize / 4 - 14]) {
         ctx.fillStyle = 'rgba(18, 28, 48, 0.72)';
         ctx.beginPath();
         ctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
@@ -205,21 +224,21 @@ function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
   }
 
   // Subtle longitudinal steel plate seams separating center lane from shoulders
-  for (const sx of [size * 0.165, size * 0.835]) {
+  for (const sx of [vSize * 0.165, vSize * 0.835]) {
     ctx.fillStyle = 'rgba(14, 22, 42, 0.76)';
-    ctx.fillRect(sx - 2, 0, 4, size);
+    ctx.fillRect(sx - 2, 0, 4, vSize);
     ctx.fillStyle = 'rgba(125, 211, 252, 0.45)';
-    ctx.fillRect(sx + (sx < size * 0.5 ? 2 : -5), 0, 3, size);
+    ctx.fillRect(sx + (sx < vSize * 0.5 ? 2 : -5), 0, 3, vSize);
 
     bctx.fillStyle = 'rgb(55,55,55)';
-    bctx.fillRect(sx - 2, 0, 4, size);
+    bctx.fillRect(sx - 2, 0, 4, vSize);
   }
 
   // Subtle forward directional chevron ticks painted onto outer shoulder plates
   ctx.fillStyle = 'rgba(186, 230, 253, 0.36)';
   for (let p = 0; p < 2; p++) {
-    const cy = p * (size / 2) + size / 4;
-    for (const sx of [size * 0.115, size * 0.885]) {
+    const cy = p * (vSize / 2) + vSize / 4;
+    for (const sx of [vSize * 0.115, vSize * 0.885]) {
       ctx.beginPath();
       ctx.moveTo(sx, cy - 16);
       ctx.lineTo(sx + 10, cy + 4);
@@ -234,28 +253,32 @@ function createCanyonDeckTextures(maxAnisotropy = 4): CanyonDeckTextures {
 
   // Unmistakable flush open-edge amber-gold hazard strips + crisp white-cyan pinstripe (NO fence!)
   ctx.fillStyle = '#fbbf24';
-  ctx.fillRect(0, 0, 14, size);
-  ctx.fillRect(size - 14, 0, 14, size);
+  ctx.fillRect(0, 0, 14, vSize);
+  ctx.fillRect(vSize - 14, 0, 14, vSize);
   ctx.fillStyle = '#0f1d38';
-  for (let y = 0; y < size; y += 64) {
+  for (let y = 0; y < vSize; y += 64) {
     ctx.fillRect(0, y, 14, 22);
-    ctx.fillRect(size - 14, y, 14, 22);
+    ctx.fillRect(vSize - 14, y, 14, 22);
   }
   ctx.fillStyle = '#e0f2fe';
-  ctx.fillRect(16, 0, 6, size);
-  ctx.fillRect(size - 22, 0, 6, size);
+  ctx.fillRect(16, 0, 6, vSize);
+  ctx.fillRect(vSize - 22, 0, 6, vSize);
 
   rctx.fillStyle = 'rgb(142,142,142)';
-  rctx.fillRect(0, 0, 22, size);
-  rctx.fillRect(size - 22, 0, 22, size);
+  rctx.fillRect(0, 0, 22, vSize);
+  rctx.fillRect(vSize - 22, 0, 22, vSize);
 
   // Crisp center guide line with golden-amber dashes
   ctx.fillStyle = 'rgba(200, 236, 255, 0.72)';
-  ctx.fillRect(size * 0.5 - 3, 0, 6, size);
+  ctx.fillRect(vSize * 0.5 - 3, 0, 6, vSize);
   ctx.fillStyle = '#fde68a';
-  for (let y = 16; y < size; y += 64) {
-    ctx.fillRect(size * 0.5 - 2.5, y, 5, 28);
+  for (let y = 16; y < vSize; y += 64) {
+    ctx.fillRect(vSize * 0.5 - 2.5, y, 5, 28);
   }
+
+  ctx.restore();
+  rctx.restore();
+  bctx.restore();
 
   const roadMap = new THREE.CanvasTexture(rc);
   roadMap.colorSpace = THREE.SRGBColorSpace;

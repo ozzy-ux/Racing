@@ -341,11 +341,7 @@ export function createDriftKartRig(
   const baseScale =
     meta.vehicleClass === 'heavy' ? 1.54 : meta.vehicleClass === 'medium' ? 1.38 : 1.28;
 
-  const squashPivot = new THREE.Group();
-  squashPivot.scale.setScalar(baseScale);
-  group.add(squashPivot);
-
-  // Measure bounds so tires sit flush at y = 0 and rear FX align to bumper
+  // Measure bounds so tires sit flush at y = 0, rear FX align to bumper, and tumble pivots at COM
   built.root.updateMatrixWorld(true);
   const bbox = new THREE.Box3().setFromObject(built.root);
   const size = new THREE.Vector3();
@@ -353,10 +349,22 @@ export function createDriftKartRig(
   bbox.getSize(size);
   bbox.getCenter(center);
 
+  const comY = Math.max(0.45, size.y * 0.48) * baseScale;
+  const tumblePivot = new THREE.Group();
+  tumblePivot.name = 'DriftTumblePivot';
+  tumblePivot.rotation.order = 'YXZ';
+  tumblePivot.position.y = comY;
+  group.add(tumblePivot);
+
+  const squashPivot = new THREE.Group();
+  squashPivot.scale.setScalar(baseScale);
+  squashPivot.position.y = -comY;
+  tumblePivot.add(squashPivot);
+
   built.root.position.y = -bbox.min.y;
   squashPivot.add(built.root);
 
-  // Soft radial contact shadow flush with the road deck
+  // Soft radial contact shadow flush with the road deck (mounted on group so flips never tilt it)
   const shadowTex = createSoftShadowTexture();
   const shadowW = Math.max(2.1, size.x * 1.28);
   const shadowL = Math.max(2.8, size.z * 1.24);
@@ -372,9 +380,10 @@ export function createDriftKartRig(
     polygonOffsetUnits: -3,
   });
   const blobShadow = new THREE.Mesh(shadowGeom, shadowMat);
-  blobShadow.position.set(0, 0.03, center.z * 0.15);
+  blobShadow.scale.setScalar(baseScale);
+  blobShadow.position.set(0, 0.03, center.z * 0.15 * baseScale);
   blobShadow.renderOrder = 1;
-  squashPivot.add(blobShadow);
+  group.add(blobShadow);
 
   // Lightweight arcade boost flames + brake glow bars (since optimizeVehicle bakes atlas emissives)
   const rearZ = bbox.min.z - 0.02;
@@ -438,28 +447,38 @@ export function createDriftKartRig(
     const isFalling = Boolean(s.falling);
     const hitAmt = s.hitIntensity ?? 0;
     const panic = isFalling ? 1 : hitAmt;
-    const squash = s.squash ?? 0;
+    const sq = Math.max(-0.65, Math.min(0.65, s.squash ?? 0));
     const airH = s.airHeight ?? 0;
 
-    // Squash & stretch matching voxelCharacters.ts
-    const sx = baseScale * (1 + squash * 0.24);
-    const sy = baseScale * Math.max(0.68, 1 - squash * 0.26);
-    const sz = baseScale * (1 + squash * 0.16);
+    // Volume-preserving squash & stretch matching voxelCharacters.ts (+ = vertical stretch, - = flat squash)
+    const sx = baseScale * (1 - sq * 0.24);
+    const sy = baseScale * Math.max(0.68, 1 + sq * 0.28);
+    const sz = baseScale * (1 - sq * 0.16);
     squashPivot.scale.set(sx, sy, sz);
+
+    // Center-of-mass tumble rotation (hit spin-outs, flips, and off-track plunges)
+    tumblePivot.rotation.set(s.tumblePitch ?? 0, s.tumbleYaw ?? 0, s.tumbleRoll ?? 0);
 
     // Wheel spin & steering (local +Z = forward, +X = left, right turn = +steerAngle -> negative Y)
     for (let i = 0; i < built.allWheelSpinGroups.length; i++) {
       built.allWheelSpinGroups[i].rotation.x = s.wheelSpin;
     }
-    const wheelSteer = panic > 0.1 ? Math.sin(s.time * 24) * 0.4 * panic : -s.steerAngle * 0.85;
+    const wheelSteer = isFalling
+      ? Math.sin(s.time * 16) * 0.12
+      : panic > 0.1
+        ? Math.sin(s.time * 24) * 0.22 * panic - s.steerAngle * 0.35
+        : -s.steerAngle * 0.85;
     for (let i = 0; i < built.frontWheels.length; i++) {
       built.frontWheels[i].rotation.y = wheelSteer;
     }
 
-    // Dynamic chassis body roll, squat/dive, and engine rumble
+    // Dynamic chassis body roll, squat/dive, bump jolts, and engine rumble
+    // (Suppresses competing big panic pitch/roll when tumblePivot is already rotating!)
     const kBody = 1 - Math.exp(-12 * Math.max(0.001, s.dt));
     const driftSlip = s.driftSlip ?? 0;
     const driftCharge = s.driftCharge ?? 0;
+    const bumpRoll = s.bumpRoll ?? 0;
+    const bumpPitch = s.bumpPitch ?? 0;
     const damageLevel = s.damageLevel ?? 0;
     const misfire =
       damageLevel >= 0.6 && panic <= 0.05
@@ -467,26 +486,20 @@ export function createDriftKartRig(
         : 0;
     const vib =
       panic > 0.05
-        ? Math.sin(s.time * 34) * 0.05 * panic
+        ? Math.sin(s.time * 34) * 0.022 * panic
         : absSpeed > 0.04
           ? Math.sin(s.wheelSpin * 0.65) * 0.012 * absSpeed + misfire
           : Math.sin(s.time * 2.4) * 0.008 + misfire;
 
     built.bodyTiltGroup.position.y = baseBodyY + vib;
-    const targetRollZ =
-      panic > 0.05
-        ? Math.sin(s.time * 22) * 0.18 * panic
-        : -s.steerAngle * 0.14 + driftSlip * 0.22;
-    const targetPitchX =
-      panic > 0.05
-        ? -0.14 * panic
-        : s.boosting
-          ? -0.055
-          : s.braking
-            ? 0.048
-            : s.drifting
-              ? -0.025
-              : 0;
+    const hasTumble =
+      isFalling || Math.abs(s.tumblePitch ?? 0) > 0.01 || Math.abs(s.tumbleRoll ?? 0) > 0.01;
+    const targetRollZ = hasTumble
+      ? Math.sin(s.time * 22) * 0.04 * panic
+      : -s.steerAngle * 0.14 + driftSlip * 0.22 + bumpRoll;
+    const targetPitchX = hasTumble
+      ? 0
+      : (s.boosting ? -0.055 : s.braking ? 0.048 : s.drifting ? -0.025 : 0) + bumpPitch;
 
     built.bodyTiltGroup.rotation.z = THREE.MathUtils.lerp(
       built.bodyTiltGroup.rotation.z,
@@ -499,14 +512,14 @@ export function createDriftKartRig(
       kBody
     );
 
-    // Contact shadow tracks altitude
+    // Contact shadow stays flat on the road surface and fades with altitude
     if (isFalling) {
       blobShadow.visible = false;
     } else {
       blobShadow.visible = true;
-      const shScale = 1 / (1 + airH * 0.14);
-      blobShadow.scale.set(shScale, shScale, 1);
-      blobShadow.position.y = 0.03 - (airH / baseScale) * 0.94;
+      const shScale = baseScale / (1 + airH * 0.14);
+      blobShadow.scale.set(shScale, 1, shScale);
+      blobShadow.position.y = 0.03 - airH;
       shadowMat.opacity = Math.max(0.14, 0.92 - airH * 0.13);
     }
 

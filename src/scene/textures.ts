@@ -42,8 +42,10 @@ const clampByte = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
 export function createProceduralTextures(renderer: THREE.WebGLRenderer): ProceduralTextureSet {
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
-  const rw = 512;
-  const rh = 512;
+  const rw = 1024;
+  const rh = 1024;
+  const vSize = 512;
+  const scale = rw / vSize;
 
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = rw;
@@ -67,8 +69,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   };
 
   const plankRows = 16; // 16 transverse planks per 26m tile (~1.62m each for clean speed cues)
-  const plankH = rh / plankRows;
-  const edgeBeamW = Math.round(rw * 0.068); // longitudinal walnut side runner beams
+  const plankH = vSize / plankRows;
+  const edgeBeamW = Math.round(vSize * 0.068); // longitudinal walnut side runner beams
 
   // Precompute per-row stagger offset and subtle plank tilt/color shift
   const rowStagger: number[] = [];
@@ -79,22 +81,24 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   }
 
   for (let y = 0; y < rh; y++) {
-    const rowIdx = Math.floor(y / plankH);
-    const py = y - rowIdx * plankH; // local Y inside plank [0..plankH)
+    const sy = y / scale;
+    const rowIdx = Math.floor(sy / plankH);
+    const py = sy - rowIdx * plankH; // local Y inside plank [0..plankH)
     const rowShift = rowBaseShift[rowIdx];
     const stagger = rowStagger[rowIdx];
 
     // Normalized position along the tile for dashed centerline
-    const vNorm = y / rh; // 0..1 across 26m tile
+    const vNorm = sy / vSize; // 0..1 across 26m tile
     const isCenterDash = (vNorm * 2) % 1 < 0.54; // 2 clean dashes per tile
 
     for (let x = 0; x < rw; x++) {
+      const sx = x / scale;
       const idx = (y * rw + x) * 4;
-      const inLeftBeam = x < edgeBeamW;
-      const inRightBeam = x >= rw - edgeBeamW;
+      const inLeftBeam = sx < edgeBeamW;
+      const inRightBeam = sx >= vSize - edgeBeamW;
       const inEdgeBeam = inLeftBeam || inRightBeam;
 
-      // Subtle micro grain variation
+      // Fine native-resolution micro grain variation for crisp 1024px wood pores
       const micro = (hash2(x * 0.35, y * 0.85) - 0.5) * 7;
 
       let r: number;
@@ -105,13 +109,14 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
 
       if (inEdgeBeam) {
         // Continuous longitudinal dark walnut runner beam framing the deck edge
-        const bx = inLeftBeam ? x : rw - 1 - x;
-        const grainWave = Math.sin(bx * 0.52 + Math.sin(y * 0.045) * 1.6) * 0.5 + 0.5;
-        const fineGrain = Math.sin(bx * 1.35 + y * 0.015) * 0.5 + 0.5;
+        const bx = inLeftBeam ? sx : vSize - 1 - sx;
+        const grainWave = Math.sin(bx * 0.52 + Math.sin(sy * 0.045) * 1.6) * 0.5 + 0.5;
+        const fineGrain = Math.sin(bx * 1.35 + sy * 0.015) * 0.5 + 0.5;
         const beamShade = bx < 3 || bx > edgeBeamW - 3 ? -18 : bx > edgeBeamW - 6 ? -8 : 0;
-        const seamInside = bx === edgeBeamW - 1;
-        const beamSeg = Math.floor((y + (inLeftBeam ? 0 : 128)) / 128);
-        const segJoint = (y + (inLeftBeam ? 0 : 128)) % 128 < 2;
+        const seamInside = bx >= edgeBeamW - 1;
+        const beamSegY = sy + (inLeftBeam ? 0 : 128);
+        const beamSeg = Math.floor(beamSegY / 128);
+        const segJoint = beamSegY % 128 < 2;
         const segTint = (hash2(beamSeg, inLeftBeam ? 1 : 2) - 0.5) * 10;
 
         r = 96 + grainWave * 14 + fineGrain * 6 + beamShade + segTint + micro * 0.5;
@@ -121,7 +126,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
         rough = 0.78 - grainWave * 0.05;
 
         // Slight raised inner chamfer highlight on the walnut beam
-        if (bx === edgeBeamW - 4 || bx === edgeBeamW - 5) {
+        if (bx >= edgeBeamW - 5.5 && bx < edgeBeamW - 3.5) {
           r += 10;
           g += 8;
           b += 5;
@@ -130,7 +135,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
         }
 
         // Antique iron/bronze bolt heads spaced along each plank pair (smooth dome for crisp normal specular!)
-        const boltY = ((y + 16) % 64) - 32;
+        const boltY = ((sy + 16) % 64) - 32;
         const boltX = bx - Math.round(edgeBeamW * 0.46);
         const boltDist = Math.hypot(boltX, boltY);
         if (boltDist < 3.8) {
@@ -158,8 +163,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
         }
       } else {
         // Transverse weathered oak planks with staggered butt joints
-        const innerX = x - edgeBeamW;
-        const innerW = rw - edgeBeamW * 2;
+        const innerX = sx - edgeBeamW;
+        const innerW = vSize - edgeBeamW * 2;
         const jointA = stagger;
         const jointB = stagger + Math.floor(innerW * 0.5);
         const boardIdx = innerX < jointA ? 0 : innerX < jointB ? 1 : 2;
@@ -170,10 +175,10 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
         const boardWarm = (hash2(boardSeed, 5.7) - 0.5) * 8;
 
         // Subtle longitudinal wood grain running across the plank width (along X)
-        const warp = Math.sin(x * 0.022 + boardSeed * 0.9) * 3.2 + Math.cos(x * 0.05 + boardSeed) * 1.1;
+        const warp = Math.sin(sx * 0.022 + boardSeed * 0.9) * 3.2 + Math.cos(sx * 0.05 + boardSeed) * 1.1;
         const gY = py + warp;
         const grainBand = Math.sin(gY * 0.72 + boardSeed * 0.4) * 0.5 + 0.5;
-        const grainFine = Math.sin(gY * 1.85 + x * 0.01) * 0.5 + 0.5;
+        const grainFine = Math.sin(gY * 1.85 + sx * 0.01) * 0.5 + 0.5;
         const grainDark = Math.pow(grainBand, 3.0) * 14;
 
         // Gentle occasional knot on some planks
@@ -262,7 +267,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
         }
 
         // Worn cream-ivory dashed centerline painted over the wood (grain peeks softly through)
-        const distCenter = Math.abs(x - rw * 0.5);
+        const distCenter = Math.abs(sx - vSize * 0.5);
         if (distCenter < 6.2 && isCenterDash && py >= 1.35 && py <= plankH - 1.05) {
           const paintNoise = hash2(x * 0.7, y * 0.7);
           const paintAlpha = paintNoise > 0.1 ? 0.84 : 0.58;
@@ -296,7 +301,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const nCtx = normalCanvas.getContext('2d')!;
   const nImg = nCtx.createImageData(rw, rh);
   const nData = nImg.data;
-  const normalStrength = 2.6;
+  // Scale Sobel gain with texture density so smooth bevels, bolts, and wood grain keep the same slope
+  const normalStrength = 2.6 * scale;
 
   const sampleH = (sx: number, sy: number) => {
     const wx = ((sx % rw) + rw) % rw;
