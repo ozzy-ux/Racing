@@ -274,8 +274,8 @@ test('sunstone sanctum arena satisfies lagoon jump, guarded wall, and clearance 
       `Expected Sunstone Sanctum ~2.7km, got ${meta.totalLengthMeters.toFixed(1)}m`
     );
     assert.ok(
-      meta.minTrackWidthMeters >= 18.0 && meta.maxTrackWidthMeters <= 26.0,
-      `Expected wide playful drift width 18-26m, got ${meta.minTrackWidthMeters.toFixed(1)}..${meta.maxTrackWidthMeters.toFixed(1)}m`
+      meta.minTrackWidthMeters >= 11.5 && meta.minTrackWidthMeters <= 14.5 && meta.maxTrackWidthMeters >= 22.0 && meta.maxTrackWidthMeters <= 26.0,
+      `Expected narrow unfenced ledges (11.5-14.5m) and wide guarded plazas (22-26m), got ${meta.minTrackWidthMeters.toFixed(1)}..${meta.maxTrackWidthMeters.toFixed(1)}m`
     );
     assert.ok(
       meta.elevationSpanMeters >= 50,
@@ -284,9 +284,15 @@ test('sunstone sanctum arena satisfies lagoon jump, guarded wall, and clearance 
 
     const gap = getActiveTrackGap();
     assert.ok(gap !== null, 'Sunstone Sanctum must include the waterfall lagoon jump');
+    assert.equal(isSanctumLagoonCausewayAt(0.455), true, 'Canopy Ridge bridge must be open-edge');
+    assert.equal(isSanctumGuardedWallAt(0.455), false, 'Canopy Ridge bridge must remain unfenced');
     assert.equal(isSanctumLagoonCausewayAt(0.665), true, 'Jump ramp must sit on open Lagoon Causeway');
     assert.equal(isSanctumGuardedWallAt(0.665), false, 'Lagoon Causeway must remain open-edge');
     assert.equal(isSanctumGuardedWallAt(0.22), true, 'Aqueduct Curves must have guarded temple walls');
+    assert.ok(
+      sampleTrackAt(0.455).width <= 14.0 && sampleTrackAt(0.665).width <= 14.0 && sampleTrackAt(0.22).width >= 20.0,
+      'Unfenced open-edge sections must be significantly narrower than guarded sections'
+    );
     assert.ok(getActiveBoostPads().length >= 5, 'Sunstone Sanctum should include boost pads');
 
     const start = sampleTrackAt(0);

@@ -732,7 +732,7 @@ export function buildSanctumTrack(maxAnisotropy: number, isMobile = false): Sanc
     });
 
     for (const side of [-1, 1] as const) {
-      const lat = side * (jf.width * 0.5 - 0.35);
+      const lat = side * (jf.width * 0.5 + 0.35);
       const tMesh = new THREE.Mesh(torchGeo, pillarMat);
       tMesh.position.set(
         jf.position.x + jf.binormal.x * lat + jf.normal.x * (jSurf + 2.4),

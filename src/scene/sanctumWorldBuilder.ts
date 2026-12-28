@@ -540,14 +540,17 @@ export function buildSanctumWorld(isMobile = false): SanctumWorldResult {
     const height = topY - groundY;
     if (height < 2.5) continue;
 
-    // Twin piers on wide sections or single sturdy central column in the lagoon
-    const offsets = isSanctumLagoonCausewayAt(f.t) ? [-6.5, 6.5] : [0];
+    // Twin piers tucked neatly underneath narrow unfenced bridges, single sturdy column elsewhere
+    const isOpen = isSanctumLagoonCausewayAt(f.t);
+    const pierHalf = Math.min(6.5, f.width * 0.34);
+    const offsets = isOpen ? [-pierHalf, pierHalf] : [0];
+    const pierScale = isOpen ? 0.58 : 1.05;
     for (const lat of offsets) {
       const px = f.position.x + f.binormal.x * lat;
       const pz = f.position.z + f.binormal.z * lat;
       dummy.position.set(px, groundY + height * 0.5, pz);
       dummy.rotation.set(0, Math.atan2(f.tangent.x, f.tangent.z), 0);
-      dummy.scale.set(isSanctumLagoonCausewayAt(f.t) ? 0.72 : 1.05, height, isSanctumLagoonCausewayAt(f.t) ? 0.72 : 1.05);
+      dummy.scale.set(pierScale, height, pierScale);
       dummy.updateMatrix();
       pierMats.push(dummy.matrix.clone());
     }
@@ -792,7 +795,7 @@ export function buildSanctumWorld(isMobile = false): SanctumWorldResult {
   const signGeo = new THREE.BoxGeometry(4.8, 3.6, 0.55);
   const signPostGeo = new THREE.BoxGeometry(0.65, 3.8, 0.65);
 
-  const turnSignTs = [0.15, 0.28, 0.42, 0.53, 0.78, 0.86];
+  const turnSignTs = [0.15, 0.28, 0.405, 0.53, 0.78, 0.86];
   for (const st of turnSignTs) {
     const sf = sampleTrackAt(st);
     const turnRight = sf.curvature > 0;
@@ -919,27 +922,33 @@ export function buildSanctumWorld(isMobile = false): SanctumWorldResult {
   });
   const brazierFlames: Array<{ mesh: THREE.Mesh; halo: THREE.Sprite; baseY: number; phase: number }> = [];
   let brazierIdx = 0;
-  for (let t = 0.565; t <= 0.755; t += 0.032) {
-    if (isInTrackGap(t)) continue;
-    const lf = sampleTrackAt(t);
-    for (const side of [-1, 1] as const) {
-      const lat = side * (lf.width * 0.5 + 0.65);
-      const base = new THREE.Mesh(brazierBaseGeo, archStoneMat);
-      base.position.set(
-        lf.position.x + lf.binormal.x * lat + lf.normal.x * 1.1,
-        lf.position.y + lf.binormal.y * lat + lf.normal.y * 1.1,
-        lf.position.z + lf.binormal.z * lat + lf.normal.z * 1.1
-      );
-      base.castShadow = true;
-      base.receiveShadow = true;
-      const fl = new THREE.Mesh(brazierFlameGeo, brazierFlameMat);
-      fl.position.set(base.position.x, base.position.y + 1.55, base.position.z);
-      const halo = new THREE.Sprite(flameHaloMat);
-      halo.position.copy(fl.position);
-      halo.scale.set(3.8, 3.8, 1);
-      group.add(base, fl, halo);
-      brazierFlames.push({ mesh: fl, halo, baseY: fl.position.y, phase: brazierIdx * 1.15 });
-      brazierIdx++;
+  const brazierSpans: Array<[number, number, number]> = [
+    [0.425, 0.485, 0.02],
+    [0.565, 0.755, 0.032],
+  ];
+  for (const [bStart, bEnd, bStep] of brazierSpans) {
+    for (let t = bStart; t <= bEnd; t += bStep) {
+      if (isInTrackGap(t)) continue;
+      const lf = sampleTrackAt(t);
+      for (const side of [-1, 1] as const) {
+        const lat = side * (lf.width * 0.5 + 0.65);
+        const base = new THREE.Mesh(brazierBaseGeo, archStoneMat);
+        base.position.set(
+          lf.position.x + lf.binormal.x * lat + lf.normal.x * 1.1,
+          lf.position.y + lf.binormal.y * lat + lf.normal.y * 1.1,
+          lf.position.z + lf.binormal.z * lat + lf.normal.z * 1.1
+        );
+        base.castShadow = true;
+        base.receiveShadow = true;
+        const fl = new THREE.Mesh(brazierFlameGeo, brazierFlameMat);
+        fl.position.set(base.position.x, base.position.y + 1.55, base.position.z);
+        const halo = new THREE.Sprite(flameHaloMat);
+        halo.position.copy(fl.position);
+        halo.scale.set(3.8, 3.8, 1);
+        group.add(base, fl, halo);
+        brazierFlames.push({ mesh: fl, halo, baseY: fl.position.y, phase: brazierIdx * 1.15 });
+        brazierIdx++;
+      }
     }
   }
   disposables.push(brazierBaseGeo, brazierFlameGeo, brazierFlameMat, flameHaloTex, flameHaloMat);
@@ -969,7 +978,7 @@ export function buildSanctumWorld(isMobile = false): SanctumWorldResult {
   const ruinSpans: Array<{ start: number; end: number; step: number; side: -1 | 1 }> = [
     { start: 0.11, end: 0.19, step: 0.025, side: -1 },
     { start: 0.25, end: 0.34, step: 0.026, side: 1 },
-    { start: 0.42, end: 0.51, step: 0.028, side: -1 },
+    { start: 0.365, end: 0.405, step: 0.02, side: -1 },
     { start: 0.80, end: 0.88, step: 0.026, side: -1 },
   ];
   for (const span of ruinSpans) {

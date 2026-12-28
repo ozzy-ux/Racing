@@ -264,13 +264,13 @@ export function isGravelShoulderAt(tInput: number, lateral: number): boolean {
 }
 
 /**
- * Returns true on Sunstone Sanctum's open-edge Lagoon Causeway (where ring-out drops
- * into the turquoise caldera lake are active).
+ * Returns true on Sunstone Sanctum's narrow unfenced open-edge sections
+ * (Canopy Ridge sky-bridge and Lagoon Causeway), where ring-out drops are active.
  */
 export function isSanctumLagoonCausewayAt(tInput: number): boolean {
   if (activeArena !== 'sanctum') return false;
   const t = wrapMod(tInput, 1);
-  return t >= 0.56 && t <= 0.76;
+  return (t >= 0.42 && t <= 0.49) || (t >= 0.56 && t <= 0.76);
 }
 
 /**
@@ -531,10 +531,20 @@ const SANCTUM_WIDTH_PROFILE: readonly { t: number; width: number }[] = [
   { t: 0.1, width: 24.0 },
   { t: 0.22, width: 21.5 },
   { t: 0.36, width: 20.5 },
-  { t: 0.48, width: 19.5 },
-  { t: 0.57, width: 22.0 },
-  { t: 0.67, width: 22.0 },
-  { t: 0.76, width: 21.0 },
+  { t: 0.4, width: 19.6 },
+  // Open-edge Canopy Ridge bridge (no fences — tight high-altitude line!)
+  { t: 0.425, width: 13.4 },
+  { t: 0.455, width: 13.0 },
+  { t: 0.485, width: 13.4 },
+  { t: 0.51, width: 19.6 },
+  { t: 0.54, width: 19.2 },
+  // Open-edge Lagoon Causeway & Waterfall Jump (no fences — razor-tight risk/reward!)
+  { t: 0.575, width: 13.4 },
+  { t: 0.645, width: 12.6 },
+  { t: 0.676, width: 12.8 },
+  { t: 0.7, width: 14.0 },
+  { t: 0.74, width: 13.0 },
+  { t: 0.775, width: 18.8 },
   { t: 0.88, width: 21.5 },
   { t: 1.0, width: 25.0 },
 ];
@@ -550,8 +560,8 @@ const SANCTUM_GAP_JUMP: TrackGapDef = {
 const SANCTUM_BOOST_PADS: readonly BoostPadDef[] = [
   { id: 'sanctum_pad_launch', t: 0.072, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
   { id: 'sanctum_pad_aqueduct', t: 0.24, lengthMeters: 20, lateralCenter: -2.2, widthMeters: 6.8 },
-  { id: 'sanctum_pad_ridge', t: 0.44, lengthMeters: 20, lateralCenter: 2.0, widthMeters: 6.6 },
-  { id: 'sanctum_pad_jump_prep', t: 0.642, lengthMeters: 24, lateralCenter: 0, widthMeters: 8.2 },
+  { id: 'sanctum_pad_ridge', t: 0.452, lengthMeters: 20, lateralCenter: 0, widthMeters: 5.4 },
+  { id: 'sanctum_pad_jump_prep', t: 0.642, lengthMeters: 24, lateralCenter: 0, widthMeters: 5.8 },
   { id: 'sanctum_pad_totem', t: 0.835, lengthMeters: 20, lateralCenter: 0, widthMeters: 6.8 },
   { id: 'sanctum_pad_final', t: 0.948, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.6 },
 ];
