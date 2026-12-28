@@ -26,9 +26,9 @@ function getCameraItems(arenaId: ArenaId): Array<{ id: CameraMode; label: string
     { id: 'drive', label: 'Drive' },
     { id: 'overview', label: 'Overview' },
     { id: 'flythrough', label: 'Flythrough' },
-    { id: 'overpass', label: arenaId === 'canyon' ? 'Helix' : arenaId === 'granite' ? 'Split' : 'Overpass' },
-    { id: 'arch', label: arenaId === 'canyon' ? 'Switch' : arenaId === 'granite' ? 'Switch' : 'Arch' },
-    { id: 'waterfall', label: arenaId === 'canyon' ? 'Hairpin' : arenaId === 'granite' ? 'Plunge' : 'Waterfall' },
+    { id: 'overpass', label: arenaId === 'canyon' ? 'Helix' : arenaId === 'granite' ? 'Split' : arenaId === 'sanctum' ? 'Aqueduct' : 'Overpass' },
+    { id: 'arch', label: arenaId === 'canyon' ? 'Switch' : arenaId === 'granite' ? 'Switch' : arenaId === 'sanctum' ? 'Ridge' : 'Arch' },
+    { id: 'waterfall', label: arenaId === 'canyon' ? 'Hairpin' : arenaId === 'granite' ? 'Plunge' : arenaId === 'sanctum' ? 'Lagoon' : 'Waterfall' },
   ];
 }
 
@@ -114,15 +114,18 @@ export const ControlDock = memo(function ControlDock({
             aria-label="Track arena"
             className="flex shrink-0 items-center gap-0.5 rounded-lg border border-white/12 bg-white/[0.04] p-0.5"
           >
-            {(['aether', 'canyon', 'granite'] as const).map((id) => {
+            {(['aether', 'canyon', 'granite', 'sanctum'] as const).map((id) => {
               const active = arenaId === id;
               const activeCls =
                 id === 'canyon'
                   ? 'bg-amber-400 text-[#071022]'
                   : id === 'granite'
                     ? 'bg-orange-400 text-[#071022]'
-                    : 'bg-cyan-400 text-[#071022]';
-              const label = id === 'canyon' ? 'Canyon' : id === 'granite' ? 'Pass' : 'Aether';
+                    : id === 'sanctum'
+                      ? 'bg-teal-400 text-[#071022]'
+                      : 'bg-cyan-400 text-[#071022]';
+              const label =
+                id === 'canyon' ? 'Canyon' : id === 'granite' ? 'Pass' : id === 'sanctum' ? 'Sanctum' : 'Aether';
               return (
                 <button
                   key={id}

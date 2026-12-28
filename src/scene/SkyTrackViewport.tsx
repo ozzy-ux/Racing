@@ -11,6 +11,9 @@ import { buildGraniteTrack } from './graniteTrackBuilder';
 import { createGraniteSky, GraniteSkyRig } from './graniteSky';
 import { buildGraniteWorld, GraniteWorldResult } from './graniteWorldBuilder';
 import { createStratifiedGranitePBR } from './granitePbrMaps';
+import { buildSanctumTrack } from './sanctumTrackBuilder';
+import { createSanctumSky, SanctumSkyRig } from './sanctumSky';
+import { buildSanctumWorld, SanctumWorldResult } from './sanctumWorldBuilder';
 import { buildWorldEnvironment, WorldBuildResult } from './worldBuilder';
 import { createSkyAndLighting, DAYLIGHT } from './skyAndLighting';
 import {
@@ -278,6 +281,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     setActiveArena(arenaId);
     const isCanyon = arenaId === 'canyon';
     const isGranite = arenaId === 'granite';
+    const isSanctum = arenaId === 'sanctum';
 
     const isSoftwareGl = detectSoftwareGl();
     const isMobile = detectMobileGpu();
@@ -317,18 +321,22 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon || isGranite ? 14500 : 4200);
-    // Establishing hero shot framing the full circuit (and horizon planet/moons on Space Canyon, or Half Dome on Granite Pass)
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.8, isCanyon || isGranite || isSanctum ? 14500 : 4200);
+    // Establishing hero shot framing the full circuit (and horizon planet/moons on Space Canyon, Half Dome on Granite Pass, or turquoise lagoon on Sunstone Sanctum)
     const overviewCamPos = isCanyon
       ? new THREE.Vector3(200, 215, 785)
       : isGranite
         ? new THREE.Vector3(-420, 240, 740)
-        : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
+        : isSanctum
+          ? new THREE.Vector3(60, 235, 620)
+          : new THREE.Vector3(245 * WORLD_SCALE, 228 * WORLD_SCALE, 388 * WORLD_SCALE);
     const overviewTarget = isCanyon
       ? new THREE.Vector3(40, 56, 60)
       : isGranite
         ? new THREE.Vector3(-20, 32, -40)
-        : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
+        : isSanctum
+          ? new THREE.Vector3(10, 10, 20)
+          : new THREE.Vector3(-12 * WORLD_SCALE, 18 * WORLD_SCALE, -22 * WORLD_SCALE);
     camera.position.copy(overviewCamPos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -350,9 +358,10 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     controls.addEventListener('start', onControlStart);
 
     // Build sky, lighting, procedural textures, active arena track, and world (Aether only; Canyon pass 1 uses full cosmic sky + planet + moons + asteroids)
-    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, isCanyon || isGranite);
+    const skyRig = createSkyAndLighting(scene, renderer, isSoftwareGl, isCanyon || isGranite || isSanctum);
     let canyonSky: CanyonSkyRig | null = null;
     let graniteSky: GraniteSkyRig | null = null;
+    let sanctumSky: SanctumSkyRig | null = null;
     if (isCanyon) {
       skyRig.skyMesh.visible = false;
       canyonSky = createCanyonSky(renderer, isMobile);
@@ -394,11 +403,34 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       skyRig.rimLight.intensity = 0.9;
       skyRig.rimLight.position.set(-480, 260, 620);
       renderer.toneMappingExposure = 1.08;
+    } else if (isSanctum) {
+      skyRig.skyMesh.visible = false;
+      sanctumSky = createSanctumSky(renderer, isMobile);
+      scene.add(sanctumSky.group);
+      scene.fog = sanctumSky.fog;
+      scene.background = sanctumSky.backgroundColor;
+      if (sanctumSky.environment) {
+        scene.environment = sanctumSky.environment;
+        scene.environmentIntensity = 0.62;
+      }
+      // Bright sunlit temple key light with cool violet-blue sky fill for rich storybook shadows
+      skyRig.keyLight.color.setHex(0xffecc4);
+      skyRig.keyLight.intensity = 2.75;
+      skyRig.keyLight.position.set(420, 560, -710);
+      skyRig.hemiLight.color.setHex(0x9ecfff);
+      skyRig.hemiLight.groundColor.setHex(0x635f8a);
+      skyRig.hemiLight.intensity = 1.44;
+      skyRig.rimLight.color.setHex(0xffcfa0);
+      skyRig.rimLight.intensity = 0.84;
+      skyRig.rimLight.position.set(-460, 280, 540);
+      renderer.toneMappingExposure = 1.08;
     }
 
-    // Tight texel-snapped golden-hour road shadows on Granite Pass (desktop hardware WebGL only)
-    const enableGraniteShadows = isGranite && !isMobile && !isSoftwareGl;
-    const graniteSunDir = new THREE.Vector3(520, 390, -1420).normalize();
+    // Tight texel-snapped directional road shadows on Granite Pass & Sunstone Sanctum (desktop hardware WebGL only)
+    const enableGraniteShadows = (isGranite || isSanctum) && !isMobile && !isSoftwareGl;
+    const graniteSunDir = isSanctum
+      ? new THREE.Vector3(420, 560, -710).normalize()
+      : new THREE.Vector3(520, 390, -1420).normalize();
     const SHADOW_EXTENT = 68;
     const SHADOW_MAP_SIZE = 1024;
     const SHADOW_TEXEL_SIZE = (SHADOW_EXTENT * 2) / SHADOW_MAP_SIZE;
@@ -433,19 +465,22 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     }
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const textures = !isCanyon && !isGranite ? createProceduralTextures(renderer) : null;
+    const textures = !isCanyon && !isGranite && !isSanctum ? createProceduralTextures(renderer) : null;
     const sharedGraniteRockPbr = isGranite ? createStratifiedGranitePBR(maxAniso, 2, 2, 4427) : undefined;
     const graniteTunnelFocus = { x: 0, y: 0, z: 0 };
     const track = isCanyon
       ? buildCanyonTrack(maxAniso)
       : isGranite
         ? buildGraniteTrack(maxAniso, sharedGraniteRockPbr, isMobile, graniteTunnelFocus)
-        : buildRaceTrack(textures!);
-    const world: WorldBuildResult | null = isCanyon || isGranite ? null : buildWorldEnvironment({ isMobile });
+        : isSanctum
+          ? buildSanctumTrack(maxAniso, isMobile)
+          : buildRaceTrack(textures!);
+    const world: WorldBuildResult | null = isCanyon || isGranite || isSanctum ? null : buildWorldEnvironment({ isMobile });
     const canyonWorld: CanyonWorldResult | null = isCanyon ? buildCanyonWorld(maxAniso, isMobile) : null;
     const graniteWorld: GraniteWorldResult | null = isGranite
       ? buildGraniteWorld(maxAniso, sharedGraniteRockPbr, isMobile)
       : null;
+    const sanctumWorld: SanctumWorldResult | null = isSanctum ? buildSanctumWorld(isMobile) : null;
 
     scene.add(track.group);
     if (world) {
@@ -456,6 +491,9 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     }
     if (graniteWorld) {
       scene.add(graniteWorld.group);
+    }
+    if (sanctumWorld) {
+      scene.add(sanctumWorld.group);
     }
 
     const trackMeta = getTrackMetadata(arenaId);
@@ -1253,6 +1291,16 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
               // Summit Plunge (dramatic downhill valley sweep!)
               waterfall: makeCanyonCam(0.615, 36, 18, -10, 0.695),
             }
+        : isSanctum
+          ? {
+              overview: { pos: overviewCamPos, target: overviewTarget },
+              // Aqueduct Curves with turquoise water channel
+              overpass: makeCanyonCam(0.18, 28, 12, -10, 0.25),
+              // Canopy Ridge sweepers
+              arch: makeCanyonCam(0.41, 34, 15, -12, 0.48),
+              // Lagoon Causeway & waterfall ramp jump
+              waterfall: makeCanyonCam(0.625, 34, 16, -12, 0.688),
+            }
           : {
               overview: { pos: overviewCamPos, target: overviewTarget },
               // Helix (360° descending see-through glass corkscrew!)
@@ -1427,9 +1475,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       skyRig.update(simTime);
       canyonSky?.update(simTime);
       graniteSky?.update(simTime);
+      sanctumSky?.update(simTime);
       world?.update(simTime);
       canyonWorld?.update(simTime);
       graniteWorld?.update(simTime);
+      sanctumWorld?.update(simTime);
       if (isGranite && !isMobile) {
         const focusSrc = mode === 'drive' ? _kartPos : controls.target;
         graniteTunnelFocus.x = focusSrc.x;
@@ -3400,9 +3450,11 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
       world?.dispose();
       canyonWorld?.dispose();
       graniteWorld?.dispose();
+      sanctumWorld?.dispose();
       sharedGraniteRockPbr?.dispose();
       canyonSky?.dispose();
       graniteSky?.dispose();
+      sanctumSky?.dispose();
       kartRig.dispose();
       kartEffects.dispose();
       skyRig.dispose();

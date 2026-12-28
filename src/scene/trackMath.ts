@@ -41,7 +41,7 @@ export interface TrackMetadata {
   landmarks: TrackLandmark[];
 }
 
-export type ArenaId = 'aether' | 'canyon' | 'granite';
+export type ArenaId = 'aether' | 'canyon' | 'granite' | 'sanctum';
 
 export interface TrackGapDef {
   rampStartT: number;
@@ -263,6 +263,27 @@ export function isGravelShoulderAt(tInput: number, lateral: number): boolean {
   return Math.abs(lateral) > halfW * 0.76;
 }
 
+/**
+ * Returns true on Sunstone Sanctum's open-edge Lagoon Causeway (where ring-out drops
+ * into the turquoise caldera lake are active).
+ */
+export function isSanctumLagoonCausewayAt(tInput: number): boolean {
+  if (activeArena !== 'sanctum') return false;
+  const t = wrapMod(tInput, 1);
+  return t >= 0.56 && t <= 0.76;
+}
+
+/**
+ * Returns true on Sunstone Sanctum sections guarded on both sides by temple ruin walls
+ * and painted stone curbs (everything outside the open Lagoon Causeway & gap jump).
+ */
+export function isSanctumGuardedWallAt(tInput: number): boolean {
+  if (activeArena !== 'sanctum') return false;
+  const t = wrapMod(tInput, 1);
+  if (isInTrackGap(t)) return false;
+  return !isSanctumLagoonCausewayAt(t);
+}
+
 export interface BoostPadDef {
   id: string;
   t: number; // center arc-length parameter [0, 1)
@@ -469,6 +490,74 @@ const GRANITE_CONTROL_POINTS: readonly Vec3[] = [
 const GRANITE_SCALE_XZ = 1.12;
 const GRANITE_SCALE_Y = 1.08;
 
+/**
+ * Sunstone Sanctum — lush sunlit ancient temple circuit wrapping a central turquoise lagoon:
+ * wide guarded Sun Gate Plaza -> Aqueduct Curves -> Canopy Ridge -> Open Lagoon Causeway
+ * with waterfall stone-ramp jump -> Totem Switchbacks & downhill dive to finish.
+ */
+const SANCTUM_CONTROL_POINTS: readonly Vec3[] = [
+  // Sector 1: Wide Sun Gate Plaza start straight (south bank of lagoon, heading +X)
+  { x: -130, y: 8, z: 265 },
+  { x: 0, y: 6, z: 265 },
+  { x: 145, y: 8, z: 255 },
+  // Sector 2: Aqueduct Curves climbing along mossy east cliff walls
+  { x: 268, y: 18, z: 200 },
+  { x: 325, y: 30, z: 90 },
+  { x: 285, y: 40, z: -30 },
+  { x: 332, y: 46, z: -150 },
+  // Sector 3: Temple Canopy Ridge looping high along the north crest
+  { x: 240, y: 52, z: -265 },
+  { x: 95, y: 48, z: -295 },
+  { x: -45, y: 36, z: -245 },
+  { x: -185, y: 20, z: -265 },
+  // Sector 4: Dive into the open turquoise Lagoon Causeway + waterfall gap jump (crossing center!)
+  { x: -248, y: 2, z: -155 },
+  { x: -165, y: -12, z: -48 },
+  { x: -45, y: -14, z: -18 },
+  { x: 75, y: -14, z: 18 },
+  { x: 148, y: -8, z: 72 },
+  // Sector 5: Totem Switchbacks & climb west back toward Sun Gate Plaza
+  { x: 66, y: 2, z: 162 },
+  { x: -102, y: 16, z: 122 },
+  { x: -252, y: 28, z: 158 },
+  { x: -235, y: 18, z: 242 },
+];
+
+const SANCTUM_SCALE_XZ = 1.05;
+const SANCTUM_SCALE_Y = 1.0;
+
+const SANCTUM_WIDTH_PROFILE: readonly { t: number; width: number }[] = [
+  { t: 0.0, width: 25.0 },
+  { t: 0.1, width: 24.0 },
+  { t: 0.22, width: 21.5 },
+  { t: 0.36, width: 20.5 },
+  { t: 0.48, width: 19.5 },
+  { t: 0.57, width: 22.0 },
+  { t: 0.67, width: 22.0 },
+  { t: 0.76, width: 21.0 },
+  { t: 0.88, width: 21.5 },
+  { t: 1.0, width: 25.0 },
+];
+
+const SANCTUM_GAP_JUMP: TrackGapDef = {
+  rampStartT: 0.654,
+  gapStartT: 0.676,
+  gapEndT: 0.686,
+  landEndT: 0.706,
+  rampHeightMeters: 3.4,
+};
+
+const SANCTUM_BOOST_PADS: readonly BoostPadDef[] = [
+  { id: 'sanctum_pad_launch', t: 0.072, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.4 },
+  { id: 'sanctum_pad_aqueduct', t: 0.24, lengthMeters: 20, lateralCenter: -2.2, widthMeters: 6.8 },
+  { id: 'sanctum_pad_ridge', t: 0.44, lengthMeters: 20, lateralCenter: 2.0, widthMeters: 6.6 },
+  { id: 'sanctum_pad_jump_prep', t: 0.642, lengthMeters: 24, lateralCenter: 0, widthMeters: 8.2 },
+  { id: 'sanctum_pad_totem', t: 0.835, lengthMeters: 20, lateralCenter: 0, widthMeters: 6.8 },
+  { id: 'sanctum_pad_final', t: 0.948, lengthMeters: 22, lateralCenter: 0, widthMeters: 7.6 },
+];
+
+export const SANCTUM_LAGOON_WATER_Y = -20;
+
 interface ArenaTrackSpec {
   id: ArenaId;
   name: string;
@@ -551,6 +640,29 @@ const ARENA_SPECS: Record<ArenaId, ArenaTrackSpec> = {
       { id: 'split', label: 'Split Ridge', t: findClosestT({ x: 315 * GRANITE_SCALE_XZ, y: 96 * GRANITE_SCALE_Y, z: -30 * GRANITE_SCALE_XZ }) },
       { id: 'plunge', label: 'Summit Plunge', t: findClosestT({ x: 130 * GRANITE_SCALE_XZ, y: 32 * GRANITE_SCALE_Y, z: 330 * GRANITE_SCALE_XZ }) },
       { id: 'hairpin', label: 'Final Hairpin', t: findClosestT({ x: -345 * GRANITE_SCALE_XZ, y: -32 * GRANITE_SCALE_Y, z: 305 * GRANITE_SCALE_XZ }) },
+    ],
+  },
+  sanctum: {
+    id: 'sanctum',
+    name: 'Sunstone Sanctum',
+    scaledPoints: SANCTUM_CONTROL_POINTS.map((p) => ({
+      x: p.x * SANCTUM_SCALE_XZ,
+      y: p.y * SANCTUM_SCALE_Y,
+      z: p.z * SANCTUM_SCALE_XZ,
+    })),
+    widthProfile: SANCTUM_WIDTH_PROFILE,
+    boostPads: SANCTUM_BOOST_PADS,
+    gapJump: SANCTUM_GAP_JUMP,
+    splitPath: null,
+    maxBankDeg: 28,
+    bankScale: 44 * WORLD_SCALE,
+    relaxPasses: 150,
+    buildLandmarks: (findClosestT) => [
+      { id: 'start', label: 'Sun Gate', t: 0.04 },
+      { id: 'aqueduct', label: 'Aqueduct', t: findClosestT({ x: 325 * SANCTUM_SCALE_XZ, y: 30 * SANCTUM_SCALE_Y, z: 90 * SANCTUM_SCALE_XZ }) },
+      { id: 'ridge', label: 'Canopy Ridge', t: findClosestT({ x: 95 * SANCTUM_SCALE_XZ, y: 48 * SANCTUM_SCALE_Y, z: -295 * SANCTUM_SCALE_XZ }) },
+      { id: 'lagoon', label: 'Lagoon Jump', t: 0.665 },
+      { id: 'switchback', label: 'Totem Turns', t: findClosestT({ x: -145 * SANCTUM_SCALE_XZ, y: 18 * SANCTUM_SCALE_Y, z: 105 * SANCTUM_SCALE_XZ }) },
     ],
   },
 };

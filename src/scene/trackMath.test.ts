@@ -257,3 +257,64 @@ test('granite pass arena satisfies mountain pass, split-fork, and inner-wall inv
     setActiveArena('aether');
   }
 });
+
+test('sunstone sanctum arena satisfies lagoon jump, guarded wall, and clearance invariants', async () => {
+  const {
+    setActiveArena,
+    getActiveTrackGap,
+    getActiveBoostPads,
+    isSanctumGuardedWallAt,
+    isSanctumLagoonCausewayAt,
+  } = await import('./trackMath');
+  try {
+    setActiveArena('sanctum');
+    const meta = getTrackMetadata('sanctum');
+    assert.ok(
+      meta.totalLengthMeters >= 2400 && meta.totalLengthMeters <= 3200,
+      `Expected Sunstone Sanctum ~2.7km, got ${meta.totalLengthMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.minTrackWidthMeters >= 18.0 && meta.maxTrackWidthMeters <= 26.0,
+      `Expected wide playful drift width 18-26m, got ${meta.minTrackWidthMeters.toFixed(1)}..${meta.maxTrackWidthMeters.toFixed(1)}m`
+    );
+    assert.ok(
+      meta.elevationSpanMeters >= 50,
+      `Expected rolling valley elevation >= 50m, got ${meta.elevationSpanMeters.toFixed(1)}m`
+    );
+
+    const gap = getActiveTrackGap();
+    assert.ok(gap !== null, 'Sunstone Sanctum must include the waterfall lagoon jump');
+    assert.equal(isSanctumLagoonCausewayAt(0.665), true, 'Jump ramp must sit on open Lagoon Causeway');
+    assert.equal(isSanctumGuardedWallAt(0.665), false, 'Lagoon Causeway must remain open-edge');
+    assert.equal(isSanctumGuardedWallAt(0.22), true, 'Aqueduct Curves must have guarded temple walls');
+    assert.ok(getActiveBoostPads().length >= 5, 'Sunstone Sanctum should include boost pads');
+
+    const start = sampleTrackAt(0);
+    const end = sampleTrackAt(0.9999);
+    const posGap = Math.hypot(
+      start.position.x - end.position.x,
+      start.position.y - end.position.y,
+      start.position.z - end.position.z
+    );
+    assert.ok(posGap < 1.5, `Expected closed loop seam < 1.5m, got ${posGap.toFixed(3)}m`);
+
+    const N = 360;
+    const frames = sampleTrackArray(N);
+    for (let i = 0; i < N; i++) {
+      assert.ok(
+        Math.abs(frames[i].curvature) <= 0.036,
+        `Curvature spike ${frames[i].curvature.toFixed(4)} at t=${frames[i].t.toFixed(3)}`
+      );
+      for (let j = i + 25; j < N; j++) {
+        if (N - (j - i) < 25) continue;
+        const a = frames[i].position;
+        const b = frames[j].position;
+        const d = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        assert.ok(d >= 45, `Sanctum clearance violation ${d.toFixed(1)}m between ${i} and ${j}`);
+      }
+    }
+  } finally {
+    setActiveArena('aether');
+  }
+});
+

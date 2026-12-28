@@ -7,6 +7,7 @@ import {
   getTrackSurfaceOffsetAt,
   isGravelShoulderAt,
   isInTrackGap,
+  isSanctumGuardedWallAt,
   sampleTrackAt,
   TRACK_WIDTH,
 } from './trackMath';
@@ -457,8 +458,18 @@ export function stepDrivePhysics(
   let onGravel = false;
 
   if (!fellOff && !airborne) {
-    // Solid inner stone retaining wall: physically bounce back onto road with sparks instead of falling through rock
-    if (innerWallSide !== 0 && Math.sign(lateral) === innerWallSide && Math.abs(lateral) > maxLateral) {
+    // Solid temple ruin walls guard both sides of Sunstone Sanctum outside the open Lagoon Causeway
+    if (isSanctumGuardedWallAt(t) && Math.abs(lateral) > maxLateral) {
+      const wallSide = lateral >= 0 ? 1 : -1;
+      lateral = wallSide * maxLateral;
+      if (Math.abs(headingOffset) > 0.08 && Math.sign(headingOffset) === wallSide) {
+        headingOffset *= 0.35;
+      }
+      if (Math.abs(speed) > 10) {
+        speed *= 1 - Math.min(0.12, dt * 0.72);
+        wallHitTimer = Math.max(wallHitTimer, 0.14);
+      }
+    } else if (innerWallSide !== 0 && Math.sign(lateral) === innerWallSide && Math.abs(lateral) > maxLateral) {
       lateral = innerWallSide * maxLateral;
       if (Math.abs(headingOffset) > 0.08 && Math.sign(headingOffset) === innerWallSide) {
         headingOffset *= 0.35;

@@ -11,10 +11,10 @@ import { DEFAULT_PLAYER_VEHICLE_ID, isValidRacerId } from './scene/driftVehicles
 function readInitialArena(): ArenaId {
   if (typeof window === 'undefined') return 'aether';
   const param = new URLSearchParams(window.location.search).get('arena');
-  if (param === 'canyon' || param === 'aether' || param === 'granite') return param;
+  if (param === 'canyon' || param === 'aether' || param === 'granite' || param === 'sanctum') return param;
   try {
     const stored = window.localStorage.getItem('aether_circuit_arena_id');
-    if (stored === 'canyon' || stored === 'aether' || stored === 'granite') return stored;
+    if (stored === 'canyon' || stored === 'aether' || stored === 'granite' || stored === 'sanctum') return stored;
   } catch {
     // Ignore storage errors
   }
@@ -330,7 +330,9 @@ export default function App() {
               ? 'Road Preview'
               : arenaId === 'granite'
                 ? 'Golden-Hour Mountain Pass'
-                : 'Low-Poly Sky Circuit'}
+                : arenaId === 'sanctum'
+                  ? 'Sunlit Temple Sanctuary'
+                  : 'Low-Poly Sky Circuit'}
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono-tabular">{elevLabel}m elevation</span>
