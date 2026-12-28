@@ -1152,60 +1152,7 @@ export function buildSanctumWorld(isMobile = false, maxAnisotropy = 4): SanctumW
   group.add(lagoonMesh);
   disposables.push(lagoonGeo, lagoonMat);
 
-  // --- 3. Thick carved stone support piers grounding elevated track & lagoon causeway ---
-  const pierGeo = new THREE.CylinderGeometry(3.2, 4.5, 1.0, 6);
-  const pierCapGeo = new THREE.BoxGeometry(10.8, 2.8, 5.4);
-  const pierMat = new THREE.MeshStandardMaterial({ color: 0xb9926b, roughness: 0.88, flatShading: true });
-  const pierBandMat = new THREE.MeshStandardMaterial({ color: 0x26b5ce, roughness: 0.62, flatShading: true });
-
-  const pierMats: THREE.Matrix4[] = [];
-  const capMats: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
-
-  for (let i = 0; i < frames.length; i += 8) {
-    const f = frames[i];
-    if (isInTrackGap(f.t)) continue;
-    const topY = f.position.y - 2.6;
-    const groundY = Math.min(terrainHeightAt(f.position.x, f.position.z) - 4, SANCTUM_LAGOON_WATER_Y - 12);
-    const height = topY - groundY;
-    if (height < 2.5) continue;
-
-    const isOpen = isSanctumLagoonCausewayAt(f.t);
-    const pierHalf = Math.min(6.5, f.width * 0.34);
-    const offsets = isOpen ? [-pierHalf, pierHalf] : [0];
-    const pierScale = isOpen ? 0.58 : 1.05;
-    for (const lat of offsets) {
-      const px = f.position.x + f.binormal.x * lat;
-      const pz = f.position.z + f.binormal.z * lat;
-      dummy.position.set(px, groundY + height * 0.5, pz);
-      dummy.rotation.set(0, Math.atan2(f.tangent.x, f.tangent.z), 0);
-      dummy.scale.set(pierScale, height, pierScale);
-      dummy.updateMatrix();
-      pierMats.push(dummy.matrix.clone());
-    }
-    dummy.position.set(f.position.x, topY - 0.6, f.position.z);
-    dummy.rotation.set(0, Math.atan2(f.tangent.x, f.tangent.z), 0);
-    dummy.scale.set(f.width / 11.5, 1, 1);
-    dummy.updateMatrix();
-    capMats.push(dummy.matrix.clone());
-  }
-
-  if (pierMats.length > 0) {
-    const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, pierMats.length);
-    for (let i = 0; i < pierMats.length; i++) pierInst.setMatrixAt(i, pierMats[i]);
-    pierInst.instanceMatrix.needsUpdate = true;
-    pierInst.computeBoundingSphere();
-    pierInst.receiveShadow = true;
-    group.add(pierInst);
-  }
-  if (capMats.length > 0) {
-    const capInst = new THREE.InstancedMesh(pierCapGeo, pierBandMat, capMats.length);
-    for (let i = 0; i < capMats.length; i++) capInst.setMatrixAt(i, capMats[i]);
-    capInst.instanceMatrix.needsUpdate = true;
-    capInst.computeBoundingSphere();
-    group.add(capInst);
-  }
-  disposables.push(pierGeo, pierCapGeo, pierMat, pierBandMat);
 
   // --- 4. Iconic Tiki Guardian Statues grounded on sculpted terraced rock islets ---
   const aqFrame = sampleTrackAt(0.22);
