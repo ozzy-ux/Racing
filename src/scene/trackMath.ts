@@ -497,30 +497,30 @@ const GRANITE_SCALE_Y = 1.08;
  */
 const SANCTUM_CONTROL_POINTS: readonly Vec3[] = [
   // Sector 1: Wide Sun Gate Plaza start straight (south bank of lagoon, heading +X)
-  { x: -130, y: 8, z: 265 },
-  { x: 0, y: 6, z: 265 },
-  { x: 145, y: 8, z: 255 },
-  // Sector 2: Aqueduct Curves climbing along mossy east cliff walls
-  { x: 268, y: 18, z: 200 },
-  { x: 325, y: 30, z: 90 },
-  { x: 285, y: 40, z: -30 },
-  { x: 332, y: 46, z: -150 },
-  // Sector 3: Temple Canopy Ridge looping high along the north crest
-  { x: 240, y: 52, z: -265 },
-  { x: 95, y: 48, z: -295 },
-  { x: -45, y: 36, z: -245 },
-  { x: -185, y: 20, z: -265 },
-  // Sector 4: Dive into the open turquoise Lagoon Causeway + waterfall gap jump (crossing center!)
-  { x: -248, y: 2, z: -155 },
-  { x: -165, y: -12, z: -48 },
-  { x: -45, y: -14, z: -18 },
-  { x: 75, y: -14, z: 18 },
-  { x: 148, y: -8, z: 72 },
-  // Sector 5: Totem Switchbacks & climb west back toward Sun Gate Plaza
-  { x: 66, y: 2, z: 162 },
-  { x: -102, y: 16, z: 122 },
-  { x: -252, y: 28, z: 158 },
-  { x: -235, y: 18, z: 242 },
+  { x: -135, y: 12, z: 272 },
+  { x: 0, y: 6, z: 272 },
+  { x: 148, y: 10, z: 262 },
+  // Sector 2: Aqueduct Curves climbing dramatically along mossy east cliff walls
+  { x: 278, y: 32, z: 205 },
+  { x: 342, y: 58, z: 92 },
+  { x: 305, y: 78, z: -32 },
+  { x: 344, y: 92, z: -158 },
+  // Sector 3: High Temple Canopy Ridge cresting far above the turquoise lagoon
+  { x: 248, y: 100, z: -278 },
+  { x: 98, y: 96, z: -312 },
+  { x: -50, y: 74, z: -268 },
+  { x: -195, y: 42, z: -275 },
+  // Sector 4: Sweeping plunge into the open Lagoon Causeway + waterfall gap jump
+  { x: -265, y: 6, z: -162 },
+  { x: -178, y: -12, z: -52 },
+  { x: -52, y: -14, z: -18 },
+  { x: 74, y: -14, z: 18 },
+  { x: 162, y: -8, z: 88 },
+  // Sector 5: Wide-flowing Totem Switchbacks climbing back to Sun Gate Plaza
+  { x: 84, y: 10, z: 166 },
+  { x: -96, y: 30, z: 132 },
+  { x: -262, y: 44, z: 168 },
+  { x: -245, y: 26, z: 252 },
 ];
 
 const SANCTUM_SCALE_XZ = 1.05;
@@ -529,23 +529,23 @@ const SANCTUM_SCALE_Y = 1.0;
 const SANCTUM_WIDTH_PROFILE: readonly { t: number; width: number }[] = [
   { t: 0.0, width: 25.0 },
   { t: 0.1, width: 24.0 },
-  { t: 0.22, width: 21.5 },
-  { t: 0.36, width: 20.5 },
+  { t: 0.22, width: 21.8 },
+  { t: 0.36, width: 20.6 },
   { t: 0.4, width: 19.6 },
-  // Open-edge Canopy Ridge bridge (no fences — tight high-altitude line!)
-  { t: 0.425, width: 13.4 },
-  { t: 0.455, width: 13.0 },
-  { t: 0.485, width: 13.4 },
-  { t: 0.51, width: 19.6 },
-  { t: 0.54, width: 19.2 },
-  // Open-edge Lagoon Causeway & Waterfall Jump (no fences — razor-tight risk/reward!)
-  { t: 0.575, width: 13.4 },
-  { t: 0.645, width: 12.6 },
-  { t: 0.676, width: 12.8 },
-  { t: 0.7, width: 14.0 },
-  { t: 0.74, width: 13.0 },
-  { t: 0.775, width: 18.8 },
-  { t: 0.88, width: 21.5 },
+  // Open-edge Canopy Ridge bridge (no fences — thrilling high-altitude line!)
+  { t: 0.425, width: 13.8 },
+  { t: 0.455, width: 13.6 },
+  { t: 0.485, width: 13.8 },
+  { t: 0.51, width: 19.8 },
+  { t: 0.54, width: 19.4 },
+  // Open-edge Lagoon Causeway & Waterfall Jump (no fences — tight yet readable!)
+  { t: 0.575, width: 13.8 },
+  { t: 0.645, width: 13.4 },
+  { t: 0.676, width: 13.6 },
+  { t: 0.7, width: 14.6 },
+  { t: 0.74, width: 13.8 },
+  { t: 0.775, width: 19.4 },
+  { t: 0.88, width: 21.8 },
   { t: 1.0, width: 25.0 },
 ];
 
@@ -664,15 +664,15 @@ const ARENA_SPECS: Record<ArenaId, ArenaTrackSpec> = {
     boostPads: SANCTUM_BOOST_PADS,
     gapJump: SANCTUM_GAP_JUMP,
     splitPath: null,
-    maxBankDeg: 28,
-    bankScale: 44 * WORLD_SCALE,
+    maxBankDeg: 33,
+    bankScale: 42 * WORLD_SCALE,
     relaxPasses: 150,
     buildLandmarks: (findClosestT) => [
       { id: 'start', label: 'Sun Gate', t: 0.04 },
-      { id: 'aqueduct', label: 'Aqueduct', t: findClosestT({ x: 325 * SANCTUM_SCALE_XZ, y: 30 * SANCTUM_SCALE_Y, z: 90 * SANCTUM_SCALE_XZ }) },
-      { id: 'ridge', label: 'Canopy Ridge', t: findClosestT({ x: 95 * SANCTUM_SCALE_XZ, y: 48 * SANCTUM_SCALE_Y, z: -295 * SANCTUM_SCALE_XZ }) },
+      { id: 'aqueduct', label: 'Aqueduct', t: findClosestT({ x: 342 * SANCTUM_SCALE_XZ, y: 58 * SANCTUM_SCALE_Y, z: 92 * SANCTUM_SCALE_XZ }) },
+      { id: 'ridge', label: 'Canopy Ridge', t: findClosestT({ x: 98 * SANCTUM_SCALE_XZ, y: 96 * SANCTUM_SCALE_Y, z: -312 * SANCTUM_SCALE_XZ }) },
       { id: 'lagoon', label: 'Lagoon Jump', t: 0.665 },
-      { id: 'switchback', label: 'Totem Turns', t: findClosestT({ x: -145 * SANCTUM_SCALE_XZ, y: 18 * SANCTUM_SCALE_Y, z: 105 * SANCTUM_SCALE_XZ }) },
+      { id: 'switchback', label: 'Totem Turns', t: findClosestT({ x: -120 * SANCTUM_SCALE_XZ, y: 32 * SANCTUM_SCALE_Y, z: 138 * SANCTUM_SCALE_XZ }) },
     ],
   },
 };

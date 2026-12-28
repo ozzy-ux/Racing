@@ -480,7 +480,7 @@ export const SkyTrackViewport = memo(function SkyTrackViewport({
     const graniteWorld: GraniteWorldResult | null = isGranite
       ? buildGraniteWorld(maxAniso, sharedGraniteRockPbr, isMobile)
       : null;
-    const sanctumWorld: SanctumWorldResult | null = isSanctum ? buildSanctumWorld(isMobile) : null;
+    const sanctumWorld: SanctumWorldResult | null = isSanctum ? buildSanctumWorld(isMobile, maxAniso) : null;
 
     scene.add(track.group);
     if (world) {
